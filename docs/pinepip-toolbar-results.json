@@ -1,0 +1,13 @@
+{
+  "actual_toolbar": "passed",
+  "mic_before_dot": true,
+  "keyboard_isolation": true,
+  "persistent_mic_when_away": true,
+  "offline_library": true,
+  "widths": [
+    900,
+    320
+  ],
+  "conversation_draft": true,
+  "browser_errors": []
+}

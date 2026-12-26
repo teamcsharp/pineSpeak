@@ -1,0 +1,43 @@
+{
+  "status": "passed",
+  "size": [
+    300,
+    58
+  ],
+  "states": [
+    "ready",
+    "listening",
+    "transcribing",
+    "copied",
+    "waiting_for_text_field",
+    "delivered",
+    "finished",
+    "error",
+    "unavailable",
+    "disabled"
+  ],
+  "reduced_motion": true,
+  "does_not_focus_controls": true,
+  "native_stop_only": true,
+  "live_speak_physical_button_states": true,
+  "live_speak_disarm_does_not_finish_recording": true,
+  "live_speak_no_capture_control": true,
+  "finish_click_processing_receipt": true,
+  "finish_blocks_duplicate_initial_clicks": true,
+  "finishing_can_be_cancelled_while_prior_ipc_pending": true,
+  "late_finish_response_ignored": true,
+  "active_receipt_x_still_finishes_capture": true,
+  "held_and_receipt_x_ends_operation": true,
+  "finish_keeps_errors_visible": true,
+  "visible_error_reason_and_reconnect_progress": true,
+  "long_reason_literal_and_nonoverlapping": true,
+  "stop_tooltip": "Stop recording and transcribe",
+  "focus_hints": [
+    "text_editability_unknown",
+    "readonly_field",
+    "unsupported_text_control",
+    "password_field",
+    "pinebox_ui_active"
+  ],
+  "browser_errors": []
+}

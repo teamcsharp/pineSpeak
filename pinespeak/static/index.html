@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PineSpeak - Voice clipboard</title>
+<style>
+:root{color-scheme:dark;--bg:#101713;--card:#18231d;--line:#33483c;--text:#eef5ed;--muted:#aabdac;--green:#b3e19d}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}button,input,textarea{font:inherit;border:1px solid var(--line);border-radius:8px;padding:10px 13px;background:#202e24;color:var(--text)}button{cursor:pointer}button:hover{border-color:var(--green)}button:disabled{opacity:.45;cursor:default}button.primary{background:var(--green);color:#142315;font-weight:650}input,textarea{background:#101713}textarea{resize:vertical}a{color:var(--green)}:focus-visible{outline:3px solid var(--green);outline-offset:2px}[hidden]{display:none!important}.shell{max-width:1600px;margin:auto;display:grid;grid-template-columns:235px 1fr;min-height:100vh}aside{border-right:1px solid var(--line);padding:32px 22px;display:flex;flex-direction:column;gap:40px}.brand{font-size:25px;font-weight:750;letter-spacing:-1px}.brand span{color:var(--green);margin-right:10px}nav{display:grid;gap:8px}nav button{background:transparent;border-color:transparent;text-align:left;color:var(--muted)}nav button[aria-pressed=true]{background:#233428;color:var(--green);border-color:var(--line)}main{padding:30px 38px;min-width:0}.eyebrow{font-size:11px;letter-spacing:1.8px;text-transform:uppercase;color:var(--muted)}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.spread{justify-content:space-between}h1{font-size:34px;line-height:1.2;letter-spacing:-1px;margin:8px 0 12px}h2{font-size:18px;margin:0 0 8px}.muted{color:var(--muted)}.small{font-size:12px}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;min-width:0}.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.toolbar{margin:24px 0}.toolbar input{flex:1;min-width:180px}.transcript{width:100%;min-height:160px;line-height:1.6;margin:14px 0;background:transparent;border-color:transparent;padding:0}.transcript:focus{padding:10px;border-color:var(--line)}.notice{padding:12px 16px;border-left:3px solid var(--green);background:var(--card);margin:20px 0;overflow-wrap:anywhere}.notice.error{border-color:#ffb7ad;color:#ffb7ad}.badge{border:1px solid var(--line);border-radius:30px;padding:5px 10px;font-size:12px;color:var(--muted)}.empty{padding:50px 25px;border:1px dashed var(--line);border-radius:16px;text-align:center;grid-column:1/-1;color:var(--muted)}details{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}summary{color:var(--muted);cursor:pointer}.fields{display:grid;gap:12px;margin-top:14px}.fields input{width:100%;margin-top:5px}.fields label{font-size:12px;color:var(--muted)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 system-ui}audio{width:100%;margin-top:16px}.table{overflow:auto;border:1px solid var(--line);border-radius:16px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:14px;border-bottom:1px solid var(--line);font-size:13px}th{color:var(--muted);font-weight:500}td.error{max-width:300px;overflow-wrap:anywhere}.footer{margin-top:auto;color:var(--muted);font-size:12px}.top{margin-bottom:28px}.connect{margin-bottom:28px}.connect input{flex:1}code{word-break:break-all}.pager{margin-top:20px;justify-content:flex-end}
+@media(max-width:1000px){.cards{grid-template-columns:1fr}.shell{grid-template-columns:200px 1fr}main{padding:25px}}@media(max-width:700px){.shell{display:block}aside{padding:20px;border-right:0;border-bottom:1px solid var(--line);gap:20px}nav{display:flex;overflow:auto}nav button{white-space:nowrap}.footer{display:none}main{padding:22px 18px}h1{font-size:29px}}
+.bars{display:inline-flex;gap:3px;align-items:center;vertical-align:middle;height:28px}.bars i{display:block;width:3px;height:14px;background:var(--green);border-radius:2px}.bars i:nth-child(2),.bars i:nth-child(4){height:21px}.bars i:nth-child(3){height:28px}.endpoint{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:20px 0}.endpoint code{flex:1;min-width:160px;font:13px/1.6 ui-monospace,monospace}dl{display:grid;grid-template-columns:1fr 1fr;gap:14px}dt{color:var(--muted)}dd{margin:0;text-align:right}</style>
+<div class="shell"><aside><div class="brand"><span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>PineSpeak</div><nav aria-label="Workspace">
+<button data-view="entries" aria-pressed="true">Voice clipboard</button><button data-view="recordings">Recordings</button><button data-view="devices">Devices</button><button data-view="jobs">Task manager</button><button data-view="integrations">Integrations</button>
+</nav><p class="footer">Capture a thought.<br>Keep it within reach.<br><br>One library on your Spark.</p></aside>
+<main><header class="row spread top"><span class="eyebrow">Local voice workspace</span><div class="row"><span id="health" class="badge">Checking service?</span><button id="disconnect" hidden>Disconnect</button></div></header>
+<form id="connect" class="card connect"><label for="token">Service access token</label><div class="row" style="margin-top:10px"><input id="token" type="password" required autocomplete="off" placeholder="PineSpeak or Pine Box token"><button class="primary">Connect</button></div><p class="small muted">Your token stays in this page?s memory. It is cleared when you disconnect or close the page.</p></form>
+<div id="notice" class="notice" role="status" hidden></div>
+<div class="row spread"><div><h1 id="title">From voice to whatever?s next.</h1><p id="subtitle" class="muted">Review, refine, and reuse your captured thoughts.</p></div><button id="sync" class="primary" disabled>Sync recordings</button></div>
+<div class="row toolbar"><input id="search" type="search" aria-label="Search transcripts and tags" placeholder="Search your voice clipboard?" disabled><button id="refresh" disabled>Refresh</button><button id="export" disabled>Export JSON</button></div>
+<p id="count" class="small muted">Connect to load your library.</p><section id="content" class="cards"><div class="empty">Your captured thoughts will appear here.</div></section>
+<div class="row pager" id="pager"><button id="prev" disabled>Previous</button><span id="page" class="small muted"></span><button id="next" disabled>Next</button></div>
+</main></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),BASE='/api/v1/pinespeak',LIMIT=50;
+let token='',view='entries',offset=0,total=0,items=[],cursor=0,busy=false,dirty=false,epoch=0;
+const urls=new Set(),dirtyCards=new Set();let scopes=new Set(),deviceEnabled=false;
+function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n}
+function say(text,error=false){$('notice').textContent=text;$('notice').className='notice'+(error?' error':'');$('notice').hidden=false}
+async function run(fn){try{return await fn()}catch(e){say(e.message,true)}}
+function btn(text,fn,cls){const b=node('button',text,cls);b.type='button';if(['Save changes','Transcribe','Retranscribe','Retry','Cancel'].includes(text))b.disabled=!scopes.has('write');b.onclick=()=>run(async()=>{b.disabled=true;try{await fn()}finally{b.disabled=false}});return b}
+function date(value){return value?new Date(typeof value==='number'?value*1000:value).toLocaleString():'Time unknown'}
+function duration(value){const s=Math.round(value||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+function cleanAudio(){for(const u of urls)URL.revokeObjectURL(u);urls.clear()}
+async function api(path,method='GET',body,blob=false){
+ const active=token;if(!active)throw Error('Enter a service token first.');
+ const r=await fetch(BASE+path,{method,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(220000),headers:{Authorization:'Bearer '+active,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ if(token!==active)throw Error('Connection changed; response discarded.');
+ if(!r.ok){let x={};try{x=await r.json()}catch{}throw Error(typeof x.detail==='string'?x.detail:'Request failed: '+r.status)}
+ return blob?r.blob():r.json();
+}
+async function copy(text){
+ if(navigator.clipboard&&isSecureContext){await navigator.clipboard.writeText(text);say('Copied on this computer.');return}
+ const t=node('textarea');t.value=text;t.style='position:fixed;inset:20%;width:60%;height:50%;z-index:100';document.body.append(t);t.focus();t.select();
+ let ok=false;try{ok=document.execCommand('copy')}catch{}
+ if(ok){t.remove();say('Copied on this computer.')}else{say('Press Ctrl+C or Command+C to copy the selected text, then Escape to close.');t.onkeydown=e=>{if(e.key==='Escape')t.remove()};t.onblur=()=>t.remove()}
+}
+function download(name,data,type){const blob=data instanceof Blob?data:new Blob([data],{type});const u=URL.createObjectURL(blob),a=node('a');a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),10000)}
+function field(label,value){const l=node('label',label),i=node('input');i.value=value;l.append(i);i.oninput=()=>{dirty=true};return [l,i]}
+function drawEntries(rows,audioView=false){
+ const target=$('content');target.className='cards';target.replaceChildren();
+ if(!rows.length)target.append(node('div','No recordings match this view.','empty'));
+ for(const e of rows){
+  const card=node('article',undefined,'card'),head=node('div',undefined,'row spread');
+  head.append(node('h2',date(e.synced_at)),node('span',duration(e.duration),'badge'));card.append(head,node('div',e.device_id+' / '+e.session_id,'small muted'));
+  if(e.verification_error)card.append(node('p','Source unverified: '+e.verification_error,'notice error'));
+  const text=node('textarea',undefined,'transcript');text.value=e.text??'';text.readOnly=!scopes.has('write');text.setAttribute('aria-label','Transcript '+e.session_id);text.oninput=()=>{dirty=true;dirtyCards.add(e.id)};card.append(text);
+  const actions=node('div',undefined,'row');actions.append(btn('Copy text',()=>copy(text.value)),btn('TXT',()=>download(e.id+'.txt',text.value,'text/plain')));
+  const details=node('details'),fields=node('div',undefined,'fields');details.append(node('summary','Tags, projects, links & original'));
+  const [tl,tags]=field('Tags, comma separated',(e.tags||[]).join(', ')),[pl,projects]=field('Projects, comma separated',(e.projects||[]).join(', ')),[ll,links]=field('Links, comma separated',(e.links||[]).join(', '));
+  for(const input of [tags,projects,links])input.oninput=()=>{dirty=true;dirtyCards.add(e.id)};
+  fields.append(tl,pl,ll,node('pre',e.machine_text??'Transcription pending'));details.append(fields);
+  let favorite=!!e.favorite;
+  const star=btn(favorite?'Favorited':'Favorite',()=>{favorite=!favorite;star.textContent=favorite?'Favorited':'Favorite';star.setAttribute('aria-pressed',String(favorite));dirty=true;dirtyCards.add(e.id)});
+  star.setAttribute('aria-pressed',String(favorite));actions.append(star,btn('Save changes',async()=>{
+   const split=x=>[...new Set(x.split(',').map(y=>y.trim()).filter(Boolean))];
+   await api('/entries/'+e.id,'PATCH',{edited_text:text.value,tags:split(tags.value),projects:split(projects.value),links:split(links.value),favorite});
+   dirtyCards.delete(e.id);dirty=dirtyCards.size>0;say('Saved. Original machine text is preserved.');
+  },'primary'));
+  card.append(actions,details);
+  if(audioView && e.audio_available){
+   const tools=node('div',undefined,'row');tools.style.marginTop='15px';
+   const load=btn('Load audio',async()=>{const blob=await api('/recordings/'+e.id+'/audio','GET',undefined,true),u=URL.createObjectURL(blob);urls.add(u);const a=node('audio');a.controls=true;a.src=u;a.preload='none';card.append(a);load.hidden=true});
+   tools.append(load,btn('Download audio',async()=>download(e.id+'.ogg',await api('/recordings/'+e.id+'/audio','GET',undefined,true))),btn('Transcribe',async()=>{await api('/jobs/transcribe','POST',{recording_id:e.id});say('Transcription job queued.')}),btn('Retranscribe',async()=>{await api('/jobs/transcribe','POST',{recording_id:e.id,force:true});say('A new transcription revision was queued.')}));card.append(tools);
+  }
+  target.append(card);
+ }
+}
+function drawJobs(rows){
+ const target=$('content');target.className='table';target.replaceChildren();const table=node('table'),head=node('tr');for(const s of ['Job','State','Attempts','Details','Actions'])head.append(node('th',s));table.append(head);
+ for(const j of rows){const r=node('tr'),a=node('td');r.append(node('td',j.kind+' ? '+j.id.slice(0,8)),node('td',j.state),node('td',j.attempts),node('td',j.error||date(j.created_at),'error'));
+ if(['failed','cancelled'].includes(j.state))a.append(btn('Retry',async()=>{await api('/jobs/'+j.id+'/retry','POST',{});await load()}));
+ if(['queued','awaiting_retry'].includes(j.state))a.append(btn('Cancel',async()=>{await api('/jobs/'+j.id+'/cancel','POST',{});await load()}));
+ r.append(a);table.append(r)}target.append(table);if(!rows.length)target.append(node('p','No jobs yet.','empty'));
+}
+function drawDevices(rows){
+ const target=$('content');target.className='cards';target.replaceChildren();
+ for(const d of rows){const card=node('article',undefined,'card');card.append(node('h2',d.id),node('pre',JSON.stringify(d.status,null,2)),node('p',d.error||'Last observed: '+date(d.last_seen),'muted'));const actions=node('div',undefined,'row');
+ for(const a of ['start','stop','pause','resume','bookmark'])actions.append(btn(a==='start'?'Start recording':a[0].toUpperCase()+a.slice(1),async()=>{await api('/devices/'+d.id+'/record/'+a,'POST',{});say('Device command accepted.');await load()}));for(const b of actions.querySelectorAll('button'))b.disabled=!scopes.has('device')||!deviceEnabled;card.append(actions);target.append(card)}
+}
+function drawIntegrations(data){
+ const target=$('content');target.className='cards';target.replaceChildren();const status=node('article',undefined,'card');status.append(node('h2','Service health'));const metrics=node('dl');
+ for(const [label,value]of [['Recordings',data.counts.recordings],['Transcripts',data.counts.transcripts],['Synchronization',data.scheduler],['Transcription engine',data.whisper.status],['Capture device',data.clip.status.state],['Queue worker',data.worker_running?'Running':'Stopped']])metrics.append(node('dt',label),node('dd',value));
+ status.append(metrics);if(data.clip.error)status.append(node('p',data.clip.error,'small muted'));const diagnostic=node('details');diagnostic.append(node('summary','Diagnostic details'),node('pre',JSON.stringify(data,null,2)));status.append(diagnostic);target.append(status);
+ const card=node('article',undefined,'card');card.append(node('h2','Connect another Spark system'),node('p','Use a scoped Bearer token. New clients receive read access by default.','muted'));
+ for(const path of [BASE,'/mcp','/.well-known/pinespeak.json',BASE+'/events/stream']){const line=node('div',undefined,'endpoint');line.append(node('code',location.origin+path),btn('Copy',()=>copy(location.origin+path)));card.append(line)}
+ card.append(node('p','MCP stdio: pinespeak mcp with PINESPEAK_TOKEN_FILE. This service never changes another computer?s clipboard or executes transcribed commands.','small muted'));target.append(card);
+}
+async function load(){
+ if(!token)return;const myEpoch=++epoch;let result;
+ if(['entries','recordings'].includes(view))result=await api('/'+view+'?limit='+LIMIT+'&offset='+offset+'&q='+encodeURIComponent($('search').value));
+ else if(view==='jobs')result=await api('/jobs?limit='+LIMIT+'&offset='+offset);
+ else result=await api(view==='devices'?'/devices':'/services');
+ if(myEpoch!==epoch)return;cleanAudio();items=result.items||[];total=result.total??items.length;
+ if(view==='entries'||view==='recordings')drawEntries(items,view==='recordings');else if(view==='jobs')drawJobs(items);else if(view==='devices')drawDevices(items);else drawIntegrations(result);
+ $('count').textContent=['entries','recordings','jobs'].includes(view)?total+' '+(view==='jobs'?'jobs':'recordings'):'';
+ $('pager').hidden=!['entries','recordings','jobs'].includes(view);$('prev').disabled=offset===0;$('next').disabled=offset+LIMIT>=total;$('page').textContent=total?(offset+1)+'?'+Math.min(offset+LIMIT,total)+' of '+total:'';
+}
+$('connect').onsubmit=e=>{e.preventDefault();run(async()=>{token=$('token').value.trim();$('token').value='';const cfg=await api('/configuration');scopes=new Set(cfg.client.scopes);deviceEnabled=cfg.device_operations;$('connect').hidden=true;$('disconnect').hidden=false;for(const id of ['refresh','export','search','sync'])$(id).disabled=false;$('sync').disabled=!scopes.has('device')||!deviceEnabled;await load();say('Connected to the central Spark library.')})};
+$('disconnect').onclick=()=>{token='';epoch++;dirty=false;dirtyCards.clear();cursor=0;items=[];cleanAudio();$('content').replaceChildren(node('div','Disconnected.','empty'));$('connect').hidden=false;$('disconnect').hidden=true;for(const id of ['refresh','export','search','sync','prev','next'])$(id).disabled=true;$('count').textContent='';$('page').textContent=''};
+const titles={entries:['From voice to whatever?s next.','Review, refine, and reuse your captured thoughts.'],recordings:['Your recording library.','Original audio, ready to listen, download, or transcribe.'],devices:['Capture, from anywhere.','Device status and explicit recording controls.'],jobs:['Work in progress.','Durable jobs, retries, and accurate processing states.'],integrations:['One library. Every system.','Connect Pine Box, coding agents, and other Spark applications.']};
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>run(async()=>{if(dirty&&!confirm('Leave this view? Save any changes you want to keep first.'))return;dirty=false;dirtyCards.clear();view=b.dataset.view;offset=0;document.querySelectorAll('[data-view]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));[$('title').textContent,$('subtitle').textContent]=titles[view];$('search').hidden=!['entries','recordings'].includes(view);await load()}));
+$('refresh').onclick=()=>run(async()=>{if(dirty&&!confirm('Refresh and discard unsaved edits?'))return;dirty=false;dirtyCards.clear();await load()});
+$('sync').onclick=()=>run(async()=>{await api('/sync','POST',{});say('Discovery queued. Completed recordings will be synchronized when the Clip is available.')});
+$('export').onclick=()=>download('pinespeak-'+view+'.json',JSON.stringify(items,null,2),'application/json');
+for(const [id,delta]of [['prev',-LIMIT],['next',LIMIT]])$(id).onclick=()=>run(async()=>{if(dirty&&!confirm('Leave unsaved edits on this page?'))return;dirty=false;dirtyCards.clear();offset=Math.max(0,offset+delta);await load()});
+let timer;$('search').oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>run(async()=>{if(dirty)return say('Save edits and refresh before searching.');offset=0;await load()}),350)};
+setInterval(()=>run(async()=>{if(!token||busy||document.hidden)return;busy=true;try{const result=await api('/events?after='+cursor);cursor=result.next_cursor;if(result.items.length&&!dirty&&![...document.querySelectorAll('audio')].some(a=>!a.paused))await load()}finally{busy=false}}),5000);
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=''}};
+fetch('/healthz',{signal:AbortSignal.timeout(10000)}).then(r=>{$('health').textContent=r.ok?'Service online':'Service unavailable'}).catch(()=>{$('health').textContent='Service unavailable'});
+</script></html>

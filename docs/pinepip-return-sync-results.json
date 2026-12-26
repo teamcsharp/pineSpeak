@@ -1,0 +1,14 @@
+{
+  "status": "passed",
+  "checks": [
+    "spoken label and offline matching destination suggested without delivery",
+    "explicit destination selection or clearing survives polls; ambiguity remains unselected",
+    "reference drafts preserve caret, selection, new arrivals, failures and edits during save",
+    "clear and use-spoken controls are explicit; full words retained for copying",
+    "automatic import, offline transcription, failures and ready status visible",
+    "reference controls and row labels fit 54 real stylesheets at 320, 490 and 900 pixels"
+  ],
+  "stylesheets": 54,
+  "browser_errors": [],
+  "hardware_actions": 0
+}

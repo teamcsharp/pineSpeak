@@ -1,0 +1,36 @@
+{
+  "at_utc": "2026-12-25T11:55:01.276843+00:00",
+  "state": "server_activated_waiting_for_windows_reload_and_user_delivery_check",
+  "user_delivery_confirmed": false,
+  "regression": "A reconnect filtered the recording start before the desktop consumed it, leaving the completed transcript without a local delivery target.",
+  "change": "Confirmed same-watch start and stop proof permits bounded clipboard-only recovery; existing verified field targets continue their ordinary insertion path.",
+  "validation": {
+    "backend_button_silence_tests": 44,
+    "native_menu_tests": 122,
+    "real_producer_to_native_regression": "passed",
+    "activity_layout": "passed",
+    "installed_electron_startup": "passed"
+  },
+  "sha256": {
+    "pinespeak/button_link.py": "4d587a23964336918fc20fcfd2f2ec15946622a237d069bc489a6f8cb87f3116",
+    "pinespeak/integration.py": "bab960d73214bf5a3098beb8505a07e054a854e41c229525c31f0122dd6c6f3f",
+    "integrations/pinespeak-live-link.cjs": "141dddd881bbad17dcb531de72c2868ab0808f12cafc317ee3dee50a5cd2b451",
+    "integrations/pinespeak-activity.html": "e5f1a1cade1ecd76b07eccb321c9336d46f1140efcafa05d42d5ed777a29c358",
+    "tests/test_button_native_recovery.py": "9b7fe317adb4bbfe6694bb5e68963bf0658fd3b6a8c2cc6b0217b8d8d6e2115f"
+  },
+  "backups": [
+    "runtime/backups/button-recovery-prechange",
+    "runtime/backups/retained-delivery-native-20261225T114124Z",
+    "runtime/backups/recovery-receipt-20261225T114637Z",
+    "runtime/backups/pinepip-20261225T114745548409Z",
+    "runtime/backups/windows-button-recovery-20261225T114856499Z"
+  ],
+  "real_recording_or_clipboard_actions_by_tests": false,
+  "activated_at_utc": "2026-12-25T11:56:15.714685+00:00",
+  "readiness": {
+    "button_link_http": 200,
+    "history_http": 200,
+    "history_total": 35,
+    "live_link_active": false
+  }
+}

@@ -1,0 +1,25 @@
+﻿{
+    "Status":  "installed",
+    "AtUtc":  "2026-12-25T11:48:57.3978074Z",
+    "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-button-recovery-20261225T114856499Z",
+    "Files":  [
+                  {
+                      "Name":  "pinespeak-live-link.cjs",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-button-recovery-20261225T114856499Z\\pinespeak-live-link.cjs",
+                      "Before":  "fb71d33c8bb8f5d581621249c15ec81eb28deb541c8281ff461eaa26613d4097",
+                      "After":  "141dddd881bbad17dcb531de72c2868ab0808f12cafc317ee3dee50a5cd2b451",
+                      "LocalBackup":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs.before-20261225T114856499Z"
+                  },
+                  {
+                      "Name":  "pinespeak-activity.html",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-activity.html",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-button-recovery-20261225T114856499Z\\pinespeak-activity.html",
+                      "Before":  "d21af28b70ad5b47c434d95b1638e88911eb7dd9c2487916350b2c79369f51eb",
+                      "After":  "e5f1a1cade1ecd76b07eccb321c9336d46f1140efcafa05d42d5ed777a29c358",
+                      "LocalBackup":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-activity.html.before-20261225T114856499Z"
+                  }
+              ],
+    "RestartRequired":  true,
+    "RunningApplicationRestarted":  false
+}

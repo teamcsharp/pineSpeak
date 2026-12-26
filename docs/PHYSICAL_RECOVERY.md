@@ -1,0 +1,17 @@
+# Physical Live Link recovery
+
+Live Link belongs to the computer that explicitly enabled its private lease. The computer must keep renewing that lease. Disabling it, lease expiry, service restart, or a new lease ends desktop ownership; durable recordings and History remain available.
+
+A connection gap revokes all field pins. Recovery always targets the owning computer's clipboard, never whichever field happens to be focused on return. Ordinary uninterrupted dictation retains its original verified field behavior.
+
+There are two proofs. observed_capture has started_at, stopped_at, start_event_id, and expires_at: the service actually observed both physical edges. continuity_capture has basis, claimed_at, completed_at, order_event_id, expires_at, and clipboard_only=true: the service established ownership and later verified completion without inventing an unseen recording edge. Exactly one proof appears on a final.
+
+For basis observed_start, PineSpeak witnessed the new recording start while armed, retained that exact session across a gap, and confirmed it in a fresh stable returned-device inventory and verified import. For basis inventory_delta, a complete stable inventory taken after arming established the baseline; a later inventory proved an absent recording ID was new within the continuously active lease. Pre-existing/reused IDs, missing baselines, ambiguous inventories and expired ownership remain History-only.
+
+Ownership is bounded to one hour across a gap; final proof eligibility is bounded to ten minutes with monotonic storage expiry and a fixed wall deadline for clients. Reconnects never extend a pending capture's deadline. A late return cannot restart the old ownership window. A single newly discovered offline capture is ordered at the pre-gap/baseline cursor, so late discovery cannot overwrite a newer live delivery. Multiple entirely offline new IDs in one batch remain History-only with history_only_ambiguous_batch notice; all still sync and transcribe. Already observed starts in that inventory keep their own known ordering.
+
+A known owned session returning while RECORDING or PAUSED may restore passive SDK observation after validating the original journal start, exact session, boot and connection epoch, and active lease permit. It never starts audio. After a Bluetooth connection-epoch change, old energy history is cleared, so fresh speech followed by fresh silence is required for automatic stop. A same-epoch HTTP observation outage may preserve already-fresh continuous energy telemetry only when the exact original device recording is still actively observed and no different lease owns it. No automatic pause detection is possible while the device is out of range; its physical button can always finish the recording there.
+
+Clients validate finite ordered proof timestamps against page.server_time, positive event order preceding the final ID, fixed unexpired proof deadline, matching session ID, and the current private lease. capture.pending is clipboard-only metadata and can preserve claim order before ASR completes. Every final carrying clipboard_only must ignore an old field pin. Dedupe session IDs and do not replace a newer successful clipboard delivery with an older late replay.
+
+The closed state takes precedence over finals. Speech remains literal draft text; no recovery path submits messages or interprets words as commands. Worker synchronization and transcription continue independently, including when desktop routing is skipped because its bounded queue is full.

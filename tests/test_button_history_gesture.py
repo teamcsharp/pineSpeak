@@ -1,0 +1,225 @@
+"""Genuine idle-button History gestures, using synthetic firmware events only."""
+import asyncio
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+import pytest
+
+from integrations.pinespeak_button_events import ButtonEvents
+from test_button_events import fixture as observer_fixture, state, SID
+from test_button_link import fixture as link_fixture
+
+
+RAW = {"event": "button", "status": "double_click"}
+
+
+async def setup(tmp_path):
+    link, live, unused, store = await link_fixture(tmp_path)
+    device = SimpleNamespace(is_connected=True, event_callback=None)
+    owner = ButtonEvents(lambda: device)
+    owner.attach(device)
+    ticket = owner.command_started(device, "AT+GSTAT")
+    owner.command_finished(device, ticket, {"ok": True, "data": {"state": "IDLE"}})
+    calls = []
+
+    async def request(req):
+        calls.append((req.method, req.url.path))
+        assert req.method == "GET" and req.url.path == "/api/button-events"
+        return httpx.Response(200, json=owner.snapshot(int(req.url.params.get("after", 0))))
+
+    await link.client.aclose()
+    link.client = httpx.AsyncClient(base_url="http://fixture", transport=httpx.MockTransport(request))
+    return link, live, owner, device, calls, store
+
+
+def requests(link, lease, after=0):
+    return [e for e in link.events(lease, "pinebox", after)["items"] if e["event"] == "history.requested"]
+
+
+def test_only_exact_idle_raw_firmware_gesture_is_journaled():
+    owner, device = observer_fixture()
+    assert owner.snapshot()["history_gesture_protocol_supported"] is True
+    assert owner.snapshot()["history_gesture_supported"] is False
+    for raw in ({"event": "button", "status": "single_click"},
+                {"event": "button", "status": "double_tap"},
+                {"event": "double_click"}, {"event": "state", "state": "IDLE"}):
+        device.event_callback(raw)
+    assert owner.snapshot()["events"] == []
+    device.event_callback(RAW)
+    event = owner.snapshot()["events"][0]
+    assert event == {"cursor": 1, "type": "button.double_tap", "session_id": None,
+                     "observed_at": 1000, "source": "device", "connected": True,
+                     "connection_epoch": 1, "state": "IDLE"}
+    assert owner.snapshot()["history_gesture_supported"] is True
+    device.is_connected = False
+    owner.connection(device, False)
+    assert owner.snapshot()["history_gesture_supported"] is False
+    device.event_callback(RAW)
+    assert len(owner.snapshot()["events"]) == 1
+
+
+@pytest.mark.parametrize("state_name", ["RECORDING", "PAUSED", "STREAMING", "WIFI_SYNC", None])
+def test_recording_pause_resume_and_unknown_state_are_not_history_gestures(state_name):
+    owner, device = observer_fixture()
+    owner.state = state_name
+    device.event_callback(RAW)
+    assert not owner.snapshot()["events"]
+    assert not owner.snapshot()["history_gesture_supported"]
+
+
+def test_start_stop_or_pause_resume_never_synthesizes_gesture():
+    owner, device = observer_fixture()
+    for value in ("RECORDING", "PAUSED", "RECORDING", "IDLE"):
+        state(device, value)
+    assert [e["type"] for e in owner.snapshot()["events"]] == [
+        "recording.started", "recording.paused", "recording.resumed", "recording.stopped"]
+    assert not owner.snapshot()["history_gesture_supported"]
+
+
+def test_real_observer_to_owned_link_has_stable_id_and_no_capture_or_jobs(tmp_path):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        try:
+            result = await link.start("pinebox", "history-test-computer")
+            assert not (await link.capabilities())["history_gesture_supported"]
+            device.event_callback(RAW)
+            await link.poll(link.current)
+            events = requests(link, result["id"])
+            assert len(events) == 1
+            assert events[0]["payload"] == {
+                "requested_at": owner.events[0]["observed_at"], "source": "device_double_tap",
+                "gesture_id": owner.boot_id + ":1"}
+            await link.poll(link.current)
+            assert len(requests(link, result["id"])) == 1
+            assert requests(link, result["id"], events[0]["id"]) == []
+            assert link.current["state"] == "armed" and not link.current["pending"]
+            assert store.jobs()["items"] == []
+            assert all(method == "GET" for method, path in calls)
+            capabilities = await link.capabilities()
+            assert capabilities["history_gesture_supported"]
+            assert capabilities["history_gesture_protocol_supported"]
+            with pytest.raises(PermissionError):
+                link.events(result["id"], "another-client", 0)
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())
+
+
+def test_pre_arm_gesture_never_replayed(tmp_path):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        try:
+            device.event_callback(RAW)
+            result = await link.start("pinebox", "history-test-computer")
+            await link.poll(link.current)
+            assert not requests(link, result["id"])
+            device.event_callback(RAW)
+            await link.poll(link.current)
+            assert requests(link, result["id"])[0]["payload"]["gesture_id"].endswith(":2")
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("age", [5.01, -1])
+def test_stale_or_future_raw_gesture_does_not_emit(tmp_path, age):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        try:
+            result = await link.start("pinebox", "history-test-computer")
+            device.event_callback(RAW)
+            owner.events[-1]["observed_at"] = time.time() - age
+            link.current["armed_at"] = time.time() - 10
+            await link.poll(link.current)
+            assert not requests(link, result["id"])
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("close_first", [True, False])
+def test_queued_gesture_is_suppressed_after_disable_or_expiry(tmp_path, close_first):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        try:
+            result = await link.start("pinebox", "history-test-computer")
+            device.event_callback(RAW)
+            await link.poll(link.current)
+            assert len(requests(link, result["id"])) == 1
+            if close_first:
+                await link.stop(result["id"], "pinebox")
+            else:
+                link.current["expires_at"] = time.time() - 1
+            assert not requests(link, result["id"])
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())
+
+
+def test_queued_gesture_expires_monotonically_even_if_wall_clock_returns(tmp_path):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        try:
+            result = await link.start("pinebox", "history-test-computer")
+            device.event_callback(RAW)
+            await link.poll(link.current)
+            at = requests(link, result["id"])[0]["payload"]["requested_at"]
+            with patch("pinespeak.button_link.time.monotonic", return_value=time.monotonic() + 6):
+                with patch("pinespeak.button_link.time.time", return_value=at + .5):
+                    assert not requests(link, result["id"])
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("polled_before_gap", [False, True])
+def test_gap_suppresses_gesture_without_replaying_after_return(tmp_path, polled_before_gap):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        try:
+            result = await link.start("pinebox", "history-test-computer")
+            device.event_callback(RAW)
+            if polled_before_gap:
+                await link.poll(link.current)
+                assert len(requests(link, result["id"])) == 1
+            device.is_connected = False
+            owner.connection(device, False)
+            await link.poll(link.current)
+            assert not requests(link, result["id"])
+            device.is_connected = True
+            owner.connection(device, True)
+            state(device, "IDLE")
+            await link.poll(link.current)
+            assert not requests(link, result["id"])
+            assert not (await link.capabilities())["history_gesture_supported"]
+            device.event_callback(RAW)
+            await link.poll(link.current)
+            assert len(requests(link, result["id"])) == 1
+            assert requests(link, result["id"])[0]["payload"]["gesture_id"].endswith(":2")
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())
+
+
+def test_gesture_followed_by_recording_before_poll_does_not_open_history(tmp_path):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        try:
+            result = await link.start("pinebox", "history-test-computer")
+            device.event_callback(RAW)
+            state(device, "RECORDING")
+            await link.poll(link.current)
+            assert not requests(link, result["id"])
+            assert SID in link.current["pending"]
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())

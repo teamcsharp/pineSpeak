@@ -1,0 +1,61 @@
+{
+    "status":  "passed",
+    "verified_at":  "2026-12-25T14:58:28.2412291Z",
+    "source_sha256":  "50fee77d83830b1d74884869f38f66c5ccebe0deab853aa78ea89f96d9d15986",
+    "compile":  "passed",
+    "real_windows_helper":  true,
+    "clipboard_operations":  0,
+    "keyboard_inputs":  0,
+    "selftest":  {
+                     "ok":  true,
+                     "input_size":  40,
+                     "plain":  true,
+                     "rejects_newline":  true,
+                     "rejects_tab":  true,
+                     "focus_policy_passed":  true,
+                     "focus_policy":  {
+                                          "edit_value":  true,
+                                          "document_text":  true,
+                                          "generic_contenteditable":  true,
+                                          "generic_value_is_insufficient":  true,
+                                          "readonly_value_veto":  true,
+                                          "readonly_text_veto":  true,
+                                          "mixed_attribute_rejected":  true,
+                                          "unsupported_attribute_rejected":  true,
+                                          "password_rejected":  true,
+                                          "unfocused_rejected":  true,
+                                          "nonfocusable_rejected":  true,
+                                          "disabled_rejected":  true,
+                                          "offscreen_rejected":  true,
+                                          "modifiers_rejected":  true,
+                                          "no_pattern_rejected":  true
+                                      },
+                     "paste_policy_passed":  true,
+                     "paste_policy":  {
+                                          "full_multiline_once":  true,
+                                          "initial_focus_prevents_copy":  true,
+                                          "changed_focus_prevents_paste":  true,
+                                          "content_changed_prevents_paste":  true,
+                                          "sequence_changed_prevents_paste":  true,
+                                          "clipboard_busy_prevents_paste":  true,
+                                          "partial_no_replay_0":  true,
+                                          "partial_no_replay_1":  true,
+                                          "partial_no_replay_2":  true,
+                                          "partial_no_replay_3":  true,
+                                          "invalid_controls_rejected":  true,
+                                          "full_text_bound":  true,
+                                          "one_ctrl_v_no_enter":  true,
+                                          "paste_operation_dispatch":  true
+                                      }
+                 },
+    "invalid_paste_route":  {
+                                "ok":  false,
+                                "editable":  true,
+                                "partial":  false,
+                                "copied":  false,
+                                "code":  "invalid_text",
+                                "reason":  "Paste could not be confirmed. Check the text field before trying again.",
+                                "inputs_sent":  0,
+                                "requested_chars":  0
+                            }
+}

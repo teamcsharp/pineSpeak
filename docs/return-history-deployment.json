@@ -1,0 +1,101 @@
+{
+  "checked_at": "2026-12-26T09:11:21.348570+00:00",
+  "status": "installed-full-PineBox-restart-required-for-floating-history",
+  "diagnosis": {
+    "checked_at": "2026-12-26T09:03:01.742763+00:00",
+    "total_saved": 87,
+    "total_transcribed": 87,
+    "audio_missing_count": 0,
+    "audio_missing_ids": [],
+    "returned_batch_count": 40,
+    "returned_batch_audio_seconds": 991.1,
+    "last_synced_utc": "2026-12-26T03:26:50.013411+00:00",
+    "first_batch_synced_utc": "2026-12-26T03:17:21.859452+00:00",
+    "pending_jobs": 0,
+    "raw_recordings_deleted": false,
+    "transcript_text_included": false,
+    "audio_size_and_sha256_verified": 87,
+    "audio_mismatches": []
+  },
+  "observed_return_utc": "2026-12-26T03:16:58Z",
+  "batch_transcription_completed_utc": "2026-12-26T03:26:52Z",
+  "pre_detection_observation": "BLE discovery reported device not found; no evidence explaining why it was unreachable before detection",
+  "behavior": "Open capture-history views refresh every five seconds, preserving page/scroll and deferring clipboard actions",
+  "source_hashes": {
+    "pinespeak-pip.js": "62ba53cbc831605e74bdc504fffa590e8048b9971e7d6a1cb2e4b26d500355a0",
+    "pinespeak-activity.html": "6555ec8b17f3fc1189d68869a6bf8d633bd7d2be8c1f9fae345e1445b3c3687e"
+  },
+  "spark_deployed_files": [
+    {
+      "path": "/home/ehm_eckx/PineStack/desktop/pinespeak-activity.html",
+      "sha256": "6555ec8b17f3fc1189d68869a6bf8d633bd7d2be8c1f9fae345e1445b3c3687e",
+      "verified": true
+    },
+    {
+      "path": "/home/ehm_eckx/PineStack/desktop/renderer/pine-pip.js",
+      "sha256": "3c9f39fce3d256c37abe0cfa9d7853fa57d69e39523daf62b44b57c439d01266",
+      "verified": true
+    },
+    {
+      "path": "/home/ehm_eckx/PineStack/app/src/main/assets/pine-views/pine-pip.js",
+      "sha256": "d67b7c50a55c8725507d6b91deb64bfabea93f19768a10c540b2e8e6d4ac4ce7",
+      "verified": true
+    },
+    {
+      "path": "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinespeak-activity.html",
+      "sha256": "6555ec8b17f3fc1189d68869a6bf8d633bd7d2be8c1f9fae345e1445b3c3687e",
+      "verified": true
+    },
+    {
+      "path": "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/renderer/pine-pip.js",
+      "sha256": "d6a3e5b6ed2e5831590a7cb7d931c5b9a2efa418603eec62587dbe3d76494112",
+      "verified": true
+    },
+    {
+      "path": "/home/ehm_eckx/pinevoice-stack/spark-agent/app/src/main/assets/pine-views/pine-pip.js",
+      "sha256": "dc0889d117860d0fd3026087360c2e0832968b319cd03c0da68e1002adbabd95",
+      "verified": true
+    }
+  ],
+  "spark_backup": "runtime/backups/pinepip-20261226T091012324375Z",
+  "windows_installed_at": "2026-12-26T09:11:02.6890635Z",
+  "windows_backup": "runtime/backups/windows-return-history-20261226T091101808Z",
+  "windows_renderer_sha256": "d6a3e5b6ed2e5831590a7cb7d931c5b9a2efa418603eec62587dbe3d76494112",
+  "unrelated_windows_renderer_preserved": true,
+  "passing_browser_suites": [
+    "pinepip_capture_refresh_smoke",
+    "pinepip_latest_copy_smoke",
+    "pinepip_presence_smoke",
+    "pinepip_return_sync_smoke",
+    "pinepip_history_smoke",
+    "pinepip_popup_smoke",
+    "pinespeak_activity_smoke",
+    "pinespeak_activity_history_smoke"
+  ],
+  "current": {
+    "connected": true,
+    "availability": "online",
+    "automation": {
+      "enabled": true,
+      "background": true,
+      "phase": "idle",
+      "device_phase": "idle",
+      "transcription_phase": "idle",
+      "pending_sync": 0,
+      "pending_transcriptions": 0,
+      "waiting_for_device": 0,
+      "failed": 0,
+      "last_discovered": 1798276265.9037392,
+      "last_synced": 1798255610.0803592,
+      "last_transcribed": 1798255611.9825873,
+      "active_session_id": null,
+      "active_recording_id": null
+    },
+    "history_total": 87,
+    "button_link_active": true
+  },
+  "services_restarted": false,
+  "firmware_changed": false,
+  "recordings_deleted": false,
+  "clipboard_modified_by_verification": false
+}

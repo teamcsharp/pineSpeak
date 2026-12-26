@@ -1,0 +1,173 @@
+"""Provider boundaries. Only the existing Clip Control process talks to Bluetooth."""
+import asyncio
+import json
+import re
+import tempfile
+from pathlib import Path
+import httpx
+
+def session_id(value):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",value):
+        raise ValueError("Invalid session identifier")
+    return value
+
+class TransferIncomplete(RuntimeError):
+    """An interrupted transfer with durable progress can continue without exhausting retries."""
+    def __init__(self,message,progress=False):
+        super().__init__(message)
+        self.progress=progress
+
+class Clip:
+    def __init__(self,url,resume_file=None):
+        self.resume_file=resume_file
+        self.client=httpx.AsyncClient(base_url=url,timeout=390,trust_env=False)
+        self.lock=asyncio.Lock()
+
+    async def request(self,method,path,body=None):
+        async with self.lock:
+            response=await self.client.request(method,path,json=body)
+            data=response.json()
+            if response.is_error:
+                raise RuntimeError(str(data.get("error",data.get("detail","Clip control request failed")))[:300])
+            if not data.get("ok"):
+                raise RuntimeError(data.get("error","Clip operation failed"))
+            return data
+
+    async def status(self):
+        return (await self.request("GET","/api/status"))["data"]
+
+    async def sessions(self):
+        rows,seen=[],set()
+        for page in range(1,10001):
+            response=await self.request("GET",f"/api/sessions?page={page}&per_page=12")
+            data=response.get("data",{})
+            batch=data if isinstance(data,list) else data.get("sessions",[])
+            if not isinstance(batch,list):
+                raise RuntimeError("Invalid session list")
+            fresh=[s for s in batch if s["id"] not in seen]
+            if batch and not fresh:
+                raise RuntimeError("Clip pagination repeated a page; refusing to truncate the library")
+            rows.extend(fresh)
+            seen.update(s["id"] for s in fresh)
+            if isinstance(data,list):
+                return rows
+            total=data.get("total")
+            if total is not None and len(seen)>=int(total):
+                return rows
+            if not batch:
+                if total and len(seen)<int(total):
+                    raise RuntimeError("Clip returned an incomplete session inventory")
+                return rows
+        raise RuntimeError("Session pagination limit exceeded")
+
+    async def sync(self,sid):
+        session_id(sid)
+        body={"delete_after":False}
+        start_file=None
+        if self.resume_file is not None:
+            start_file=await asyncio.to_thread(self.resume_file,sid)
+            if start_file is not None:
+                if not re.fullmatch(r"[0-9]{4}\.opus",str(start_file)):
+                    raise ValueError("Invalid local resume offset")
+                body["start_file"]=start_file
+        async def made_progress():
+            if self.resume_file is None or start_file is None:return False
+            try:
+                following=await asyncio.to_thread(self.resume_file,sid)
+                return following is None or int(following[:4])>int(start_file[:4])
+            except Exception:
+                return False
+        try:
+            response=await self.request("POST","/api/sync/"+sid,body)
+        except Exception as exc:
+            if await made_progress():
+                raise TransferIncomplete(str(exc),progress=True) from exc
+            raise
+        # The SDK early-return path verifies device synced count and local
+        # chunk count but omits complete for already_synced sessions.
+        # Accept only its explicit status with a consistent nonempty manifest.
+        files=response.get("files",[])
+        count=response.get("file_count")
+        verified_existing=(
+            "complete" not in response and response.get("status")=="already_synced"
+            and isinstance(count,int) and count>0 and isinstance(files,list)
+            and len(files)==count
+            and all(isinstance(f,dict) and re.fullmatch(r"[0-9]{4}\.opus",str(f.get("name","")))
+                    and isinstance(f.get("size"),int) and f["size"]>0 for f in files)
+            and len({f["name"] for f in files})==count
+            and sum(f["size"] for f in files)==response.get("total_size")
+        )
+        if response.get("complete") is not True and not verified_existing:
+            raise TransferIncomplete("Clip transfer incomplete; original retained and retry scheduled",progress=await made_progress())
+        return response
+
+    async def delete_session(self,sid):
+        # Matches the official SDK's destructive-command session validation.
+        if not re.fullmatch(r"[0-9]{14}",sid):
+            raise ValueError("Device session identifier must be exactly 14 decimal digits")
+        result=await self.request("DELETE","/api/sessions/"+sid)
+        if result.get("data",{}).get("deleted") is not True:
+            raise RuntimeError("Clip did not confirm session deletion; local copy retained")
+        return result
+
+    async def control(self,action):
+        if action not in ("start","stop","pause","resume","bookmark"):
+            raise ValueError("Unsupported device action")
+        return await self.request("POST","/api/record/"+action,{})
+
+class Whisper:
+    def __init__(self,config):
+        self.config=config
+        self.inference_lock=asyncio.Lock()
+        self.client=httpx.AsyncClient(base_url=config.whisper_url,timeout=360,trust_env=False)
+
+    async def health(self):
+        r=await self.client.get("/health",timeout=5)
+        r.raise_for_status()
+        return r.json()
+
+    async def transcribe(self,path,on_transcribing):
+        async with self.inference_lock:
+            return await self._transcribe(path,on_transcribing)
+
+    async def transcribe_pcm(self,pcm):
+        """Called only while Live link owns inference_lock; raw PCM stays in memory."""
+        import io
+        import wave
+        buffer=io.BytesIO()
+        with wave.open(buffer,"wb") as wav:
+            wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(16000)
+            wav.writeframes(pcm)
+        response=await self.client.post("/inference",
+            files={"file":("phrase.wav",buffer.getvalue(),"audio/wav")},
+            data={"response_format":"json","language":self.config.language},timeout=60)
+        response.raise_for_status()
+        result=response.json()
+        if not isinstance(result,dict) or not isinstance(result.get("text"),str):
+            raise ValueError("Whisper returned no text field")
+        return result
+
+    async def _transcribe(self,path,on_transcribing):
+        with tempfile.TemporaryDirectory(prefix="pinespeak-") as tmp:
+            wav=Path(tmp)/"audio.wav"
+            proc=await asyncio.create_subprocess_exec("ffmpeg","-nostdin","-y","-loglevel","error",
+                "-i",str(path),"-ar","16000","-ac","1","-c:a","pcm_s16le",str(wav),
+                stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+            try:
+                _,err=await asyncio.wait_for(proc.communicate(),120)
+            except BaseException:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                raise
+            if proc.returncode:
+                raise RuntimeError("Audio preprocessing failed: "+err.decode(errors="replace")[-400:])
+            on_transcribing()
+            with wav.open("rb") as audio:
+                response=await self.client.post("/inference",files={"file":("audio.wav",audio,"audio/wav")},
+                    data={"response_format":"json","language":self.config.language})
+            response.raise_for_status()
+            result=response.json()
+            if not isinstance(result,dict) or not isinstance(result.get("text"),str):
+                raise ValueError("Whisper returned no text field")
+            return result

@@ -1,0 +1,155 @@
+{
+  "updated_at": "2026-12-26T10:17:58.057021+00:00",
+  "feature": "Clip double-tap history on the last Live Link desktop, copy confirmation, and dismiss controls",
+  "source": {
+    "created_at": "2026-12-26T10:14:27.370155+00:00",
+    "files": {
+      "pinespeak/button_link.py": "ba0ed62cc1e579049b36c38e31ee372519e8240253a7a517c58c71d0c1e6691c",
+      "pinespeak/api.py": "a6083a87682468cae6a78c98db8fe8136b578ece44f239d5efc64b3f83b26bd3",
+      "pinespeak/integration.py": "736dd91e640a2cf40db6eef9d5f28724384363d2e82a286ea9e75367a2c0119d",
+      "integrations/pinebox_pinespeak.py": "e7f7ce952f40c3578686ee7acde238f56ea3d8ed6eb42963e7ffff82ebbb5d14",
+      "integrations/pinespeak-live-link.cjs": "d59ec67b99dd3905a76066fe3a7b965d0614abcad768b968d555c481b8b7e6cd",
+      "integrations/pinespeak-activity.html": "484bfcd113eefd05314f5f74a2326e26fa3e1b8aae3bc15c89951a21b19f7114",
+      "integrations/pinespeak-activity-preload.cjs": "3470cbb3c534397d7f1babd7d0c1567924e395c752546e9906291f9888c03cce",
+      "scripts/install_pinepip.py": "004aaa7ae35159a7ad3a121e1a2391cc143a68d3b64b1cc038c21959bc4843e0",
+      "docs/hardware-clipboard-history.md": "157bbb05fdb2941fc8f1617e940e58e2d1bc86a30d1e1a54bec66696c86e9416"
+    }
+  },
+  "remote_install": {
+    "installer": {
+      "installed": 8,
+      "backup": "/home/ehm_eckx/pineSpeak/runtime/backups/pinepip-20261226T101446830638Z"
+    },
+    "verified_files": 8,
+    "source_manifest": "runtime/history-last-owner-source.json"
+  },
+  "windows_install": {
+    "at": "2026-12-26T10:15:31.7911516Z",
+    "files": [
+      {
+        "name": "pinespeak-live-link.cjs",
+        "source": "\\\\10.89.1.246\\ehm_eckx\\pinevoice-stack\\spark-agent\\desktop\\pinespeak-live-link.cjs",
+        "target": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs",
+        "before": "069b7ec525b51daac7478d9a5cb2a8bdc9109e698a7a09a3738a90ae1bebe14a",
+        "after": "d59ec67b99dd3905a76066fe3a7b965d0614abcad768b968d555c481b8b7e6cd"
+      },
+      {
+        "name": "pinespeak-activity.html",
+        "source": "\\\\10.89.1.246\\ehm_eckx\\pinevoice-stack\\spark-agent\\desktop\\pinespeak-activity.html",
+        "target": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-activity.html",
+        "before": "6555ec8b17f3fc1189d68869a6bf8d633bd7d2be8c1f9fae345e1445b3c3687e",
+        "after": "484bfcd113eefd05314f5f74a2326e26fa3e1b8aae3bc15c89951a21b19f7114"
+      },
+      {
+        "name": "pinespeak-activity-preload.cjs",
+        "source": "\\\\10.89.1.246\\ehm_eckx\\pinevoice-stack\\spark-agent\\desktop\\pinespeak-activity-preload.cjs",
+        "target": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-activity-preload.cjs",
+        "before": "4e7b61d28669940a52bcb22e0d87a72e6010f8834b5bef41e618bbd7ee2e9dfe",
+        "after": "3470cbb3c534397d7f1babd7d0c1567924e395c752546e9906291f9888c03cce"
+      }
+    ],
+    "verified_files": 3,
+    "backup": "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-history-last-owner-20261226T101531Z",
+    "local_backup": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineSpeak\\backups\\history-last-owner-20261226T101531Z",
+    "native_rebuild_required": true,
+    "no_clipboard_or_recording_actions": true
+  },
+  "backend_activation": {
+    "at": "2026-12-26T10:16:29.492064+00:00",
+    "backup": "runtime/backups/history-wake-activation-20261226T101629Z",
+    "before_pids": {
+      "pinespeak.service": "3653425",
+      "respeaker.service": "4017151",
+      "whisper.service": "1125139"
+    },
+    "before_counts": {
+      "recordings": 91,
+      "away_batches": 1
+    },
+    "guard_clear": true,
+    "before_clip": {
+      "owner_healthy": true,
+      "observer_available": true,
+      "connected": true,
+      "state": "IDLE",
+      "rtc_active": false,
+      "busy": false,
+      "physical_recording": false
+    },
+    "after_pids": {
+      "pinespeak.service": "4090227",
+      "respeaker.service": "4017151",
+      "whisper.service": "1125139"
+    },
+    "after_counts": {
+      "recordings": 91,
+      "away_batches": 1
+    },
+    "after_clip": {
+      "owner_healthy": true,
+      "observer_available": true,
+      "connected": true,
+      "state": "IDLE",
+      "rtc_active": false,
+      "busy": false,
+      "physical_recording": false
+    },
+    "service_ready": true,
+    "clip_and_whisper_not_restarted": true
+  },
+  "backend_route": {
+    "at": "2026-12-26T10:16:45.115256+00:00",
+    "backend_route": 200,
+    "nonrecipient_rejected": true,
+    "events": 0,
+    "source": "read-only poll with unregistered random identity"
+  },
+  "tests": {
+    "python_passed": 104,
+    "native_passed": 153,
+    "manager_library_passed": 42,
+    "browser_suites": [
+      "pinespeak-activity",
+      "pinespeak-activity-history"
+    ],
+    "independent_backend_review": "passed",
+    "startup_checker": "not rerun; isolated Electron runtime unavailable",
+    "live_windows_hardware_verification": "pending desktop rebuild and explicit enable"
+  },
+  "native_activation": "Choose Update and rebuild Pine, then enable Live Link once to register this installation as last recipient.",
+  "behavior": {
+    "physical_idle_double_tap": true,
+    "disabled_mode_history_wake": true,
+    "explicit_enable_only": true,
+    "copy_receipt_in_lower_pill": true,
+    "both_history_x_dismiss": true,
+    "dismiss_preserves_existing_armed_watch": true,
+    "last_recipient_only": true,
+    "stale_gestures_not_replayed": true,
+    "pinebox_must_be_running": true,
+    "onscreen_doubleclick_unchanged": true
+  },
+  "recording_or_clipboard_actions_performed": false,
+  "bridge": {
+    "checked_at": "2026-12-26T10:22:44.278467+00:00",
+    "bridge_ready": true,
+    "bridge_route_status": 200,
+    "unregistered_identity_rejected": true,
+    "attempts": 1,
+    "container_status": "running",
+    "container_health": "healthy"
+  },
+  "verified_at": "2026-12-26T10:23:11.173955+00:00",
+  "services_ready": true,
+  "final_clip": {
+    "owner_healthy": true,
+    "observer_available": true,
+    "connected": true,
+    "state": "IDLE",
+    "rtc_active": false,
+    "busy": false,
+    "physical_recording": false
+  },
+  "native_activation_pending": true,
+  "user_confirmed_shortcut": "Clip physical button"
+}

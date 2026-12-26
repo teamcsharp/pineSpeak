@@ -1,0 +1,34 @@
+{
+  "status": "passed",
+  "stylesheets": 54,
+  "viewports": [
+    {
+      "width": 490,
+      "height": 426,
+      "row_height": 135.5,
+      "body_height": 151.515625,
+      "title_unclipped": true,
+      "rows_overlap": false,
+      "copy_usable": true
+    },
+    {
+      "width": 900,
+      "height": 500,
+      "row_height": 121.5,
+      "body_height": 198.0625,
+      "title_unclipped": true,
+      "rows_overlap": false,
+      "copy_usable": true
+    },
+    {
+      "width": 320,
+      "height": 400,
+      "row_height": 121.5,
+      "body_height": 703.265625,
+      "title_unclipped": true,
+      "rows_overlap": false,
+      "copy_usable": true
+    }
+  ],
+  "browser_errors": []
+}

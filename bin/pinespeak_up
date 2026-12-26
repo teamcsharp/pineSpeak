@@ -1,0 +1,10 @@
+#!/bin/sh
+# Development wrapper; installed commands use the root-owned launcher.
+set -eu
+if [ "$(id -u)" = 0 ]; then
+  echo 'Run this repository wrapper as the PineSpeak operator; use the installed /bin command under sudo.' >&2
+  exit 2
+fi
+PINESPEAK_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$PINESPEAK_ROOT"
+exec "$PINESPEAK_ROOT/.venv/bin/python" -m pinespeak.service_control up "$@"

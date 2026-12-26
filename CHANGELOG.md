@@ -1,0 +1,23 @@
+# Changelog
+
+## December 25, 2026 - intermittent Clip presence
+
+Added a shared-owner presence monitor and cached connection/freshness fields for clients. Offline sync/discovery jobs now wait durably and automatically resume when the Clip returns without exhausting retry limits. Recording-busy deferrals also preserve attempts. Local transcription continues during slow connection probes; presence checks continue during inference and skip active device operations. Cancellation and source-verification failures remain respected. Added focused regression coverage for these behaviors and the automatic discovery-to-transcription chain.
+
+## December 25, 2026 - session draft inbox
+
+Added authenticated destination registration/heartbeats for PineBox and agent sessions, durable selected-text drafts, owner-only inbox claim/acknowledgement and sender-visible receipts. Offline destinations remain available for queued delivery. Shared events do not contain private draft text. Added seven MCP tools, bringing the total to 29, and additive SQLite schema version 2. Twenty-two backend tests pass, including actual MCP transport interoperability and ownership denials. Delivery always creates an untrusted draft; it never executes the spoken words.
+
+## 0.1.0 - December 24, 2026
+
+Initial Spark service implementation: audited and reused existing Clip/Whisper services; adopted the legacy library; added SQLite indexing, jobs/retries/recovery, scoped REST/audio/SSE, MCP HTTP/stdio, management UI and Pine Client entry point. Added staged SDK pagination/command serialization fixes, systemd installation, reversible scheduler migration and documentation.
+
+The initial retained-scheduler deployment left providers untouched. The subsequent migration proceeded only after Clip IDLE was observed and checked again; Pine Box's master credential was not reused. The legacy scheduler is now disabled and PineSpeak owns automatic synchronization.
+
+Hardware acceptance identified the SDK already_synced response without a complete field; PineSpeak now validates that response manifest and retains explicit rejection of incomplete results. Provider timeouts allow the SDK transfer window to finish. Added independent device inventory and encoded-packet verification after a legacy file was found with a mismatched size; preserved that entry with a visible source warning and restricted its playback/retranscription.
+
+Standalone desktop packaging and advanced live/semantic features remain planned.
+
+- Added opt-in same-owner RTC Live link and first-pause clipboard capture, owner-bound leases, started/processing/final phrase events, bounded ephemeral audio, confirmed final-tail drain, and stop watchdog recovery. Physical stored-recording stop now schedules discovery immediately on its next presence observation.
+
+- Added reversible saved-library Trash/restore, text/JSON exports, and explicit guarded per-session device deletion while retaining verified local copies. Added live/quick-capture silence delay settings, default1.5 seconds and bounded0.02-4 seconds, including active-lease updates.

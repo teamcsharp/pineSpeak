@@ -1,0 +1,96 @@
+{
+  "checked_at": "2026-12-25T11:45:59.537800+00:00",
+  "read_only": true,
+  "connected": true,
+  "state": "IDLE",
+  "cursor": 10,
+  "connection_epoch": 19,
+  "observer_errors": 0,
+  "gap": false,
+  "events": [
+    {
+      "cursor": 1,
+      "type": "recording.started",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 13,
+      "observed_at_utc": "2026-12-25T11:31:54.809738+00:00"
+    },
+    {
+      "cursor": 2,
+      "type": "recording.stopped",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 13,
+      "observed_at_utc": "2026-12-25T11:32:41.329441+00:00"
+    },
+    {
+      "cursor": 3,
+      "type": "recording.started",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 13,
+      "observed_at_utc": "2026-12-25T11:36:20.412434+00:00"
+    },
+    {
+      "cursor": 4,
+      "type": "recording.stopped",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 13,
+      "observed_at_utc": "2026-12-25T11:36:36.133373+00:00"
+    },
+    {
+      "cursor": 5,
+      "type": "recording.started",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 17,
+      "observed_at_utc": "2026-12-25T11:39:45.855033+00:00"
+    },
+    {
+      "cursor": 6,
+      "type": "recording.stopped",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 17,
+      "observed_at_utc": "2026-12-25T11:39:53.895309+00:00"
+    },
+    {
+      "cursor": 7,
+      "type": "recording.started",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 17,
+      "observed_at_utc": "2026-12-25T11:40:15.174710+00:00"
+    },
+    {
+      "cursor": 8,
+      "type": "recording.stopped",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 17,
+      "observed_at_utc": "2026-12-25T11:40:39.135140+00:00"
+    },
+    {
+      "cursor": 9,
+      "type": "recording.started",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 17,
+      "observed_at_utc": "2026-12-25T11:41:51.416193+00:00"
+    },
+    {
+      "cursor": 10,
+      "type": "recording.stopped",
+      "source": "device",
+      "connected": true,
+      "connection_epoch": 17,
+      "observed_at_utc": "2026-12-25T11:42:41.857083+00:00"
+    }
+  ],
+  "notes": [
+    "Cached journal only; no device commands, real recordings, clipboard, or lease mutation.",
+    "No transcript text, recording identifiers, credentials, or lease identifiers retained."
+  ]
+}

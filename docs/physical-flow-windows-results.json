@@ -1,0 +1,53 @@
+﻿{
+    "Status":  "installed",
+    "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z",
+    "Files":  [
+                  {
+                      "File":  "pinespeak-live-link.cjs",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\pinespeak-live-link.cjs",
+                      "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\pinespeak-live-link.cjs.before",
+                      "Before":  "87e318a68e75ec93a318ed59ccb806632ff01350bd3f038ad408f72f39c46cba",
+                      "After":  "fb71d33c8bb8f5d581621249c15ec81eb28deb541c8281ff461eaa26613d4097",
+                      "UnrelatedCodePreserved":  true
+                  },
+                  {
+                      "File":  "pinespeak-activity.html",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-activity.html",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\pinespeak-activity.html",
+                      "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\pinespeak-activity.html.before",
+                      "Before":  "d71b6ac34f402d99a94abd0855c1a6192cfae5345d0435b60fe604e47bdcdf89",
+                      "After":  "d21af28b70ad5b47c434d95b1638e88911eb7dd9c2487916350b2c79369f51eb",
+                      "UnrelatedCodePreserved":  true
+                  },
+                  {
+                      "File":  "json-request.cjs",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\json-request.cjs",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\json-request.cjs",
+                      "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\json-request.cjs.before",
+                      "Before":  "d7bcdbd28607718a5451e36978ea9628df4c63562c71c4744515e22da8b1d7af",
+                      "After":  "49d4215367678f1ce82e80aead18c0ce4860b36be75db0a65e5e17b80bff9c36",
+                      "UnrelatedCodePreserved":  true
+                  },
+                  {
+                      "File":  "renderer\\pine-pip.js",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\renderer\\pine-pip.js",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\renderer-pine-pip.js",
+                      "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\renderer-pine-pip.js.before",
+                      "Before":  "6e4348aec15a920d4340f867c696504e436345cda04e61f49d3d06a570f1caa1",
+                      "After":  "6e4348aec15a920d4340f867c696504e436345cda04e61f49d3d06a570f1caa1",
+                      "UnrelatedCodePreserved":  true
+                  },
+                  {
+                      "File":  "renderer\\pine-pip.css",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\renderer\\pine-pip.css",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\renderer-pine-pip.css",
+                      "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-physical-flow-20261225T111450769Z\\renderer-pine-pip.css.before",
+                      "Before":  "ad4bafe0aac505b982fe7fb454bac4da9ca71d355ab2acc00a731edefa840dc1",
+                      "After":  "ad4bafe0aac505b982fe7fb454bac4da9ca71d355ab2acc00a731edefa840dc1",
+                      "UnrelatedCodePreserved":  true
+                  }
+              ],
+    "RestartRequired":  true,
+    "RunningApplicationRestarted":  false
+}

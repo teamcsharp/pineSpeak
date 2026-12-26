@@ -1,0 +1,599 @@
+{
+  "checks": [
+    "Dropdown History opens dedicated tab with truthful totals, newest-first dates, pending entries, and literal titles",
+    "History selection supports mocked clipboard copy, saved edits, and text export",
+    "History polling preserves the selected transcript and scroll position",
+    "Trash requires explicit confirmation and a mocked restore returns the recording to History",
+    "Server-backed search, empty results, and both pagination directions work across 137 recordings",
+    "Library, On Clip, Trash, and microphone History navigation remain available",
+    "320x400, 320x800, 490x426, and 900x700 layouts contain 100 nonoverlapping long rows, wrapped tabs, scrollable history, wheel chaining beyond the narrow list boundary, and reachable copy controls"
+  ],
+  "layouts": [
+    {
+      "viewport": {
+        "width": 320,
+        "height": 400
+      },
+      "popup": {
+        "left": 5,
+        "right": 315,
+        "top": 24,
+        "bottom": 390,
+        "width": 310,
+        "height": 366
+      },
+      "body": {
+        "left": 6,
+        "right": 314,
+        "top": 322.703125,
+        "bottom": 1041.90625,
+        "width": 308,
+        "height": 719.203125
+      },
+      "list": {
+        "left": 6,
+        "right": 314,
+        "top": 323.703125,
+        "bottom": 453.703125,
+        "width": 308,
+        "height": 130
+      },
+      "listClient": 130,
+      "listScroll": 13010,
+      "pageWidth": 320,
+      "popupClient": 308,
+      "popupScroll": 308,
+      "tabs": [
+        {
+          "left": 16,
+          "right": 100.21875,
+          "top": 215.046875,
+          "bottom": 242.4375,
+          "width": 84.21875,
+          "height": 27.390625
+        },
+        {
+          "left": 106.21875,
+          "right": 162.65625,
+          "top": 215.046875,
+          "bottom": 242.4375,
+          "width": 56.4375,
+          "height": 27.390625
+        },
+        {
+          "left": 168.65625,
+          "right": 246.640625,
+          "top": 215.046875,
+          "bottom": 242.4375,
+          "width": 77.984375,
+          "height": 27.390625
+        },
+        {
+          "left": 16,
+          "right": 89.28125,
+          "top": 248.4375,
+          "bottom": 275.828125,
+          "width": 73.28125,
+          "height": 27.390625
+        },
+        {
+          "left": 95.28125,
+          "right": 159.046875,
+          "top": 248.4375,
+          "bottom": 275.828125,
+          "width": 63.765625,
+          "height": 27.390625
+        }
+      ],
+      "rows_checked": 100,
+      "editor_reachable": {
+        "point": {
+          "x": 160,
+          "y": 355.75
+        },
+        "wheel_steps": 6,
+        "visible": 68.5,
+        "containers": [
+          {
+            "name": "pinespeak-popup",
+            "top": 330,
+            "overflow": "auto",
+            "client": 364,
+            "scroll": 1057
+          },
+          {
+            "name": "pinespeak-body",
+            "top": 0,
+            "overflow": "visible",
+            "client": 718,
+            "scroll": 718
+          },
+          {
+            "name": "pinespeak-detail",
+            "top": 0,
+            "overflow": "visible",
+            "client": 547,
+            "scroll": 547
+          }
+        ]
+      },
+      "copy_reachable": {
+        "point": {
+          "x": 50.7265625,
+          "y": 255.6875
+        },
+        "wheel_steps": 0,
+        "visible": 32.84375,
+        "containers": [
+          {
+            "name": "pinespeak-popup",
+            "top": 330,
+            "overflow": "auto",
+            "client": 364,
+            "scroll": 1057
+          },
+          {
+            "name": "pinespeak-body",
+            "top": 0,
+            "overflow": "visible",
+            "client": 718,
+            "scroll": 718
+          },
+          {
+            "name": "pinespeak-detail",
+            "top": 0,
+            "overflow": "visible",
+            "client": 547,
+            "scroll": 547
+          }
+        ]
+      },
+      "list_boundary_wheel_chain": {
+        "listTop": 12880,
+        "listLimit": 12880,
+        "popupTop": 300,
+        "bodyTop": 0
+      }
+    },
+    {
+      "viewport": {
+        "width": 320,
+        "height": 800
+      },
+      "popup": {
+        "left": 5,
+        "right": 315,
+        "top": 24,
+        "bottom": 795,
+        "width": 310,
+        "height": 771
+      },
+      "body": {
+        "left": 6,
+        "right": 314,
+        "top": 356.609375,
+        "bottom": 747.125,
+        "width": 308,
+        "height": 390.515625
+      },
+      "list": {
+        "left": 6,
+        "right": 314,
+        "top": 357.609375,
+        "bottom": 487.609375,
+        "width": 308,
+        "height": 130
+      },
+      "listClient": 130,
+      "listScroll": 13010,
+      "pageWidth": 320,
+      "popupClient": 308,
+      "popupScroll": 308,
+      "tabs": [
+        {
+          "left": 20,
+          "right": 104.21875,
+          "top": 245.953125,
+          "bottom": 273.34375,
+          "width": 84.21875,
+          "height": 27.390625
+        },
+        {
+          "left": 110.21875,
+          "right": 166.65625,
+          "top": 245.953125,
+          "bottom": 273.34375,
+          "width": 56.4375,
+          "height": 27.390625
+        },
+        {
+          "left": 172.65625,
+          "right": 250.640625,
+          "top": 245.953125,
+          "bottom": 273.34375,
+          "width": 77.984375,
+          "height": 27.390625
+        },
+        {
+          "left": 20,
+          "right": 93.28125,
+          "top": 279.34375,
+          "bottom": 306.734375,
+          "width": 73.28125,
+          "height": 27.390625
+        },
+        {
+          "left": 99.28125,
+          "right": 163.046875,
+          "top": 279.34375,
+          "bottom": 306.734375,
+          "width": 63.765625,
+          "height": 27.390625
+        }
+      ],
+      "rows_checked": 100,
+      "editor_reachable": {
+        "point": {
+          "x": 160,
+          "y": 717.265625
+        },
+        "wheel_steps": 0,
+        "visible": 59.71875,
+        "containers": [
+          {
+            "name": "pinespeak-popup",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 769,
+            "scroll": 769
+          },
+          {
+            "name": "pinespeak-body",
+            "top": 0,
+            "overflow": "auto",
+            "client": 390,
+            "scroll": 762
+          },
+          {
+            "name": "pinespeak-detail",
+            "top": 0,
+            "overflow": "visible",
+            "client": 591,
+            "scroll": 591
+          }
+        ]
+      },
+      "copy_reachable": {
+        "point": {
+          "x": 52.7265625,
+          "y": 621.59375
+        },
+        "wheel_steps": 0,
+        "visible": 32.84375,
+        "containers": [
+          {
+            "name": "pinespeak-popup",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 769,
+            "scroll": 769
+          },
+          {
+            "name": "pinespeak-body",
+            "top": 0,
+            "overflow": "auto",
+            "client": 390,
+            "scroll": 762
+          },
+          {
+            "name": "pinespeak-detail",
+            "top": 0,
+            "overflow": "visible",
+            "client": 591,
+            "scroll": 591
+          }
+        ]
+      },
+      "list_boundary_wheel_chain": {
+        "listTop": 12879,
+        "listLimit": 12880,
+        "popupTop": 0,
+        "bodyTop": 300
+      }
+    },
+    {
+      "viewport": {
+        "width": 490,
+        "height": 426
+      },
+      "popup": {
+        "left": 10,
+        "right": 480,
+        "top": 24,
+        "bottom": 416,
+        "width": 470,
+        "height": 392
+      },
+      "body": {
+        "left": 11,
+        "right": 479,
+        "top": 222.046875,
+        "bottom": 389.5,
+        "width": 468,
+        "height": 167.453125
+      },
+      "list": {
+        "left": 11,
+        "right": 155,
+        "top": 223.046875,
+        "bottom": 349.109375,
+        "width": 144,
+        "height": 126.0625
+      },
+      "listClient": 126,
+      "listScroll": 15843,
+      "pageWidth": 490,
+      "popupClient": 468,
+      "popupScroll": 468,
+      "tabs": [
+        {
+          "left": 21,
+          "right": 105.21875,
+          "top": 163.71875,
+          "bottom": 191.109375,
+          "width": 84.21875,
+          "height": 27.390625
+        },
+        {
+          "left": 111.21875,
+          "right": 167.65625,
+          "top": 163.71875,
+          "bottom": 191.109375,
+          "width": 56.4375,
+          "height": 27.390625
+        },
+        {
+          "left": 173.65625,
+          "right": 251.640625,
+          "top": 163.71875,
+          "bottom": 191.109375,
+          "width": 77.984375,
+          "height": 27.390625
+        },
+        {
+          "left": 257.640625,
+          "right": 330.921875,
+          "top": 163.71875,
+          "bottom": 191.109375,
+          "width": 73.28125,
+          "height": 27.390625
+        },
+        {
+          "left": 336.921875,
+          "right": 400.6875,
+          "top": 163.71875,
+          "bottom": 191.109375,
+          "width": 63.765625,
+          "height": 27.390625
+        }
+      ],
+      "rows_checked": 100,
+      "editor_reachable": {
+        "point": {
+          "x": 317.5,
+          "y": 356.9765625
+        },
+        "wheel_steps": 1,
+        "visible": 65.046875,
+        "containers": [
+          {
+            "name": "pinespeak-popup",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 390,
+            "scroll": 390
+          },
+          {
+            "name": "pinespeak-body",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 166,
+            "scroll": 166
+          },
+          {
+            "name": "pinespeak-detail",
+            "top": 55,
+            "overflow": "auto",
+            "client": 166,
+            "scroll": 547
+          }
+        ]
+      },
+      "copy_reachable": {
+        "point": {
+          "x": 200.7265625,
+          "y": 258.640625
+        },
+        "wheel_steps": 0,
+        "visible": 32.84375,
+        "containers": [
+          {
+            "name": "pinespeak-popup",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 390,
+            "scroll": 390
+          },
+          {
+            "name": "pinespeak-body",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 166,
+            "scroll": 166
+          },
+          {
+            "name": "pinespeak-detail",
+            "top": 55,
+            "overflow": "auto",
+            "client": 166,
+            "scroll": 547
+          }
+        ]
+      },
+      "list_boundary_wheel_chain": null
+    },
+    {
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "popup": {
+        "left": 10,
+        "right": 710,
+        "top": 30,
+        "bottom": 690,
+        "width": 700,
+        "height": 660
+      },
+      "body": {
+        "left": 11,
+        "right": 709,
+        "top": 266.5,
+        "bottom": 654.0625,
+        "width": 698,
+        "height": 387.5625
+      },
+      "list": {
+        "left": 11,
+        "right": 219.390625,
+        "top": 267.5,
+        "bottom": 613.671875,
+        "width": 208.390625,
+        "height": 346.171875
+      },
+      "listClient": 346,
+      "listScroll": 13727,
+      "pageWidth": 900,
+      "popupClient": 698,
+      "popupScroll": 698,
+      "tabs": [
+        {
+          "left": 25,
+          "right": 109.21875,
+          "top": 205.171875,
+          "bottom": 232.5625,
+          "width": 84.21875,
+          "height": 27.390625
+        },
+        {
+          "left": 115.21875,
+          "right": 171.65625,
+          "top": 205.171875,
+          "bottom": 232.5625,
+          "width": 56.4375,
+          "height": 27.390625
+        },
+        {
+          "left": 177.65625,
+          "right": 255.640625,
+          "top": 205.171875,
+          "bottom": 232.5625,
+          "width": 77.984375,
+          "height": 27.390625
+        },
+        {
+          "left": 261.640625,
+          "right": 334.921875,
+          "top": 205.171875,
+          "bottom": 232.5625,
+          "width": 73.28125,
+          "height": 27.390625
+        },
+        {
+          "left": 340.921875,
+          "right": 404.6875,
+          "top": 205.171875,
+          "bottom": 232.5625,
+          "width": 63.765625,
+          "height": 27.390625
+        }
+      ],
+      "rows_checked": 100,
+      "editor_reachable": {
+        "point": {
+          "x": 464.6953125,
+          "y": 477.90625
+        },
+        "wheel_steps": 0,
+        "visible": 100,
+        "containers": [
+          {
+            "name": "pinespeak-popup",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 658,
+            "scroll": 658
+          },
+          {
+            "name": "pinespeak-body",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 387,
+            "scroll": 387
+          },
+          {
+            "name": "pinespeak-detail",
+            "top": 0,
+            "overflow": "auto",
+            "client": 387,
+            "scroll": 489
+          }
+        ]
+      },
+      "copy_reachable": {
+        "point": {
+          "x": 269.1171875,
+          "y": 362.09375
+        },
+        "wheel_steps": 0,
+        "visible": 32.84375,
+        "containers": [
+          {
+            "name": "pinespeak-popup",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 658,
+            "scroll": 658
+          },
+          {
+            "name": "pinespeak-body",
+            "top": 0,
+            "overflow": "hidden",
+            "client": 387,
+            "scroll": 387
+          },
+          {
+            "name": "pinespeak-detail",
+            "top": 0,
+            "overflow": "auto",
+            "client": 387,
+            "scroll": 489
+          }
+        ]
+      },
+      "list_boundary_wheel_chain": null
+    }
+  ],
+  "screenshots": [
+    "/home/ehm_eckx/pineSpeak/runtime/screenshots/pinepip-history-320x400.png",
+    "/home/ehm_eckx/pineSpeak/runtime/screenshots/pinepip-history-320x400-scrolled.png",
+    "/home/ehm_eckx/pineSpeak/runtime/screenshots/pinepip-history-320x800.png",
+    "/home/ehm_eckx/pineSpeak/runtime/screenshots/pinepip-history-320x800-scrolled.png",
+    "/home/ehm_eckx/pineSpeak/runtime/screenshots/pinepip-history-490x426.png",
+    "/home/ehm_eckx/pineSpeak/runtime/screenshots/pinepip-history-900x700.png"
+  ],
+  "renderer_styles_loaded": 54,
+  "hardware_access": false,
+  "real_clipboard_access": false,
+  "real_recording_mutation": false
+}

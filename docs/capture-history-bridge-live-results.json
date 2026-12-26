@@ -1,0 +1,38 @@
+{
+  "checked_at": "2026-12-25T09:35:07.506097+00:00",
+  "passed": true,
+  "read_only": true,
+  "startup_seconds_when_ready": 189.5,
+  "startup_exceeded_eight_minutes": false,
+  "probes": [
+    {
+      "at": "2026-12-25T09:35:04.882033+00:00",
+      "status": 200,
+      "seconds": 0.53
+    }
+  ],
+  "checks": {
+    "bridge_authenticated_200": true,
+    "unauthenticated_list_401": true,
+    "unauthenticated_detail_401": true,
+    "invalid_identifier_422": true,
+    "oversized_page_422": true,
+    "same_history_ids": true,
+    "same_history_total": true,
+    "same_newest_first_order": true,
+    "exact_full_text_matches": true,
+    "no_private_fields_or_lease_tokens": true
+  },
+  "history_total": 19,
+  "exact_text_rows_checked": 19,
+  "text_mismatch_ids": [],
+  "only_bridge_ids": [],
+  "only_direct_ids": [],
+  "capture_started": false,
+  "recordings_mutated": false,
+  "clipboard_written": false,
+  "notes": [
+    "Only private read-only HTTP requests were issued.",
+    "Transcript text, credentials, and lease tokens are not included in this report."
+  ]
+}

@@ -1,0 +1,25 @@
+{
+    "ok":  true,
+    "at_utc":  "2026-12-25T10:13:23.5676643Z",
+    "backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-activity-stop-20261225T101323112Z",
+    "files":  [
+                  {
+                      "name":  "pinespeak-live-link.cjs",
+                      "path":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs",
+                      "source":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\integrations\\pinespeak-live-link.cjs",
+                      "before":  "f8e4aa6ce0ae7c8a877ebb677c7aecb91af0b4a1f101ddce81b4f5b4f2787999",
+                      "after":  "cdeb6f6e404b7febf7f5c757ad0d95800c5805c421cbe0bea79caab9bfbe8e1c",
+                      "changed":  true
+                  },
+                  {
+                      "name":  "pinespeak-activity.html",
+                      "path":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-activity.html",
+                      "source":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\integrations\\pinespeak-activity.html",
+                      "before":  "df1f64fb11b1de9e0a435ad1b6bdee9dab253cc92fcfcc1d5faf309e32ee7770",
+                      "after":  "d71b6ac34f402d99a94abd0855c1a6192cfae5345d0435b60fe604e47bdcdf89",
+                      "changed":  true
+                  }
+              ],
+    "restart_required":  true,
+    "running_app_restarted":  false
+}

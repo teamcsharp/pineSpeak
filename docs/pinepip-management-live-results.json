@@ -1,0 +1,30 @@
+{
+  "checked_at": 1798185854.408206,
+  "capture_started": false,
+  "recordings_mutated": false,
+  "silence": {
+    "default_seconds": 1.5,
+    "minimum_seconds": 0.02,
+    "maximum_seconds": 4,
+    "contracts_checked": 2
+  },
+  "library": {
+    "total": 14,
+    "trash": 0,
+    "unique_titles": true
+  },
+  "bridge_service_connected": true,
+  "clip_connected": true,
+  "bridge_live_settings": 1.5,
+  "read_only_exports": {
+    "text_status": 200,
+    "audio_range_status": 206,
+    "audio_range_bytes": 4
+  },
+  "unauthenticated_audio": 401,
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active"
+  },
+  "windows_rebuild_required": true
+}

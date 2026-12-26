@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "pinespeak": {
+      "command": "/home/ehm_eckx/pineSpeak/.venv/bin/pinespeak",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "PINESPEAK_TOKEN_FILE": "/home/ehm_eckx/pineSpeak/runtime/clients/my-editor.token"
+      }
+    }
+  }
+}

@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PineSpeak activity</title>
+<style>
+:root{color-scheme:dark;font:12px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-end;gap:6px;padding:4px;user-select:none;-webkit-user-select:none}
+.activity{--accent:#91e8be;display:flex;align-items:center;gap:9px;width:100%;height:50px;flex:0 0 50px;min-width:0;padding:7px 8px 7px 11px;border:1px solid rgba(174,213,192,.3);border-radius:26px;background:rgba(13,24,20,.95);color:#edf7f1;box-shadow:0 2px 8px #0006;overflow:hidden;-webkit-app-region:no-drag}
+.icon{display:grid;place-items:center;width:29px;height:29px;flex:0 0 29px;border-radius:50%;padding:0;border:0;cursor:pointer;color:var(--accent);background:rgba(145,232,190,.09);-webkit-app-region:no-drag}
+.icon:hover:not(:disabled),.icon[aria-expanded="true"]{background:rgba(145,232,190,.2)}
+.icon:disabled{cursor:default;opacity:.55}
+.icon:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+.icon svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.icon .check,.icon .alert{display:none}
+.words{flex:1;min-width:0}
+.eyebrow{font-size:8px;font-weight:700;letter-spacing:.13em;line-height:1.3;color:#94b5a4;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.status{font-size:12px;font-weight:600;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.description{display:none}
+.activity[data-details="true"] .eyebrow,.activity[data-details="true"] .wave{display:none}
+.activity[data-details="true"] .description{display:block;font-size:10px;line-height:1.3;color:#d4d8c8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.activity[data-state="waiting_for_text_field"] .eyebrow{display:none}
+.activity[data-state="waiting_for_text_field"] .description{display:block;font-size:10px;line-height:1.3;color:#c4cdb7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.activity[data-state="waiting_for_text_field"] .wave{display:none}
+.activity[data-history-warning="true"] .eyebrow,.activity[data-history-warning="true"] .wave{display:none}
+.activity[data-history-warning="true"] .description{display:block;font-size:10px;line-height:1.3;color:#e4ce9a}
+.activity[data-mode="button"]:not([data-state="transcribing"]) .wave{display:none}
+.activity[data-mode="button"]:not([data-state="waiting_for_text_field"]) .eyebrow{font-size:7px;line-height:1.2}
+.activity[data-mode="button"]:not([data-state="waiting_for_text_field"]) .status{font-size:11px;line-height:1.25}
+.activity[data-mode="button"]:not([data-state="waiting_for_text_field"]) .description{display:block;font-size:9px;line-height:1.2;color:#b1cabb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wave{display:flex;align-items:center;justify-content:center;gap:2px;width:26px;height:22px;flex:0 0 26px;color:var(--accent)}
+.wave i{display:block;width:3px;height:5px;border-radius:3px;background:currentColor;transform-origin:center;animation:voice 950ms ease-in-out infinite}
+.wave i:nth-child(2){height:13px;animation-delay:-550ms}
+.wave i:nth-child(3){height:20px;animation-delay:-230ms}
+.wave i:nth-child(4){height:10px;animation-delay:-710ms}
+.stop{display:grid;place-items:center;width:24px;height:24px;flex:0 0 24px;padding:0;border:0;border-radius:50%;background:transparent;color:#a9bdb1;cursor:pointer;-webkit-app-region:no-drag}
+.stop:hover{background:#ffffff12;color:#fff}
+.stop:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
+.stop:disabled{opacity:.45;cursor:default}
+.stop svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+.activity[data-state="starting"],.activity[data-state="transcribing"]{--accent:#e4ce9a}
+.activity[data-state="waiting_for_text_field"]{--accent:#cfbd8d}
+.activity[data-state="error"],.activity[data-state="unavailable"]{--accent:#f0a58e}
+.activity[data-state="error"] .icon .mic,.activity[data-state="unavailable"] .icon .mic{display:none}
+.activity[data-state="error"] .icon .alert,.activity[data-state="unavailable"] .icon .alert{display:block}
+.activity[data-state="copied"] .icon .mic,.activity[data-state="delivered"] .icon .mic{display:none}
+.activity[data-state="copied"] .icon .check,.activity[data-state="delivered"] .icon .check{display:block}
+.activity:not([data-state="listening"]) .wave i{animation:none;height:3px}
+.activity[data-state="transcribing"] .wave i,.activity[data-state="starting"] .wave i{animation:thinking 1.1s ease-in-out infinite}
+.activity[data-state="transcribing"] .wave i:nth-child(2),.activity[data-state="starting"] .wave i:nth-child(2){animation-delay:.15s}
+.activity[data-state="transcribing"] .wave i:nth-child(3),.activity[data-state="starting"] .wave i:nth-child(3){animation-delay:.3s}
+.activity[data-state="transcribing"] .wave i:nth-child(4),.activity[data-state="starting"] .wave i:nth-child(4){animation-delay:.45s}
+.activity[data-state="waiting"] .wave,.activity[data-state="armed"] .wave,.activity[data-state="copied"] .wave,.activity[data-state="delivered"] .wave,.activity[data-state="finished"] .wave,.activity[data-state="disabled"] .wave{opacity:0}
+@keyframes voice{0%,100%{transform:scaleY(.5);opacity:.55}50%{transform:scaleY(1);opacity:1}}
+@keyframes thinking{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:1;transform:translateY(-3px)}}
+@media(prefers-reduced-motion:reduce){.wave i{animation:none!important}}
+@media(max-width:250px){.activity{gap:6px;padding-left:8px}.wave{display:none}.eyebrow{font-size:7px}.status{font-size:11px}}
+
+.history-panel{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;width:100%;overflow:hidden;border:1px solid #38594b;border-radius:14px;background:rgba(12,24,19,.98);box-shadow:0 3px 14px #0005;color:#e8f2ec;-webkit-app-region:no-drag}
+.history-panel[hidden]{display:none}
+.history-head{display:flex;align-items:center;gap:8px;flex:0 0 auto;padding:11px 12px 9px;border-bottom:1px solid #294237}
+.history-heading{flex:1;min-width:0}
+.history-title{margin:0;font-size:13px;font-weight:650;line-height:1.4}
+.history-subtitle{margin-top:2px;color:#95b4a3;font-size:10px;line-height:1.4}
+.history-enable{display:inline-flex;align-items:center;margin:6px 0 0;padding:3px 7px;min-height:23px;border:1px solid #426451;border-radius:6px;background:#1d3a29;color:#c6eed4;font:10px/1.4 system-ui;cursor:pointer}
+.history-enable:hover:not(:disabled){background:#2b5037}
+.history-enable:disabled{border-color:transparent;background:transparent;color:#9ebdaa;cursor:default;padding-left:0}
+.history-enable[hidden]{display:none}
+.history-enable:focus-visible{outline:1px solid #91e8be;outline-offset:1px}
+.history-icon-button{display:grid;place-items:center;flex:0 0 28px;width:28px;height:28px;padding:5px;border:1px solid transparent;border-radius:7px;background:transparent;color:#abc9b8;cursor:pointer;font:inherit}
+.history-icon-button:hover:not(:disabled){color:#edf7f1;background:#243d30;border-color:#426451}
+.history-icon-button:disabled{opacity:.4;cursor:default}
+.history-icon-button svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.history-icon-button:focus-visible,.history-page:focus-visible{outline:1px solid #91e8be;outline-offset:1px}
+.history-notice{flex:0 0 auto;margin:0;padding:7px 12px;font-size:11px;line-height:1.4;color:#b7d6c3;background:#13291d;overflow-wrap:anywhere}
+.history-notice[hidden]{display:none}
+.history-notice[data-kind="error"]{color:#f4bdab;background:#34241e}
+.history-save-warning{flex:0 0 auto;margin:0;padding:7px 12px;background:#302a1c;color:#e4ce9a;font-size:10px;line-height:1.4;overflow-wrap:anywhere}
+.history-save-warning[hidden]{display:none}
+.history-list{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px;scrollbar-width:thin;scrollbar-color:#426451 transparent}
+.history-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 30px;gap:9px;align-items:start;margin-bottom:7px;padding:10px;border:1px solid #2b4738;border-radius:10px;background:#14271d}
+.history-row:last-child{margin-bottom:0}
+.history-row:hover{border-color:#42644f;background:#192e22}
+.history-insert{position:absolute;inset:0;z-index:1;width:100%;height:100%;padding:0;border:0;border-radius:inherit;background:transparent;cursor:pointer}
+.history-insert:focus-visible{outline:2px solid #91e8be;outline-offset:-2px}
+.history-insert:disabled{cursor:default}
+.history-row:has(.history-insert:not(:disabled)):hover{border-color:#629878;background:#1c3426}
+.history-insert-hint{display:flex;align-items:center;gap:5px;margin-top:8px;color:#99c9aa;font-size:10px;line-height:1.35}
+.history-insert-hint svg{width:12px;height:12px;flex:0 0 12px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.history-row[data-inserting="true"] .history-insert-hint{color:#e4ce9a}
+.history-row[data-inserted="true"] .history-insert-hint{color:#c1f0cc}
+.history-content{min-width:0}
+.history-row-title{margin:0;font-size:12px;font-weight:600;line-height:1.4;color:#e3f1e8;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.history-row-title[hidden]{display:none}
+.history-meta{display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;color:#8fb39d;font-size:10px;line-height:1.35}
+.history-preview{margin:6px 0 0;font-size:12px;line-height:1.5;color:#d8e8dc;overflow-wrap:anywhere;white-space:pre-line;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.history-pending{color:#cbbb91}
+.history-copy{position:relative;z-index:2;margin-top:0;border-color:#35533f;background:#193224;color:#a7e0bd}
+.history-copy.is-copied{color:#e5f8e9;background:#2a5138}
+.history-empty{margin:0;padding:24px 10px;color:#a6c3b1;text-align:center;font-size:11px;line-height:1.6}
+.history-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:0 0 auto;padding:8px 11px;border-top:1px solid #294237;color:#a6c3b1;font-size:10px;line-height:1.4}
+.history-page{display:grid;place-items:center;width:28px;height:25px;padding:0;border:1px solid #35533f;border-radius:6px;background:#192e22;color:#bdd8c8;font:16px/1 system-ui;cursor:pointer}
+.history-page:hover:not(:disabled){background:#294a35}
+.history-page:disabled{opacity:.35;cursor:default}
+.history-range{text-align:center}
+@media(max-width:320px){.history-head{padding:9px 10px 8px}.history-row{gap:7px;padding:8px}.history-list{padding:7px}.history-subtitle{font-size:9px}}
+@media(max-height:280px){.history-head{padding:6px 9px}.history-subtitle{display:none}.history-footer{padding:5px 9px}.history-notice{padding:5px 9px}}
+</style>
+</head>
+<body>
+
+<section id="capture-history" class="history-panel" aria-label="PineSpeak clipboard history" hidden>
+ <header class="history-head">
+  <div class="history-heading"><h1 class="history-title">Clipboard history</h1><div class="history-subtitle">Click an entry to insert &middot; Newest first</div><button class="history-enable" type="button" tabindex="-1" hidden>Enable Live Link</button></div>
+  <button class="history-icon-button history-refresh" type="button" title="Refresh capture history" aria-label="Refresh capture history" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.7-1L20 9M4 15l2.2 3A7 7 0 0 0 18 17"/></svg></button>
+  <button class="history-icon-button history-close" type="button" title="Close PineSpeak window" aria-label="Close PineSpeak window" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg></button>
+ </header>
+ <p class="history-save-warning" role="status" aria-live="polite" hidden>A transcript was not saved. Copy the current text to keep it.</p>
+ <p class="history-notice" role="status" aria-live="polite" hidden></p>
+ <div class="history-list" role="list" aria-label="Previous capture transcripts"></div>
+ <footer class="history-footer">
+  <button class="history-page history-previous" type="button" title="Previous captures" aria-label="Previous captures" tabindex="-1" disabled>&lsaquo;</button>
+  <span class="history-range">No captures</span>
+  <button class="history-page history-next" type="button" title="Next captures" aria-label="Next captures" tabindex="-1" disabled>&rsaquo;</button>
+ </footer>
+</section>
+<section class="activity" data-state="starting" aria-label="PineSpeak voice activity">
+ <button class="icon history-toggle" type="button" title="Capture history" aria-label="Capture history" aria-controls="capture-history" aria-expanded="false" tabindex="-1">
+  <svg class="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
+  <svg class="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
+  <svg class="alert" viewBox="0 0 24 24"><path d="m12 3 9 17H3L12 3ZM12 9v5M12 17v.2"/></svg>
+ </button>
+ <div class="words">
+  <div class="eyebrow" id="mode">PineSpeak</div>
+  <div class="status" id="status" role="status" aria-live="polite">Connecting</div>
+  <div class="description" id="description"></div>
+ </div>
+ <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+ <button class="stop" type="button" aria-label="Stop recording and transcribe" title="Stop recording and transcribe" tabindex="-1"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
+</section>
+<script>
+(function(){
+ 'use strict';
+ const host=document.querySelector('.activity'), status=document.querySelector('#status'), mode=document.querySelector('#mode');
+ const description=document.querySelector('#description'), stop=document.querySelector('.stop');
+ const api=window.pinespeakActivity;
+ let snapshot=null,lastInserted=0,deliveredUntil=0,timer=null,unsubscribe=null,stopPending=false,stopWasRecording=false,stopSequence=0;
+
+ const historyPanel=document.querySelector('.history-panel'),historyToggle=document.querySelector('.history-toggle');
+ const historyList=document.querySelector('.history-list'),historyNotice=document.querySelector('.history-notice');
+ const historySaveWarning=document.querySelector('.history-save-warning');
+ const historyRefresh=document.querySelector('.history-refresh'),historyClose=document.querySelector('.history-close'),historyEnable=document.querySelector('.history-enable');
+ const historyPrevious=document.querySelector('.history-previous'),historyNext=document.querySelector('.history-next'),historyRange=document.querySelector('.history-range');
+ const PAGE=30,COPY_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>';
+ const CHECK_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';
+ let historyOpen=false,historyTransition=false,historyDismissPending=false,historyDismissSequence=0,historyBusy=false,historyOffset=0,historyTotal=0,historyRows=[];
+ let historySequence=0,historyActionSequence=0,copyBusy=false,insertBusy=false,copyTimer=null,historyUnsubscribe=null,historyRefreshTimer=null,historyRequest=false,copyFeedbackUntil=0;
+ let enableBusy=false,historyCopiedUntil=0,historyCopyPillTimer=null;
+ const historyEnableSupported=Boolean(api&&typeof api.enableLiveLink==='function');
+ const historyInsertSupported=Boolean(api&&typeof api.insertHistory==='function');
+ const historySupported=Boolean(api&&typeof api.openHistory==='function'&&typeof api.closeHistory==='function'&&typeof api.listHistory==='function'&&typeof api.copyHistory==='function');
+ if(!historyInsertSupported)document.querySelector('.history-subtitle').textContent='PineSpeak voice transcripts \u00b7 Newest first';
+ historyToggle.disabled=!historySupported;
+ if(!historySupported)historyToggle.title='Capture history requires the updated PineBox desktop';
+ function historyMessage(text,kind){
+   historyNotice.textContent=text||'';historyNotice.hidden=!text;historyNotice.dataset.kind=kind||'info';
+   historyNotice.setAttribute('role',kind==='error'?'alert':'status');
+ }
+ function clearCopyReceipt(){
+   historyCopiedUntil=0;clearTimeout(historyCopyPillTimer);historyCopyPillTimer=null;
+ }
+ function historyControls(){
+   const armed=Boolean(snapshot&&snapshot.enabled&&snapshot.mode==='button');
+   historyEnable.hidden=!historyEnableSupported;
+   historyEnable.textContent=enableBusy?'Enabling Live Link\u2026':armed?'Live Link armed':snapshot&&snapshot.enabled?'Voice capture active':'Enable Live Link';
+   historyEnable.disabled=enableBusy||historyTransition||copyBusy||insertBusy||Boolean(snapshot&&snapshot.enabled);
+   historyEnable.title=armed?'Live Link stays ready for the Clip button.':'Enable quiet Live Link on this computer. Recording starts only with the Clip button.';
+   historyToggle.disabled=!historySupported||historyTransition;
+   historyClose.disabled=historyTransition;
+   historyRefresh.disabled=historyBusy||historyTransition||copyBusy||insertBusy||enableBusy;
+   historyPrevious.disabled=historyBusy||copyBusy||insertBusy||enableBusy||historyOffset<=0;
+   historyNext.disabled=historyBusy||copyBusy||insertBusy||enableBusy||historyOffset+PAGE>=historyTotal;
+   historyRange.textContent=historyTotal?(historyOffset+1)+'\u2013'+Math.min(historyOffset+historyRows.length,historyTotal)+' of '+historyTotal:'No captures';
+   for(const control of historyList.querySelectorAll('.history-copy,.history-insert'))control.disabled=copyBusy||insertBusy||enableBusy||historyTransition||control.dataset.ready!=='true';
+   render();
+ }
+ function historyVisible(value){
+   const wasOpen=historyOpen;historyOpen=Boolean(value);historyPanel.hidden=!historyOpen;
+   document.body.classList.toggle('history-open',historyOpen);
+   historyToggle.setAttribute('aria-expanded',String(historyOpen));
+   if(!historyOpen){historySequence++;historyActionSequence++;historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;clearCopyReceipt();clearTimeout(historyRefreshTimer);historyRefreshTimer=null;historyMessage('');}
+   else if(!wasOpen)queueHistoryRefresh(5000);
+   historyControls();
+ }
+ function dateLabel(value){
+   if(value==null||value==='')return '';
+   const date=new Date(typeof value==='number'?value*1000:value);
+   if(Number.isNaN(date.getTime()))return '';
+   return date.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+ }
+ function renderHistory(){
+   const savedScroll=historyList.scrollTop;
+   historyList.replaceChildren();
+   if(!historyRows.length){
+     const empty=document.createElement('p');empty.className='history-empty';
+     empty.textContent=historyBusy?'Loading your captures\u2026':'No previous captures yet. Your saved recordings and new voice captures will appear here.';
+     historyList.append(empty);historyControls();return;
+   }
+   for(const entry of historyRows){
+     const text=typeof entry.text==='string'?entry.text:'';
+     const title=String(entry.title||text.trim().split(/\r?\n/)[0]||'Untitled capture').slice(0,180);
+     const row=document.createElement('article');row.className='history-row';row.setAttribute('role','listitem');row.dataset.id=String(entry.id||'');
+     const content=document.createElement('div');content.className='history-content';
+     const heading=document.createElement('h2');heading.className='history-row-title';heading.textContent=title;heading.title=title;
+     const meta=document.createElement('div');meta.className='history-meta';
+     const source=document.createElement('span');source.textContent=({clip:'Clip recording',live_link:'Live Link',quick_clipboard:'Quick clipboard'})[entry.source]||'Saved capture';meta.append(source);
+     if(entry.completion==='partial'||entry.status==='partial'){const partial=document.createElement('span');partial.textContent='\u00b7 Partial capture';partial.className='history-pending';meta.append(partial);}
+     const saved=dateLabel(entry.saved_at);
+     if(saved){const time=document.createElement('time');time.textContent='\u00b7 '+saved;time.title='Saved '+saved;const date=new Date(typeof entry.saved_at==='number'?entry.saved_at*1000:entry.saved_at);time.dateTime=date.toISOString();meta.append(time);}
+     const preview=document.createElement('p');preview.className='history-preview';
+     const ready=entry.transcript_ready===true&&Boolean(text.trim())&&Boolean(entry.id);
+     preview.textContent=text.trim()||'Transcript pending';
+     if(!ready&&!text.trim())preview.classList.add('history-pending');
+     // Generated titles often repeat the transcript's opening words.
+     const compact=value=>String(value||'').replace(/\s+/g,' ').trim();
+     const titleStem=compact(title).replace(/(?:\u2026|\.{3})$/u,'').trim();
+     heading.hidden=ready&&Boolean(titleStem)&&compact(text).startsWith(titleStem);
+     const hint=document.createElement('span');hint.className='history-insert-hint';
+     const hintText=document.createElement('span');hintText.textContent=ready?(historyInsertSupported?'Insert into text field':'Update PineBox to insert'):'Waiting for transcription';
+     hint.innerHTML='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h8v5H5m3-3L5 9l3 3"/></svg>';hint.append(hintText);
+     content.append(heading,meta,preview,hint);
+     const insert=document.createElement('button');insert.type='button';insert.className='history-insert';
+     insert.title=!ready?'Transcript is not ready':historyInsertSupported?'Paste the full transcription into the active text field. It stays on your clipboard.':'Update and rebuild PineBox to insert transcriptions';
+     insert.setAttribute('aria-label','Insert '+title+' into active text field');
+     if(ready&&historyInsertSupported)insert.setAttribute('aria-description','Pastes the full transcription and keeps it on your clipboard.');
+     insert.dataset.ready=String(ready&&historyInsertSupported);insert.disabled=!ready||!historyInsertSupported||copyBusy||insertBusy;
+     insert.addEventListener('click',event=>{event.stopPropagation();insertCapture(entry.id,insert,row,hintText);});
+     const copy=document.createElement('button');copy.type='button';copy.className='history-icon-button history-copy';
+     copy.title=ready?'Copy transcription':'Transcript is not ready';copy.setAttribute('aria-label','Copy '+title);
+     copy.dataset.ready=String(ready);copy.disabled=!ready||copyBusy||insertBusy;copy.innerHTML=COPY_ICON;
+     copy.addEventListener('click',event=>{event.stopPropagation();copyCapture(entry.id,copy);});
+     row.append(content,insert,copy);historyList.append(row);
+   }
+   historyList.scrollTop=savedScroll;historyControls();
+ }
+ function historyRowsKey(rows){
+   return JSON.stringify(rows.map(entry=>[entry.id,entry.title,entry.text,entry.source,entry.saved_at,entry.transcript_ready,entry.status,entry.completion]));
+ }
+ async function loadHistory(nextOffset=historyOffset,quiet=false){
+   if(!historyOpen||!historySupported)return;
+   // A previous panel's request may still be settling after close/reopen.
+   // Keep only one list request, and never replace a card during its action.
+   if(historyRequest||copyBusy||insertBusy||enableBusy||quiet&&(historyTransition||Date.now()<copyFeedbackUntil)){
+     queueHistoryRefresh();return;
+   }
+   const sequence=++historySequence,action=historyActionSequence;
+   const current=()=>sequence===historySequence&&historyOpen;
+   const interrupted=()=>quiet&&(action!==historyActionSequence||copyBusy||insertBusy||enableBusy||historyTransition||Date.now()<copyFeedbackUntil);
+   historyRequest=true;historyBusy=true;if(!quiet)historyMessage('Loading capture history\u2026');historyControls();
+   try{
+     const result=await api.listHistory({limit:PAGE,offset:nextOffset,q:''});
+     if(!current()||interrupted())return;
+     if(!result||result.ok===false||!Array.isArray(result.items))throw Error('History is unavailable');
+     const offset=Math.max(0,Number.isFinite(Number(result.offset))?Number(result.offset):nextOffset);
+     const changedPage=historyOffset!==offset,changedRows=historyRowsKey(historyRows)!==historyRowsKey(result.items);
+     historyRows=result.items;historyTotal=Math.max(0,Number(result.total)||0);historyOffset=offset;
+     historyBusy=false;if(!quiet||historyNotice.textContent==='Could not load capture history. Use Refresh to try again.')historyMessage('');
+     if(changedPage||changedRows||!historyList.children.length)renderHistory();else historyControls();
+     if(changedPage)historyList.scrollTop=0;
+   }catch(_){
+     if(!current()||interrupted())return;
+     historyBusy=false;historyMessage('Could not load capture history. Use Refresh to try again.','error');
+     if(!historyRows.length){historyList.replaceChildren();const empty=document.createElement('p');empty.className='history-empty';empty.textContent='Your captures stay saved in PineSpeak.';historyList.append(empty);}
+     historyControls();
+   }finally{
+     historyRequest=false;
+     if(current()){historyBusy=false;historyControls();}
+     queueHistoryRefresh(5000);
+   }
+ }
+ async function changeHistory(open){
+   if(historyTransition||!historySupported)return;
+   historyTransition=true;historyControls();
+   try{
+     const result=await (open?api.openHistory():api.closeHistory());
+     if(result&&result.ok===false)throw Error('History is unavailable');
+     historyVisible(open);
+     if(open){historyOffset=0;historyList.scrollTop=0;loadHistory(0);}
+   }catch(_){
+     if(open){historyVisible(false);status.textContent='History unavailable';host.title='Could not open capture history. Try again.';}
+     else historyMessage('Could not close capture history. Try again.','error');
+   }finally{historyTransition=false;historyControls();}
+ }
+
+ async function dismissHistory(){
+   if(!historyOpen||historyTransition||!historySupported)return;
+   // Cancel receipts before the IPC round trip: a pending insert must not
+   // collapse a newly reopened History panel after this explicit dismissal.
+   historySequence++;historyActionSequence++;clearTimeout(historyRefreshTimer);
+   const sequence=++historyDismissSequence;
+   const current=()=>sequence===historyDismissSequence;
+   historyDismissPending=true;historyTransition=true;historyControls();
+   try{
+     const result=await (typeof api.dismissHistory==='function'?api.dismissHistory():api.closeHistory());
+     if(!current())return;
+     if(result&&result.ok===false)throw Error('Dismissal failed');
+     historyVisible(false);
+   }catch(_){
+     if(!current())return;
+     historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;
+     historyMessage('Could not close PineSpeak. Try the X again.','error');
+   }finally{if(current()){historyDismissPending=false;historyTransition=false;historyControls();if(historyOpen)queueHistoryRefresh(5000);}}
+ }
+
+ async function copyCapture(id,control){
+   if(copyBusy||insertBusy||enableBusy||!historyOpen||control.disabled)return;
+   const sequence=++historyActionSequence;
+   const current=()=>sequence===historyActionSequence&&historyOpen;
+   copyBusy=true;historyControls();historyMessage('Copying transcription\u2026');
+   try{
+     const result=await api.copyHistory(String(id));
+     if(!result||result.copied!==true||result.id!=null&&String(result.id)!==String(id))throw Error('Copy failed');
+     if(!current())return;
+     copyFeedbackUntil=Date.now()+1800;historyCopiedUntil=copyFeedbackUntil;historyMessage('Copied to clipboard. Paste into any app.');
+     clearTimeout(historyCopyPillTimer);historyCopyPillTimer=setTimeout(()=>{clearCopyReceipt();render();},1850);
+     const copyLabel=control.getAttribute('aria-label');
+     control.innerHTML=CHECK_ICON;control.classList.add('is-copied');control.title='Copied to clipboard';
+     control.setAttribute('aria-label','Copied to clipboard');
+     clearTimeout(copyTimer);copyTimer=setTimeout(()=>{if(control.isConnected){control.innerHTML=COPY_ICON;control.classList.remove('is-copied');control.title='Copy transcription';control.setAttribute('aria-label',copyLabel||'Copy transcription');}},1800);
+   }catch(_){if(current())historyMessage('Could not copy this transcript. Refresh and try again.','error');}
+   finally{if(current()){copyBusy=false;historyControls();}}
+ }
+
+ function insertFailure(result){
+   const reason=String(result&&result.reason||'');
+   if(['no_target','no_text_field','focus_unavailable','no_focused_element','not_focused','no_foreground_window','focus_changed','target_changed'].includes(reason))
+     return 'Click a writable text field, then choose this entry again. You can also use the copy icon.';
+   if(['password_field','readonly_field','disabled_field','unsupported_text_control','text_editability_unknown','writable_pattern_unavailable'].includes(reason))
+     return 'Choose a writable text field, then try again. The copy icon is also available.';
+   if(['partial_insert','partial','insertion_unconfirmed','insertion_uncertain'].includes(reason))
+     return 'Some words may already be in the text field. Check the field before trying again.';
+   if(reason==='clipboard_changed')
+     return 'The clipboard changed before pasting. Check the clipboard and text field before trying again.';
+   if(reason==='clipboard_unavailable')
+     return 'The clipboard is unavailable. Nothing was pasted. Try again when the clipboard is available.';
+   if(reason==='invalid_text')
+     return 'This transcript could not be prepared for insertion. Refresh history and choose the entry again.';
+   if(reason==='transcript_too_long')
+     return 'Use the copy icon for this long transcript, then paste it into your app.';
+   if(reason==='transcript_unavailable')
+     return 'This transcript is unavailable. Refresh history and choose an entry again.';
+   if(['unsupported','unavailable','insertion_unavailable'].includes(reason))
+     return 'Text insertion is unavailable here. Use the copy icon to paste into your app.';
+   return 'Could not insert this transcript. Choose a text field and try again, or use the copy icon.';
+ }
+ async function insertCapture(id,control,row,hint){
+   if(copyBusy||insertBusy||enableBusy||!historyOpen||control.disabled||!historyInsertSupported)return;
+   const sequence=++historyActionSequence;
+   const current=()=>sequence===historyActionSequence&&historyOpen;
+   insertBusy=true;row.dataset.inserting='true';hint.textContent='Inserting\u2026';
+   historyControls();historyMessage('Inserting full transcription\u2026');
+   try{
+     const result=await api.insertHistory(String(id));
+     if(!current())return;
+     if(!result||result.inserted!==true||result.id!==String(id)){
+       historyMessage(insertFailure(result),'error');hint.textContent='Insert into text field';return;
+     }
+     copyFeedbackUntil=Date.now()+1800;historyMessage('Inserted into the text field.');
+     row.dataset.inserted='true';hint.textContent='Inserted';control.title='Insert again into the active text field';
+     await changeHistory(false);
+   }catch(_){
+     if(current()){historyMessage(insertFailure(null),'error');hint.textContent='Insert into text field';}
+   }finally{
+     if(current()){insertBusy=false;delete row.dataset.inserting;historyControls();}
+   }
+ }
+
+ async function enableLiveLink(){
+   if(!historyOpen||!historyEnableSupported||historyEnable.disabled)return;
+   const sequence=++historyActionSequence,current=()=>sequence===historyActionSequence&&historyOpen;
+   enableBusy=true;clearCopyReceipt();historyControls();historyMessage('Enabling quiet Live Link\u2026');
+   try{
+     const result=await api.enableLiveLink();
+     if(!current())return;
+     if(!result||result.enabled!==true||result.mode!=='button')throw Error('Live Link unavailable');
+     update(result);historyMessage('Live Link is armed. Hold the Clip button to record; your focused app stays in front.');
+   }catch(_){if(current())historyMessage('Could not enable Live Link. Open the microphone menu and try again.','error');}
+   finally{if(current()){enableBusy=false;historyControls();}}
+ }
+
+ function queueHistoryRefresh(delay=600){
+   clearTimeout(historyRefreshTimer);historyRefreshTimer=null;
+   if(!historyOpen||!historySupported)return;
+   historyRefreshTimer=setTimeout(()=>{
+     historyRefreshTimer=null;
+     if(!historyOpen)return;
+     if(historyRequest||historyBusy||historyTransition||copyBusy||insertBusy||enableBusy||Date.now()<copyFeedbackUntil){queueHistoryRefresh();return;}
+     loadHistory(historyOffset,true);
+   },Math.max(delay,copyFeedbackUntil-Date.now()+20));
+ }
+ document.addEventListener('mousedown',event=>{if(event.target.closest('button'))event.preventDefault();});
+ historyToggle.addEventListener('click',()=>changeHistory(!historyOpen));
+ historyClose.addEventListener('click',dismissHistory);
+ historyEnable.addEventListener('click',enableLiveLink);
+ historyRefresh.addEventListener('click',()=>loadHistory());
+ historyPrevious.addEventListener('click',()=>{if(!historyBusy&&historyOffset>0)loadHistory(Math.max(0,historyOffset-PAGE));});
+ historyNext.addEventListener('click',()=>{if(!historyBusy&&historyOffset+PAGE<historyTotal)loadHistory(historyOffset+PAGE);});
+ if(api&&typeof api.onHistoryState==='function')historyUnsubscribe=api.onHistoryState(value=>{
+   if(!value||typeof value.open!=='boolean')return;
+   const wasOpen=historyOpen,supersedesDismiss=value.open&&historyDismissPending;
+   // Native may reopen for a new hardware gesture before an earlier dismiss
+   // IPC reply arrives. That newer state owns both visibility and loading.
+   if(supersedesDismiss){historyDismissSequence++;historyDismissPending=false;historyTransition=false;}
+   historyVisible(value.open);
+   if(value.open&&(!wasOpen||supersedesDismiss)&&!historyTransition){historyOffset=0;historyList.scrollTop=0;loadHistory(0,historyRows.length>0);}
+ });
+ function render(){
+   if(!snapshot)return;
+   const physical=snapshot.mode==='button';
+   const detail=value=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,240):'';
+   const reasonText=detail(snapshot.reason),progressText=detail(snapshot.progress);
+   const historyWarning=Boolean(snapshot.history_warning);
+   const historyWarningText='History not saved. Copy the current text to keep it.';
+   const finishing=!physical&&Boolean(snapshot.finishing || (stopPending && stopWasRecording));
+   let state=String(snapshot.state||'disabled');
+   if(snapshot.copied)state='copied';
+   if(!physical && snapshot.enabled && Date.now()<deliveredUntil && ['listening','waiting_for_text_field'].includes(state))state='delivered';
+   if(finishing && !['error','unavailable','reconnecting'].includes(state))state='transcribing';
+   if(historyOpen&&Date.now()<historyCopiedUntil)state='copied';
+   const messages={
+     ready:['Live Link armed','Press the Clip button when ready'],
+     armed:['Live Link armed','Press the Clip button when ready'],
+     waiting:['Waiting for Clip',reasonText||'Still armed; reconnects automatically.'],
+     starting:['Connecting to Clip',physical?'Watching for the Clip button':'Preparing voice capture'],
+     listening:physical?['Recording on Clip','Press again or pause to transcribe']:['Listening',snapshot.mode==='clipboard'?'Speak, then pause to copy':'Dictating to the focused text field'],
+     waiting_for_text_field:['Choose a text field',Number(snapshot.queued_chars)>0?'Words are held briefly; use Copy held words':'Click an editable text field to continue'],
+     transcribing:['Transcribing',physical?'Syncing and transcribing your clip':'Finishing your spoken phrase'],
+     copied:['Copied to clipboard','Paste wherever you need'],
+     delivered:['Text inserted',physical?'Ready for the next Clip recording':snapshot.enabled?'Ready for your next phrase':'Your last phrase is ready'],
+     finished:[progressText||'Recording finished',reasonText||'No speech was detected'],
+     disabled:['Stopped','Voice capture is off'],
+     reconnecting:['Reconnecting to Clip',progressText||reasonText||'Waiting for the Clip connection to return'],
+     unavailable:['Clip unavailable',reasonText||'Turn on the Clip and reconnect'],
+     error:['Voice capture issue',reasonText||'Open the microphone menu for details']
+   };
+   const focusHints={
+     modifier_held:['Release modifier keys','Then keep the text box focused'],
+     password_field:['Password field blocked','Choose a regular text box'],
+     readonly_field:['Field is read-only','Choose a writable text box'],
+     disabled_field:['Field is disabled','Choose an enabled text box'],
+     offscreen_field:['Text field is offscreen','Bring the text box into view'],
+     not_keyboard_focusable:['Choose a text field','Click directly inside the editor'],
+     not_focused:['Choose a text field','Click inside the text box'],
+     no_foreground_window:['Choose a text field','Focus the app, then its text box'],
+     no_focused_element:['Text field not detected','Click directly inside the editor'],
+     text_editability_unknown:['Field not verified','App has not confirmed it is writable'],
+     unsupported_text_control:['Text field not exposed','Click directly inside the editor'],
+     writable_pattern_unavailable:['Text field not exposed','App must expose a writable field'],
+     accessibility_provider_error:['Field check unavailable','Click inside the editor and retry'],
+     focus_changed:['Focus changed','Keep the text box focused'],
+     pinebox_ui_active:['Close PineSpeak popup','Then click the target text box'],
+     focus_unavailable:['Choose a text field','Click inside a writable text box']
+   };
+   const heldAfterFinish=state==='waiting_for_text_field'&&(physical||!snapshot.enabled)&&Number(snapshot.queued_chars)>0;
+   const message=heldAfterFinish?['Words ready to copy','Use Copy held words in the mic menu']:
+     state==='waiting_for_text_field'&&focusHints[snapshot.focus_code]?
+     focusHints[snapshot.focus_code]:messages[state]||['Voice capture',String(snapshot.progress||state).replace(/_/g,' ')];
+
+   mode.textContent=physical?'PineSpeak / Live Link':snapshot.mode==='clipboard'?'PineSpeak / Quick clipboard':snapshot.mode==='live'?'PineSpeak / Live Link':'PineSpeak';
+   const showDetails=['error','unavailable','reconnecting'].includes(state);
+   status.textContent=message[0];description.textContent=showDetails?message[1]:historyWarning?'History not saved':message[1];
+   host.dataset.details=String(showDetails);
+   host.dataset.historyWarning=String(historyWarning);historySaveWarning.hidden=!historyWarning;
+   historyToggle.title=historySupported?'Capture history'+(historyWarning?'. '+historyWarningText:''):'Capture history requires the updated PineBox desktop';
+   if(historyWarning)historyToggle.setAttribute('aria-description',historyWarningText);else historyToggle.removeAttribute('aria-description');
+   host.dataset.state=state;
+   host.dataset.mode=physical?'button':String(snapshot.mode||'');
+   host.title=[message[0],snapshot.focus_reason||message[1],snapshot.reason,historyWarning?historyWarningText:''].filter(Boolean).join(' - ');
+   host.setAttribute('aria-label',mode.textContent+': '+message[0]+'. '+message[1]+(historyWarning?' '+historyWarningText:'')+(snapshot.queued_chars?' Earlier words are held; use Copy held words in the microphone menu.':''));
+   const listening=!physical&&snapshot.enabled&&['listening','delivered'].includes(snapshot.state)&&!snapshot.finishing;
+   const canCancelFinish=stopPending&&stopWasRecording&&Boolean(snapshot.finishing||snapshot.state==='transcribing');
+   const stopLabel=historyOpen?'Close PineSpeak window':physical?'Turn off Live Link':snapshot.finishing||snapshot.state==='transcribing'?'Stop processing':
+     stopPending&&stopWasRecording?'Finishing transcription':listening?'Stop recording and transcribe':
+     Number(snapshot.queued_chars)>0?'Stop operation and clear held words':'Stop operation';
+   stop.setAttribute('aria-label',stopLabel);
+   stop.title=historyOpen?'Close PineSpeak window. Live Link and recording stay unchanged.':physical?'Turn off Live Link. This does not stop a recording on the Clip.':stopLabel;
+   historyClose.title='Close PineSpeak window. Live Link and recording stay unchanged.';
+   if(historyOpen)stop.setAttribute('aria-description','Dismiss history and the activity bar. Live Link stays armed; recording is not stopped.');
+   else if(physical)stop.setAttribute('aria-description','Press the Clip button to stop a recording; this only turns off the computer link.');
+   else if(Number(snapshot.queued_chars)>0)stop.setAttribute('aria-description','Clear pending words and close activity. Saved history is kept.');
+   else stop.removeAttribute('aria-description');
+   stop.disabled=historyOpen?historyTransition:Boolean(stopPending&&!canCancelFinish);
+ }
+ function update(value){
+   if(!value||typeof value!=='object')return;
+   const inserted=Number(value.inserted_segments)||0;
+   const completed=snapshot&&(inserted>lastInserted||(['delivered','copied','finished'].includes(String(value.state))&&value.state!==snapshot.state));
+   if(value.focus_code||['error','unavailable','disabled'].includes(String(value.state)))deliveredUntil=0;
+   if(snapshot && inserted>lastInserted){deliveredUntil=Date.now()+1800;clearTimeout(timer);timer=setTimeout(render,1850);}
+   if(snapshot&&(value.state!==snapshot.state||value.mode!==snapshot.mode||value.live_speak_active!==snapshot.live_speak_active)&&
+      ['starting','listening','transcribing','reconnecting','unavailable','error','disabled'].includes(String(value.state)))clearCopyReceipt();
+   lastInserted=inserted;snapshot=value;historyControls();if(completed)queueHistoryRefresh();
+ }
+ stop.addEventListener('mousedown',event=>event.preventDefault());
+ stop.addEventListener('click',async()=>{
+   if(historyOpen){await dismissHistory();return;}
+   const canCancelFinish=stopPending&&stopWasRecording&&Boolean(snapshot?.finishing||snapshot?.state==='transcribing');
+   if((stopPending&&!canCancelFinish)||!api||typeof api.stop!=='function')return;
+   const sequence=++stopSequence;
+   stopPending=true;
+   stopWasRecording=Boolean(snapshot?.enabled&&snapshot?.mode!=='button'&&['listening','delivered'].includes(snapshot?.state)&&!snapshot?.finishing);
+   render();
+   try{
+     const value=await api.stop();
+     if(sequence!==stopSequence)return;
+     stopPending=false;stopWasRecording=false;
+     if(value)update(value);else render();
+   }catch(_){
+     if(sequence!==stopSequence)return;
+     stopPending=false;stopWasRecording=false;render();
+     status.textContent=snapshot?.mode==='button'?'Could not turn off Live Link':'Could not stop operation';
+   }
+ });
+ if(api){
+   if(typeof api.onState==='function')unsubscribe=api.onState(update);
+   if(typeof api.getStatus==='function')Promise.resolve(api.getStatus()).then(update).catch(()=>{status.textContent='Connection unavailable';});
+ }else{status.textContent='Desktop connection required';host.dataset.state='unavailable';stop.disabled=true;}
+ window.addEventListener('unload',()=>{historyOpen=false;historySequence++;historyActionSequence++;clearTimeout(timer);clearTimeout(copyTimer);clearCopyReceipt();clearTimeout(historyRefreshTimer);if(typeof unsubscribe==='function')unsubscribe();if(typeof historyUnsubscribe==='function')historyUnsubscribe();});
+})();
+</script>
+</body>
+</html>

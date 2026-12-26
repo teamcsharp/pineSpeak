@@ -1,0 +1,30 @@
+{
+  "checked_at": 1798190207.8645096,
+  "installed_files": 10,
+  "backup": "/home/ehm_eckx/pineSpeak/runtime/backups/pinepip-20261225T091451124631Z",
+  "original_recordings_preserved": 15,
+  "original_rows_unchanged": true,
+  "new_recordings_arrived": 1,
+  "pinebox_saved_total": 16,
+  "bridge_http_status": 200,
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "services_restarted": false,
+  "capture_started_by_validation": false,
+  "windows_rebuild_required": true,
+  "installer_idempotent": true,
+  "history_browser_check_groups": 7,
+  "native_library_menu_tests": 17,
+  "tablet_menu_checks": 9,
+  "management_browser_groups": 11,
+  "native_gesture_groups": 16,
+  "history_viewports": [
+    "320x400",
+    "320x800",
+    "490x426",
+    "900x700"
+  ]
+}

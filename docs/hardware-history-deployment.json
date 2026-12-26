@@ -1,0 +1,164 @@
+{
+  "firmware_flashed": true,
+  "health": {
+    "http": 200,
+    "mode": "spark-service",
+    "scheduler": "pinespeak",
+    "counts": {
+      "recordings": 44,
+      "transcripts": 44,
+      "jobs": {
+        "completed": 88
+      }
+    },
+    "worker_running": true,
+    "device_operations": true,
+    "clip": {
+      "connected": true,
+      "last_seen": 1798208625.038367
+    },
+    "whisper": {
+      "status": "ok"
+    }
+  },
+  "button_link": {
+    "http": 200,
+    "active": false,
+    "state": "idle",
+    "connected": true,
+    "history_gesture_protocol_supported": true,
+    "history_gesture_supported": false,
+    "history_gesture_freshness_seconds": 5,
+    "checked_at": "2026-12-25T14:23:52.268360+00:00"
+  },
+  "history": {
+    "http": 200,
+    "total": 44,
+    "limit": 1,
+    "offset": 1000000000,
+    "items_returned": 0,
+    "checked_at": "2026-12-25T14:23:52.268360+00:00"
+  },
+  "source_hashes": {
+    "pinespeak/button_link.py": "5e7de86cec112d3bce391ab67591b3d45fcb6bbd39405f487cea4de519c44c74",
+    "integrations/pinespeak_button_events.py": "d9baeeafc878cebb119cf05dc8bb0176d31c19ab422e201d07c3f6aab4fca17d",
+    "integrations/pinespeak-live-link.cjs": "f4c4af84f5281b594833abb8c92ddb79b09b1cd8968ef631dd9aa96add7f3364",
+    "integrations/pinespeak-activity.html": "e6928112bb8d3a97621d89459f7740c8a4947206697afc08b5e16646d27bf4c5"
+  },
+  "verified_at": "2026-12-25T14:23:52.268360+00:00",
+  "readiness": {
+    "service_ready": true,
+    "capture_ready": true,
+    "clip_may_be_away": false,
+    "checked_at": "2026-12-25T14:23:52.268360+00:00",
+    "clip_state": "IDLE",
+    "connection_epoch": 25,
+    "hardware_popup_verified": true,
+    "manual_clipboard_paste_verified": false
+  },
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "mcp": {
+    "ready": true,
+    "authenticated": true
+  },
+  "tests": {
+    "python": 352,
+    "native_and_menu": 147,
+    "browser_history_layouts": [
+      "380x430",
+      "300x350",
+      "240x280"
+    ],
+    "real_electron_startup": "passed"
+  },
+  "firmware_activation": {
+    "state": "flashed_booted_hardware_popup_verified",
+    "host": "Windows computer",
+    "package_sha256": "84259ddaa1bfbf063c46c81ea66ed504cffc43a3d189a511b67be529901bf726",
+    "prepared_at": "2026-12-25T13:53:42.127070+00:00",
+    "windows_preparation_report": "runtime/firmware-build/dfu-windows-readiness.json",
+    "flashed": true,
+    "approved": true,
+    "port": "COM9",
+    "upload_log_completed_at": "2026-12-25T14:09:09Z",
+    "application_version": "1.0.0",
+    "application_image_hash_prefix": "6909f0f2c802ab11",
+    "upload_seconds": 89.4,
+    "images_transferred_bytes": 1089992,
+    "stderr_bytes": 0,
+    "upload_stdout": "runtime/firmware-build/approved-history-flash.stdout.log",
+    "upload_stderr": "runtime/firmware-build/approved-history-flash.stderr.log",
+    "compatibility_report": "runtime/firmware-build/upgrade-compatibility-v0.1.5.json",
+    "post_flash_validation_report": "runtime/firmware-build/post-flash-validation.json",
+    "updated_at": "2026-12-25T14:27:22.540904+00:00",
+    "firmware_version_query": {
+      "queried": true,
+      "http": 200,
+      "ok": true,
+      "firmware": "1.0.0"
+    }
+  },
+  "hardware_gesture_validation": {
+    "observed": true,
+    "source": "passive_sdk_observer",
+    "connection_epoch": 23,
+    "genuine_event_count": 4,
+    "connected_state": "IDLE",
+    "observer_errors": 0,
+    "verified_from": "2026-12-25T14:13:14Z",
+    "verified_through": "2026-12-25T14:14:14Z",
+    "windows_popup_verified": true,
+    "pending": "Manual clipboard paste has not been verified.",
+    "initial_passive_lease_active": false,
+    "manual_clipboard_paste_verified": false,
+    "events": [
+      {
+        "cursor": 1,
+        "connection_epoch": 23,
+        "observed_at": 1798207901.3265126,
+        "observed_at_utc": "2026-12-25T14:11:41.326513+00:00"
+      },
+      {
+        "cursor": 2,
+        "connection_epoch": 23,
+        "observed_at": 1798207903.9652154,
+        "observed_at_utc": "2026-12-25T14:11:43.965215+00:00"
+      },
+      {
+        "cursor": 3,
+        "connection_epoch": 23,
+        "observed_at": 1798207916.4785948,
+        "observed_at_utc": "2026-12-25T14:11:56.478595+00:00"
+      },
+      {
+        "cursor": 4,
+        "connection_epoch": 23,
+        "observed_at": 1798207923.5718467,
+        "observed_at_utc": "2026-12-25T14:12:03.571847+00:00"
+      }
+    ]
+  },
+  "library": {
+    "http": 200,
+    "total": 44,
+    "limit": 1,
+    "offset": 1000000000,
+    "items_returned": 0,
+    "checked_at": "2026-12-25T14:23:52.268360+00:00"
+  },
+  "hardware_popup_validation": {
+    "pid": 35100,
+    "started_at": "2026-12-25T14:23:58.778Z",
+    "watch_armed_at": "2026-12-25T14:24:24.783Z",
+    "history_requested_at": "2026-12-25T14:24:31.619Z",
+    "evidence": "Metadata-only Windows controller log reviewed by audit agent; popup appearance confirmed by user after PinePiP F5.",
+    "manual_clipboard_paste_verified": false,
+    "metadata_report": "runtime/verification/hardware-history-windows-20261225T142502Z.json",
+    "user_confirmed": true
+  },
+  "updated_at": "2026-12-25T14:27:22.540904+00:00"
+}

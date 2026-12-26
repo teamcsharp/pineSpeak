@@ -1,0 +1,30 @@
+{
+  "checked_at": 1798192164.1158538,
+  "capture_started": false,
+  "library_mutated": false,
+  "transcript_text_read": false,
+  "http": {
+    "tool_count": 51,
+    "required_tools_present": true,
+    "concrete_resources": 4,
+    "dictation_modes": [
+      "button",
+      "live"
+    ],
+    "worker_running": true,
+    "read_only_scope": true
+  },
+  "stdio": {
+    "tool_count": 51,
+    "required_tools_present": true,
+    "concrete_resources": 4,
+    "dictation_modes": [
+      "button",
+      "live"
+    ],
+    "worker_running": true,
+    "read_only_scope": true
+  },
+  "unauthenticated_status": 401,
+  "status": "passed"
+}

@@ -1,0 +1,705 @@
+"""Durable repository and transactional event outbox. Every call owns its connection."""
+import json
+import math
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from . import away as away_metadata
+from .session_reference import describe as describe_reference, label_for, normalize as normalize_reference, validate_override
+
+ACTIVE = ("queued", "waiting_for_device", "awaiting_retry", "synchronizing", "preprocessing", "transcribing")
+RUNNING = ("synchronizing", "preprocessing", "transcribing")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS recordings (
+ id TEXT PRIMARY KEY, device_id TEXT NOT NULL, session_id TEXT NOT NULL,
+ path TEXT NOT NULL, digest TEXT NOT NULL, size INTEGER NOT NULL, duration REAL,
+ synced_at REAL NOT NULL, device_timestamp TEXT, metadata TEXT NOT NULL DEFAULT '{}',
+ machine_text TEXT, edited_text TEXT, model TEXT, language TEXT,
+ tags TEXT NOT NULL DEFAULT '[]', favorite INTEGER NOT NULL DEFAULT 0,
+ projects TEXT NOT NULL DEFAULT '[]', links TEXT NOT NULL DEFAULT '[]',
+ version INTEGER NOT NULL DEFAULT 1, trashed_at REAL, device_deleted_at REAL,
+ session_reference_override TEXT, UNIQUE(device_id,session_id));
+CREATE TABLE IF NOT EXISTS sessions (
+ id TEXT PRIMARY KEY, device_id TEXT NOT NULL, metadata TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, state TEXT NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS jobs (
+ id TEXT PRIMARY KEY, kind TEXT NOT NULL, recording_id TEXT, session_id TEXT,
+ dedupe TEXT NOT NULL UNIQUE, payload TEXT NOT NULL DEFAULT '{}',
+ state TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0, error TEXT,
+ created_at REAL NOT NULL, updated_at REAL NOT NULL, available_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS job_queue ON jobs(state,available_at,priority);
+CREATE TABLE IF NOT EXISTS revisions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, recording_id TEXT NOT NULL,
+ machine_text TEXT, edited_text TEXT, actor TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL,
+ payload TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS audit (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, action TEXT NOT NULL,
+ target TEXT, outcome TEXT NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS destinations (
+ id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
+ created_at REAL NOT NULL, last_seen REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS deliveries (
+ id TEXT PRIMARY KEY, destination_id TEXT NOT NULL, sender TEXT NOT NULL,
+ recording_id TEXT, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+ created_at REAL NOT NULL, updated_at REAL NOT NULL, claimed_at REAL, acknowledged_at REAL);
+CREATE INDEX IF NOT EXISTS delivery_inbox ON deliveries(destination_id,status,created_at);
+CREATE TABLE IF NOT EXISTS capture_history (
+ id TEXT PRIMARY KEY, source TEXT NOT NULL, text TEXT NOT NULL,
+ segments TEXT NOT NULL, started_at REAL, created_at REAL NOT NULL,
+ saved_at REAL NOT NULL, completion TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS capture_history_saved ON capture_history(saved_at DESC,id DESC);
+PRAGMA user_version=6;
+"""
+
+class StoreConflict(ValueError):
+    """A library mutation conflicts with active work or a tombstone."""
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connection() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+            away_metadata.initialize(db)
+            columns={row[1] for row in db.execute("PRAGMA table_info(recordings)")}
+            for column in ("trashed_at","device_deleted_at"):
+                if column not in columns:
+                    db.execute("ALTER TABLE recordings ADD COLUMN "+column+" REAL")
+            if "session_reference_override" not in columns:
+                db.execute("ALTER TABLE recordings ADD COLUMN session_reference_override TEXT")
+
+    @contextmanager
+    def connection(self):
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        db.create_function("pinespeak_session_reference", 2,
+                           lambda text, override: normalize_reference(label_for(text, override)), deterministic=True)
+        db.execute("PRAGMA busy_timeout=15000")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    @staticmethod
+    def event(db, name, payload):
+        db.execute("INSERT INTO events(event,payload,created_at) VALUES(?,?,?)",
+                   (name, json.dumps(payload), time.time()))
+
+    def audit(self, actor, action, target="", outcome="accepted"):
+        with self.connection() as db:
+            db.execute("INSERT INTO audit(actor,action,target,outcome,created_at) VALUES(?,?,?,?,?)",
+                       (actor, action, target, outcome, time.time()))
+
+    @staticmethod
+    def recording_title(text, session_id, recording_id):
+        """Derive readable, distinct titles without rewriting the audio or transcript."""
+        clean = re.sub(r"\s+", " ", str(text or "")).strip()
+        words = clean.split()
+        title = " ".join(words[:8])[:64].rstrip()
+        if title and len(title) < len(clean):
+            title = title.rstrip(".,;:") + "\u2026"
+        title = title or "Recording"
+        suffix = str(session_id or recording_id).lstrip("0") or "0"
+        return title + " \u00b7 " + suffix
+
+    @staticmethod
+    def decode(row, destinations=()):
+        if row is None:
+            return None
+        data = dict(row)
+        for key in ("metadata", "tags", "projects", "links", "payload", "away"):
+            if key in data:
+                data[key] = json.loads(data[key]) if data[key] is not None else None
+        if "machine_text" in data:
+            data["text"] = data["edited_text"] if data["edited_text"] is not None else data["machine_text"]
+            data["title"] = Store.recording_title(data["text"], data.get("session_id"), data["id"])
+            data["favorite"] = bool(data["favorite"])
+            data["verification_error"] = data["metadata"].get("verification_error")
+            data["trashed"] = data.get("trashed_at") is not None
+            data["device_deleted"] = data.get("device_deleted_at") is not None
+            data["audio_available"] = not bool(data["verification_error"]) and not data["trashed"]
+            data["session_reference"], data["body_text"] = describe_reference(
+                data["text"], data.pop("session_reference_override", None), destinations)
+        return data
+
+    @staticmethod
+    def reference_destinations(db):
+        return db.execute("SELECT id,name,kind FROM destinations").fetchall()
+
+    def get(self, rid):
+        with self.connection() as db:
+            row = db.execute("SELECT "+away_metadata.ENTRY_COLUMNS+" FROM recordings WHERE id=?", (rid,)).fetchone()
+            return self.decode(row, self.reference_destinations(db))
+
+    def list_entries(self, limit=100, offset=0, q="", project=None, transcripts_only=False, trash="exclude", session_reference=None, away=False):
+        clauses, args = ["trashed_at IS NOT NULL" if trash=="only" else "trashed_at IS NULL"], []
+        if away:
+            clauses.append(away_metadata.MATCH)
+        if q:
+            clauses.append("(coalesce(edited_text,machine_text,'') LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')")
+            term = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            args += [term, term]
+        if project:
+            clauses.append("EXISTS (SELECT 1 FROM json_each(recordings.projects) WHERE value=?)")
+            args.append(project)
+        if session_reference is not None:
+            clauses.append("pinespeak_session_reference(coalesce(edited_text,machine_text,''),session_reference_override)=?")
+            args.append(normalize_reference(session_reference))
+        if transcripts_only:
+            clauses.append("machine_text IS NOT NULL OR edited_text IS NOT NULL")
+        where = " WHERE " + " AND ".join("(" + x + ")" for x in clauses) if clauses else ""
+        with self.connection() as db:
+            db.execute("BEGIN")
+            snapshot_time = time.time()
+            total = db.execute("SELECT count(*) FROM recordings" + where, args).fetchone()[0]
+            rows = db.execute("SELECT "+away_metadata.ENTRY_COLUMNS+" FROM recordings" + where + " ORDER BY synced_at DESC,id DESC LIMIT ? OFFSET ?",
+                              args + [limit, offset]).fetchall()
+            destinations = self.reference_destinations(db)
+            metadata = away_metadata.metadata(db)
+        return {"items": [self.decode(x, destinations) for x in rows], "total": total, "limit": limit,
+                "offset": offset, "server_time": snapshot_time, "away_filter_applied":bool(away), **metadata}
+
+    def save_capture(self, capture_id, source, segments, *, complete=True, started_at=None):
+        """Retain finalized text only; IDs are independent of private capture leases.
+
+        A quick capture's ordered segment snapshot is retried on each final so a
+        transient database error need not lose earlier words. Replayed segment
+        IDs are immutable and cannot append the same words twice.
+        """
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", capture_id):
+            raise ValueError("Invalid capture identifier")
+        if source not in ("live_link", "quick_clipboard"):
+            raise ValueError("Invalid capture source")
+        if started_at is not None and not math.isfinite(started_at):
+            raise ValueError("Invalid capture time")
+        incoming = {}
+        for segment_id, text in segments:
+            if not isinstance(text, str) or not text.strip():
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", segment_id):
+                raise ValueError("Invalid segment identifier")
+            incoming.setdefault(segment_id, text)
+        if not incoming:
+            return None
+        now = time.time()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            old = db.execute("SELECT * FROM capture_history WHERE id=?", (capture_id,)).fetchone()
+            if old and old["source"] != source:
+                raise StoreConflict("Capture source cannot change")
+            parts = json.loads(old["segments"]) if old else {}
+            for segment_id, text in incoming.items():
+                parts.setdefault(segment_id, text)
+            text = " ".join(parts.values())
+            completion = "complete" if complete or (old and old["completion"] == "complete") else "partial"
+            changed = not old or old["text"] != text or old["completion"] != completion
+            if changed:
+                db.execute("""INSERT INTO capture_history(id,source,text,segments,started_at,created_at,saved_at,completion)
+                  VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                  text=excluded.text,segments=excluded.segments,saved_at=excluded.saved_at,completion=excluded.completion""",
+                  (capture_id,source,text,json.dumps(parts),started_at,now,now,completion))
+                self.event(db,"capture.history_saved",{"history_id":"capture:"+capture_id,
+                    "source":source,"completion":completion})
+        return self.get_history("capture:"+capture_id)
+
+    @staticmethod
+    def history_row(row):
+        if row is None:
+            return None
+        data = dict(row)
+        recording = data["kind"] == "recording"
+        ready = bool(data["text"] and data["text"].strip())
+        suffix = data["session_id"] if recording else data["raw_id"][:8]
+        return {"id":data["id"],"kind":data["kind"],"source":data["source"],
+                "title":Store.recording_title(data["text"],suffix,data["raw_id"]),
+                "text":data["text"],"saved_at":data["saved_at"],"started_at":data["started_at"],
+                "recording_id":data["raw_id"] if recording else None,
+                "capture_id":None if recording else data["raw_id"],
+                "audio_available":recording and not bool(json.loads(data["metadata"]).get("verification_error")),
+                "transcript_ready":ready,"completion":data["completion"],
+                "status":"pending" if not ready else "partial" if data["completion"]=="partial" else "ready"}
+
+    @staticmethod
+    def history_query():
+        return """SELECT 'recording:'||id AS id,id AS raw_id,'recording' AS kind,'clip' AS source,
+          coalesce(edited_text,machine_text) AS text,synced_at AS saved_at,NULL AS started_at,
+          session_id,metadata,tags,'complete' AS completion FROM recordings WHERE trashed_at IS NULL
+          UNION ALL SELECT 'capture:'||id,id,'capture',source,text,saved_at,started_at,
+          NULL,'{}','[]',completion FROM capture_history"""
+
+    def list_history(self, limit=100, offset=0, q=""):
+        where, args = "", []
+        if q:
+            term = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where = " WHERE (coalesce(text,'') LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')"
+            args = [term, term]
+        query = "WITH history AS (" + self.history_query() + ") "
+        with self.connection() as db:
+            # A read transaction keeps the count and page on the same snapshot.
+            db.execute("BEGIN")
+            total = db.execute(query+"SELECT count(*) FROM history"+where,args).fetchone()[0]
+            rows = db.execute(query+"SELECT * FROM history"+where+" ORDER BY saved_at DESC,id DESC LIMIT ? OFFSET ?",
+                              args+[limit,offset]).fetchall()
+        return {"items":[self.history_row(row) for row in rows],"total":total,"limit":limit,"offset":offset}
+
+    def get_history(self, history_id):
+        if not re.fullmatch(r"(?:recording|capture):[A-Za-z0-9_-]{1,80}", history_id):
+            raise ValueError("Invalid history identifier")
+        with self.connection() as db:
+            row = db.execute("WITH history AS ("+self.history_query()+") SELECT * FROM history WHERE id=?",
+                             (history_id,)).fetchone()
+        return self.history_row(row)
+
+    def index(self, data, transcript=None):
+        now = time.time()
+        with self.connection() as db:
+            old = db.execute("SELECT * FROM recordings WHERE id=?", (data["id"],)).fetchone()
+            if old is not None and old["trashed_at"] is not None:
+                return False
+            changed = old is not None and old["digest"] != data["digest"]
+            if old is None:
+                db.execute("""INSERT INTO recordings(id,device_id,session_id,path,digest,size,duration,
+                  synced_at,device_timestamp,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                  tuple(data.get(k) for k in ("id","device_id","session_id","path","digest","size","duration")) +
+                  (now, data.get("device_timestamp"), json.dumps(data["metadata"])))
+                self.event(db, "recording.available", {"recording_id": data["id"], "session_id": data["session_id"]})
+            elif changed:
+                db.execute("INSERT INTO revisions(recording_id,machine_text,edited_text,actor,created_at) VALUES(?,?,?,?,?)",
+                           (data["id"], old["machine_text"], old["edited_text"], "audio_changed", now))
+                db.execute("""UPDATE recordings SET path=?,digest=?,size=?,duration=?,metadata=?,
+                   machine_text=NULL,model=NULL,version=version+1 WHERE id=?""",
+                   (data["path"],data["digest"],data["size"],data["duration"],json.dumps(data["metadata"]),data["id"]))
+                self.event(db, "recording.changed", {"recording_id":data["id"]})
+            if old is None:
+                away_metadata.bind_import(db,data)
+            # Legacy output is adopted only on first index. It cannot overwrite a newer audio revision.
+            if old is None and transcript is not None:
+                db.execute("UPDATE recordings SET machine_text=?,model=?,language=? WHERE id=?",
+                           (transcript["text"], "legacy-whisper", transcript.get("language"), data["id"]))
+                self.event(db, "transcript.imported", {"entry_id": data["id"], "source": "legacy"})
+        return old is None or changed
+
+    def verification(self, sid, error=None):
+        with self.connection() as db:
+            rows=db.execute("SELECT id,metadata FROM recordings WHERE session_id=?",(sid,)).fetchall()
+            for row in rows:
+                metadata=json.loads(row["metadata"])
+                before=dict(metadata)
+                if error:
+                    metadata["verification_error"]=str(error)[:500]
+                    metadata["device_inventory_verified"]=False
+                else:
+                    metadata.pop("verification_error",None)
+                    metadata["device_inventory_verified"]=True
+                if not error:
+                    current=db.execute("SELECT * FROM recordings WHERE id=?",(row["id"],)).fetchone()
+                    away_metadata.bind_import(db,{**dict(current),"metadata":metadata})
+                if metadata!=before:
+                    db.execute("UPDATE recordings SET metadata=? WHERE id=?",(json.dumps(metadata),row["id"]))
+                    self.event(db,"recording.verification",{"recording_id":row["id"],"error":error})
+            if error:
+                db.execute("UPDATE sessions SET state='incomplete',updated_at=? WHERE id=?",(time.time(),sid))
+
+    def edit(self, rid, changes, actor):
+        allowed = {"edited_text", "tags", "favorite", "projects", "links"}
+        updates = {k:v for k,v in changes.items() if k in allowed}
+        if "session_reference" in changes:
+            updates["session_reference_override"] = validate_override(changes["session_reference"])
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            old = db.execute("SELECT * FROM recordings WHERE id=?", (rid,)).fetchone()
+            if old is None:
+                raise KeyError(rid)
+            if old["trashed_at"] is not None:
+                raise StoreConflict("Restore this recording before editing it")
+            db.execute("INSERT INTO revisions(recording_id,machine_text,edited_text,actor,created_at) VALUES(?,?,?,?,?)",
+                       (rid,old["machine_text"],old["edited_text"],actor,time.time()))
+            if updates:
+                vals = [json.dumps(v) if k in ("tags","projects","links") else v for k,v in updates.items()]
+                db.execute("UPDATE recordings SET " + ",".join(k+"=?" for k in updates) +
+                           ",version=version+1 WHERE id=?", vals+[rid])
+            self.event(db,"entry.updated",{"entry_id":rid,"actor":actor})
+        return self.get(rid)
+
+    def is_trashed_session(self,sid):
+        with self.connection() as db:
+            return bool(db.execute("SELECT 1 FROM recordings WHERE session_id=? AND trashed_at IS NOT NULL",(sid,)).fetchone())
+
+    @staticmethod
+    def assert_work_allowed(db,recording_id=None,session_id=None,kind=None):
+        if recording_id:
+            row=db.execute("SELECT trashed_at FROM recordings WHERE id=?",(recording_id,)).fetchone()
+            if row and row["trashed_at"] is not None:
+                raise StoreConflict("Restore this recording before queuing work")
+        if session_id:
+            if db.execute("SELECT 1 FROM recordings WHERE session_id=? AND trashed_at IS NOT NULL",(session_id,)).fetchone():
+                raise StoreConflict("Restore this recording before synchronizing it")
+            row=db.execute("SELECT state FROM sessions WHERE id=?",(session_id,)).fetchone()
+            if kind=="sync" and row and row["state"] in ("deleting","device_deleted","delete_unconfirmed"):
+                raise StoreConflict("This device session is being deleted or was deleted")
+
+    def trash(self,rid,actor,restore=False):
+        now=time.time()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM recordings WHERE id=?",(rid,)).fetchone()
+            if row is None:raise KeyError(rid)
+            if restore:
+                if row["trashed_at"] is None:return self.decode(row)
+            elif row["trashed_at"] is not None:
+                return self.decode(row)
+            active=db.execute("SELECT 1 FROM jobs WHERE (recording_id=? OR session_id=?) AND state IN ("+
+                ",".join("?" for _ in RUNNING)+")",(rid,row["session_id"],*RUNNING)).fetchone()
+            deleting=db.execute("SELECT 1 FROM sessions WHERE id=? AND state='deleting'",(row["session_id"],)).fetchone()
+            if active or deleting:
+                raise StoreConflict("Recording has active work; wait for it to finish")
+            if not restore:
+                queued=db.execute("SELECT id FROM jobs WHERE (recording_id=? OR session_id=?) AND state IN ('queued','awaiting_retry','waiting_for_device')",
+                    (rid,row["session_id"])).fetchall()
+                for job in queued:
+                    db.execute("UPDATE jobs SET state='cancelled',error='Recording moved to Trash',updated_at=? WHERE id=?",(now,job["id"]))
+                    self.event(db,"job.cancelled",{"job_id":job["id"],"reason":"recording_trashed"})
+            db.execute("UPDATE recordings SET trashed_at=?,version=version+1 WHERE id=?",(None if restore else now,rid))
+            self.event(db,"recording.restored" if restore else "recording.trashed",{"recording_id":rid,"actor":actor})
+            return self.decode(db.execute("SELECT * FROM recordings WHERE id=?",(rid,)).fetchone())
+
+    def begin_device_delete(self,sid):
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM sessions WHERE id=?",(sid,)).fetchone()
+            if row is None:raise KeyError(sid)
+            if row["state"]=="deleting":raise StoreConflict("Device deletion is already active")
+            if row["state"] not in ("complete","device_deleted","delete_unconfirmed"):
+                raise StoreConflict("Synchronize and verify this session before deleting its device copy")
+            if not db.execute("SELECT 1 FROM recordings WHERE session_id=? AND trashed_at IS NULL",(sid,)).fetchone():
+                raise StoreConflict("Restore the saved recording before deleting its device copy")
+            active=db.execute("SELECT 1 FROM jobs WHERE session_id=? AND kind='sync' AND state IN ("+
+                ",".join("?" for _ in ACTIVE)+")",(sid,*ACTIVE)).fetchone()
+            if active:raise StoreConflict("Session has active synchronization; finish or cancel it first")
+            db.execute("UPDATE sessions SET state='deleting',updated_at=? WHERE id=?",(time.time(),sid))
+            return row["state"]
+
+    def finish_device_delete(self,sid,actor,previous,success,uncertain=False):
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now=time.time()
+            db.execute("UPDATE sessions SET state=?,updated_at=? WHERE id=?",
+                ("device_deleted" if success else "delete_unconfirmed" if uncertain else previous,now,sid))
+            if success:
+                db.execute("UPDATE recordings SET device_deleted_at=coalesce(device_deleted_at,?),version=version+1 WHERE session_id=?",(now,sid))
+            self.event(db,"device.session_deleted" if success else "device.delete_unconfirmed",{"session_id":sid,"actor":actor,"local_preserved":True})
+
+    def reconcile_device_deletions(self,inventory):
+        # Reconcile uncertain outcomes by reading complete inventory, never by
+        # replaying a destructive command.
+        present={str(item["id"]) for item in inventory}
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows=db.execute("SELECT id FROM sessions WHERE state='delete_unconfirmed'").fetchall()
+            now=time.time()
+            for row in rows:
+                absent=row["id"] not in present
+                db.execute("UPDATE sessions SET state=?,updated_at=? WHERE id=?",
+                    ("device_deleted" if absent else "complete",now,row["id"]))
+                if absent:
+                    db.execute("UPDATE recordings SET device_deleted_at=coalesce(device_deleted_at,?),version=version+1 WHERE session_id=?",(now,row["id"]))
+                self.event(db,"device.delete_reconciled",{"session_id":row["id"],"device_deleted":absent,"local_preserved":True})
+
+    def enqueue(self, kind, dedupe, recording_id=None, session_id=None, payload=None, priority=0):
+        now = time.time()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.assert_work_allowed(db,recording_id,session_id,kind)
+            if session_id:
+                active=db.execute("SELECT * FROM jobs WHERE session_id=? AND kind=? AND state IN ("+
+                    ",".join("?" for _ in ACTIVE)+")",(session_id,kind,*ACTIVE)).fetchone()
+                if active:
+                    return self.decode(active)
+            if kind=="discover":
+                active=db.execute("SELECT * FROM jobs WHERE kind='discover' AND state IN ("+
+                    ",".join("?" for _ in ACTIVE)+")",ACTIVE).fetchone()
+                if active:
+                    return self.decode(active)
+            if recording_id:
+                active=db.execute("SELECT * FROM jobs WHERE recording_id=? AND kind=? AND state IN ("+
+                    ",".join("?" for _ in ACTIVE)+")",(recording_id,kind,*ACTIVE)).fetchone()
+                if active:
+                    return self.decode(active)
+            row = db.execute("SELECT * FROM jobs WHERE dedupe=?", (dedupe,)).fetchone()
+            if row:
+                return self.decode(row)
+            jid=uuid.uuid4().hex
+            db.execute("""INSERT INTO jobs(id,kind,dedupe,recording_id,session_id,payload,state,priority,
+                 created_at,updated_at,available_at) VALUES(?,?,?,?,?,?,'queued',?,?,?,?)""",
+                 (jid,kind,dedupe,recording_id,session_id,json.dumps(payload or {}),priority,now,now,now))
+            self.event(db,"job.queued",{"job_id":jid,"kind":kind})
+        return self.job(jid)
+
+    def job(self, jid):
+        with self.connection() as db:
+            return self.decode(db.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone())
+
+    def jobs(self, limit=100, offset=0):
+        with self.connection() as db:
+            rows=db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",(limit,offset)).fetchall()
+            total=db.execute("SELECT count(*) FROM jobs").fetchone()[0]
+        return {"items":[self.decode(r) for r in rows],"total":total}
+
+    def recover(self):
+        # Called only after obtaining the exclusive process lock.
+        with self.connection() as db:
+            pending=db.execute("SELECT id FROM sessions WHERE state='deleting'").fetchall()
+            for row in pending:
+                db.execute("UPDATE sessions SET state='delete_unconfirmed',updated_at=? WHERE id=?",(time.time(),row["id"]))
+                self.event(db,"device.delete_unconfirmed",{"session_id":row["id"],"reason":"service_restarted","local_preserved":True})
+            rows=db.execute("SELECT id FROM jobs WHERE state IN ('synchronizing','preprocessing','transcribing')").fetchall()
+            for row in rows:
+                db.execute("UPDATE jobs SET state='queued',available_at=?,updated_at=?,error=? WHERE id=?",
+                           (time.time(),time.time(),"Recovered after service restart",row["id"]))
+                self.event(db,"job.recovered",{"job_id":row["id"]})
+
+    def claim(self, device_ready=True, kind=None):
+        if kind not in (None,"device","transcribe"):
+            raise ValueError("Unknown worker queue")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("""SELECT * FROM jobs WHERE state IN ('queued','awaiting_retry') AND available_at<=?
+                  AND (? OR kind='transcribe')
+                  AND (? IS NULL OR (?='transcribe' AND kind='transcribe') OR (?='device' AND kind IN ('sync','discover')))
+                  AND NOT EXISTS (SELECT 1 FROM recordings r WHERE r.trashed_at IS NOT NULL
+                    AND (r.id=jobs.recording_id OR r.session_id=jobs.session_id))
+                  AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=jobs.session_id
+                    AND s.state IN ('deleting','device_deleted','delete_unconfirmed') AND jobs.kind='sync')
+                  AND NOT EXISTS (SELECT 1 FROM jobs other LEFT JOIN recordings source ON source.id=other.recording_id
+                    WHERE other.id!=jobs.id AND other.state IN ('synchronizing','preprocessing','transcribing')
+                      AND ((jobs.recording_id IS NOT NULL AND other.recording_id=jobs.recording_id)
+                        OR (jobs.session_id IS NOT NULL AND coalesce(other.session_id,source.session_id)=jobs.session_id)
+                        OR (other.session_id IS NOT NULL AND other.session_id=
+                          (SELECT session_id FROM recordings WHERE id=jobs.recording_id))))
+                  ORDER BY priority DESC,created_at LIMIT 1""",(time.time(),device_ready,kind,kind,kind)).fetchone()
+            if row is None:
+                return None
+            state="preprocessing" if row["kind"]=="transcribe" else "synchronizing"
+            db.execute("UPDATE jobs SET state=?,attempts=attempts+1,updated_at=? WHERE id=?",(state,time.time(),row["id"]))
+            self.event(db,"job."+state,{"job_id":row["id"]})
+        return self.job(row["id"])
+
+    def wait_for_device(self, jid=None, error="Clip is out of range; waiting for it to return", refund_attempt=False):
+        """Pause device work without spending the transfer retry budget."""
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if jid:
+                rows=db.execute("""SELECT id,state FROM jobs WHERE id=? AND kind IN ('sync','discover')
+                    AND state IN ('queued','awaiting_retry','synchronizing')""",(jid,)).fetchall()
+            else:
+                rows=db.execute("""SELECT id,state FROM jobs WHERE kind IN ('sync','discover')
+                    AND state IN ('queued','awaiting_retry')""").fetchall()
+            for row in rows:
+                refund=int(refund_attempt and row["state"]=="synchronizing")
+                db.execute("""UPDATE jobs SET state='waiting_for_device',error=?,updated_at=?,
+                    attempts=max(0,attempts-?) WHERE id=?""",(error,time.time(),refund,row["id"]))
+                self.event(db,"job.waiting_for_device",{"job_id":row["id"],"error":error})
+            return len(rows)
+
+    def resume_device_jobs(self):
+        """Only suspended device work resumes; cancellations and source failures stay final."""
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows=db.execute("""SELECT id FROM jobs WHERE kind IN ('sync','discover')
+                AND state='waiting_for_device'""").fetchall()
+            for row in rows:
+                db.execute("""UPDATE jobs SET state='queued',error=NULL,available_at=?,updated_at=?
+                    WHERE id=?""",(time.time(),time.time(),row["id"]))
+                self.event(db,"job.resumed",{"job_id":row["id"],"reason":"device_returned"})
+            return len(rows)
+
+    def transition(self, jid, state, error=None, delay=0, refund_attempt=False):
+        with self.connection() as db:
+            db.execute("UPDATE jobs SET state=?,error=?,updated_at=?,available_at=?,attempts=max(0,attempts-?) WHERE id=?",
+                       (state,error,time.time(),time.time()+delay,int(refund_attempt),jid))
+            self.event(db,"job."+state,{"job_id":jid,"error":error})
+
+    def finish_transcript(self, job, text, model, language):
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM recordings WHERE id=?",(job["recording_id"],)).fetchone()
+            if row is None or row["trashed_at"] is not None or row["digest"] != job["payload"]["digest"] or json.loads(row["metadata"]).get("verification_error"):
+                raise ValueError("Audio changed during transcription; result was not published")
+            db.execute("INSERT INTO revisions(recording_id,machine_text,edited_text,actor,created_at) VALUES(?,?,?,?,?)",
+                       (row["id"],row["machine_text"],row["edited_text"],"whisper",time.time()))
+            db.execute("UPDATE recordings SET machine_text=?,model=?,language=?,version=version+1 WHERE id=?",
+                       (text,model,language,row["id"]))
+            db.execute("UPDATE jobs SET state='completed',error=NULL,updated_at=? WHERE id=?",(time.time(),job["id"]))
+            updated = db.execute("SELECT * FROM recordings WHERE id=?", (row["id"],)).fetchone()
+            reference = self.decode(updated, self.reference_destinations(db))["session_reference"]
+            self.event(db,"transcription.completed",{
+                "source":"pinespeak","entry_id":row["id"],"transcript_id":row["id"],
+                "recording_id":row["id"],"device_id":row["device_id"],"session_id":row["session_id"],
+                "job_id":job["id"],"text":text,"audio_available":True,"session_reference":reference})
+
+    def events(self, after=0, limit=100):
+        with self.connection() as db:
+            rows=db.execute("SELECT * FROM events WHERE id>? ORDER BY id LIMIT ?",(after,limit)).fetchall()
+        items=[self.decode(x) for x in rows]
+        return {"items":items,"next_cursor":items[-1]["id"] if items else after}
+
+    def counts(self):
+        with self.connection() as db:
+            return {"recordings":db.execute("SELECT count(*) FROM recordings WHERE trashed_at IS NULL").fetchone()[0],
+                    "transcripts":db.execute("SELECT count(*) FROM recordings WHERE trashed_at IS NULL AND machine_text IS NOT NULL").fetchone()[0],
+                    "jobs":dict(db.execute("SELECT state,count(*) FROM jobs GROUP BY state").fetchall())}
+
+    def session(self, sid, metadata=None, state=None):
+        with self.connection() as db:
+            if metadata is not None:
+                fp=json.dumps(metadata,sort_keys=True)
+                old=db.execute("SELECT * FROM sessions WHERE id=?",(sid,)).fetchone()
+                if old and old["fingerprint"]==fp:
+                    return self.decode(old)
+                db.execute("""INSERT INTO sessions(id,device_id,metadata,fingerprint,state,updated_at)
+                    VALUES(?,'Clip_B1FB',?,?,?,?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,
+                    fingerprint=excluded.fingerprint,state=excluded.state,updated_at=excluded.updated_at""",
+                    (sid,fp,fp,state or "discovered",time.time()))
+            elif state:
+                db.execute("UPDATE sessions SET state=?,updated_at=? WHERE id=?",(state,time.time(),sid))
+            return self.decode(db.execute("SELECT * FROM sessions WHERE id=?",(sid,)).fetchone())
+
+    def control_job(self,jid,action):
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM jobs WHERE id=?",(jid,)).fetchone()
+            allowed=("failed","cancelled") if action=="retry" else ("queued","awaiting_retry","waiting_for_device")
+            if row is None or row["state"] not in allowed:
+                raise ValueError("Job state changed; refresh before trying again")
+            if action=="retry":
+                self.assert_work_allowed(db,row["recording_id"],row["session_id"],row["kind"])
+                if row["recording_id"]:
+                    other=db.execute("SELECT id FROM jobs WHERE id!=? AND recording_id=? AND state IN ("+
+                        ",".join("?" for _ in ACTIVE)+")",(jid,row["recording_id"],*ACTIVE)).fetchone()
+                    if other:
+                        raise ValueError("This recording already has active work")
+                if row["session_id"]:
+                    other=db.execute("SELECT id FROM jobs WHERE id!=? AND session_id=? AND kind=? AND state IN ("+
+                        ",".join("?" for _ in ACTIVE)+")",(jid,row["session_id"],row["kind"],*ACTIVE)).fetchone()
+                    if other:
+                        raise ValueError("This device session already has active work")
+                db.execute("UPDATE jobs SET attempts=0,state='queued',error=NULL,available_at=?,updated_at=? WHERE id=?",
+                           (time.time(),time.time(),jid))
+            else:
+                db.execute("UPDATE jobs SET state='cancelled',updated_at=? WHERE id=?",(time.time(),jid))
+            self.event(db,"job."+("queued" if action=="retry" else "cancelled"),{"job_id":jid})
+        return self.job(jid)
+
+    @staticmethod
+    def destination_view(row,actor):
+        result={k:row[k] for k in ("id","name","kind","created_at","last_seen")}
+        result["available"]=time.time()-row["last_seen"]<=120
+        result["owned_by_me"]=row["owner"]==actor
+        return result
+
+    def register_destination(self,actor,name,kind,did=None):
+        did=did or uuid.uuid4().hex
+        now=time.time()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing=db.execute("SELECT * FROM destinations WHERE id=?",(did,)).fetchone()
+            if existing and existing["owner"]!=actor:
+                raise PermissionError("Destination belongs to another client")
+            if existing and existing["kind"]!=kind:
+                raise ValueError("A destination kind cannot change; register a new destination")
+            db.execute("""INSERT INTO destinations(id,owner,name,kind,created_at,last_seen)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,last_seen=excluded.last_seen""",
+                (did,actor,name,kind,now,now))
+            if not existing:
+                self.event(db,"destination.registered",{"destination_id":did,"kind":kind})
+            row=db.execute("SELECT * FROM destinations WHERE id=?",(did,)).fetchone()
+            return self.destination_view(row,actor)
+
+    def list_destinations(self,actor,kind=None,limit=200,offset=0):
+        where=" WHERE kind=?" if kind else ""
+        args=[kind] if kind else []
+        with self.connection() as db:
+            rows=db.execute("SELECT * FROM destinations"+where+" ORDER BY last_seen DESC,id LIMIT ? OFFSET ?",
+                args+[limit,offset]).fetchall()
+            total=db.execute("SELECT count(*) FROM destinations"+where,args).fetchone()[0]
+            return {"items":[self.destination_view(row,actor) for row in rows],
+                    "total":total,"limit":limit,"offset":offset,"heartbeat_ttl":120}
+
+    @staticmethod
+    def delivery_view(row):
+        result={k:row[k] for k in ("id","destination_id","recording_id","text","status","created_at",
+            "updated_at","claimed_at","acknowledged_at")}
+        result.update({"source":"pinespeak","mode":"draft","untrusted_text":True})
+        return result
+
+    def send_delivery(self,actor,did,text,recording_id=None):
+        now=time.time()
+        delivery_id=uuid.uuid4().hex
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT id FROM destinations WHERE id=?",(did,)).fetchone():
+                raise KeyError("Destination not found")
+            if recording_id and not db.execute("SELECT id FROM recordings WHERE id=? AND trashed_at IS NULL",(recording_id,)).fetchone():
+                raise KeyError("Recording not found")
+            db.execute("""INSERT INTO deliveries(id,destination_id,sender,recording_id,text,status,created_at,updated_at)
+                VALUES(?,?,?,?,?,'pending',?,?)""",(delivery_id,did,actor,recording_id,text,now,now))
+            # Shared event readers receive a receipt identifier, never private draft text.
+            self.event(db,"delivery.pending",{"delivery_id":delivery_id,"destination_id":did})
+            row=db.execute("SELECT * FROM deliveries WHERE id=?",(delivery_id,)).fetchone()
+            return self.delivery_view(row)
+
+    def get_delivery(self,delivery_id,actor):
+        with self.connection() as db:
+            row=db.execute("""SELECT d.*,t.owner FROM deliveries d JOIN destinations t
+                ON t.id=d.destination_id WHERE d.id=?""",(delivery_id,)).fetchone()
+            if row is None:
+                raise KeyError("Delivery not found")
+            if actor not in (row["sender"],row["owner"]):
+                raise PermissionError("Delivery belongs to another client")
+            return self.delivery_view(row)
+
+    def inbox(self,did,actor,status=None,limit=100,offset=0):
+        with self.connection() as db:
+            target=db.execute("SELECT owner FROM destinations WHERE id=?",(did,)).fetchone()
+            if target is None:
+                raise KeyError("Destination not found")
+            if target["owner"]!=actor:
+                raise PermissionError("Only the destination owner may read its inbox")
+            where="destination_id=? AND "+("status=?" if status else "status IN ('pending','claimed')")
+            args=[did,status] if status else [did]
+            rows=db.execute("SELECT * FROM deliveries WHERE "+where+" ORDER BY created_at,id LIMIT ? OFFSET ?",
+                args+[limit,offset]).fetchall()
+            total=db.execute("SELECT count(*) FROM deliveries WHERE "+where,args).fetchone()[0]
+            return {"items":[self.delivery_view(row) for row in rows],
+                    "total":total,"limit":limit,"offset":offset}
+
+    def control_delivery(self,delivery_id,actor,action):
+        if action not in ("claim","acknowledge"):
+            raise ValueError("Invalid delivery action")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("""SELECT d.*,t.owner FROM deliveries d JOIN destinations t
+                ON t.id=d.destination_id WHERE d.id=?""",(delivery_id,)).fetchone()
+            if row is None:
+                raise KeyError("Delivery not found")
+            if row["owner"]!=actor:
+                raise PermissionError("Only the destination owner may accept a delivery")
+            status="claimed" if action=="claim" else "acknowledged"
+            if action=="claim" and row["status"]=="acknowledged":
+                raise ValueError("An acknowledged delivery cannot be claimed again")
+            if row["status"]!=status:
+                now=time.time()
+                timestamp="claimed_at" if action=="claim" else "acknowledged_at"
+                db.execute("UPDATE deliveries SET status=?,updated_at=?,"+timestamp+"=? WHERE id=?",
+                    (status,now,now,delivery_id))
+                self.event(db,"delivery."+status,{"delivery_id":delivery_id,"destination_id":row["destination_id"]})
+            updated=db.execute("SELECT * FROM deliveries WHERE id=?",(delivery_id,)).fetchone()
+            return self.delivery_view(updated)

@@ -1,0 +1,17 @@
+{
+  "status": "passed",
+  "checks": [
+    "public menu router selects off-page entry; opening never loads audio",
+    "portable Save edits preserves new input and failed-save drafts",
+    "audio is explicit, revokes on selection, ignores stale async loads",
+    "native export uses displayed text; save cancellation never falls back",
+    "Trash confirmation is scoped and cancellable; restore retains drafts",
+    "explicit Clip delete confirms device scope and keeps saved Library copy",
+    "Android authenticated Downloads adapters and browser Blob fallback",
+    "expanded tools and scoped confirmation usable at490px and320px",
+    "320x400 popup/body scroll reaches editable transcript and export tools",
+    "silence slider covers inclusive bounds, keyboard, debounce and errors without capture",
+    "Quick capture and quiet Live Link arming preserve the shared pending silence delay"
+  ],
+  "browser_errors": []
+}

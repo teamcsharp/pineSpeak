@@ -1,0 +1,20 @@
+{
+  "status": "passed",
+  "checks": [
+    "first visit seeds only latest away batch; automatic previews stay New, explicit selection clears across saved tabs",
+    "server-filtered away pagination/search and truthful totals reuse dates, drafts, copy and save actions",
+    "future imports become New; read sequences persist across reloads and remain isolated by library identity without transcript content",
+    "late filtered responses cannot replace another tab; unsupported API or dropped away flag never displays ordinary library as While away; recovery clears its warning",
+    "five tabs and inline New badges fit 320, 390 and 700 pixels with wheel-reachable editor and Copy",
+    "unavailable browser storage degrades to working in-window read state",
+    "exact sequence ranges compact over 2,000 reads while preserving every older unread entry"
+  ],
+  "screenshots": [
+    "runtime/screenshots/pinepip-away-320x400.png",
+    "runtime/screenshots/pinepip-away-390x650.png",
+    "runtime/screenshots/pinepip-away-700x600.png"
+  ],
+  "browser_errors": [],
+  "hardware_access": false,
+  "real_clipboard_access": false
+}

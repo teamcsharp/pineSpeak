@@ -1,0 +1,45 @@
+"""Configuration is server-owned; clients cannot supply filesystem roots or provider URLs."""
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+@dataclass
+class Config:
+    data_dir: Path
+    recordings_dir: Path
+    legacy_transcripts_dir: Path
+    clients_file: Path
+    clip_url: str = "http://127.0.0.1:5000"
+    whisper_url: str = "http://127.0.0.1:8178"
+    public_url: str = "http://10.89.1.246:8179"
+    interval: int = 60
+    presence_interval: int = 10
+    presence_stale_after: int = 30
+    scheduler: bool = True
+    legacy_scheduler: bool = False
+    device_operations: bool = True
+    model: str = "large-v3-turbo"
+    language: str = "en"
+    max_attempts: int = 4
+
+    @classmethod
+    def load(cls):
+        home = Path.home()
+        base = home / "pineSpeak"
+        path = Path(os.getenv("PINESPEAK_CONFIG", str(base / "runtime/config.json")))
+        values = json.loads(path.read_text()) if path.exists() else {}
+        defaults = {
+            "data_dir": str(base / "data"),
+            "recordings_dir": str(home / "services/reSpeaker_Clip/applications/clip/tests/recordings"),
+            "legacy_transcripts_dir": str(home / "services/respeaker/transcripts"),
+            "clients_file": str(base / "runtime/clients.json"),
+        }
+        defaults.update(values)
+        for key in ("data_dir", "recordings_dir", "legacy_transcripts_dir", "clients_file"):
+            defaults[key] = Path(defaults[key]).expanduser().resolve()
+        config = cls(**defaults)
+        if (config.interval < 10 or config.max_attempts < 1 or config.presence_interval < 5
+                or config.presence_stale_after < config.presence_interval * 2):
+            raise ValueError("Invalid scheduler interval or retry limit")
+        return config

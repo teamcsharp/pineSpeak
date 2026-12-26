@@ -1,0 +1,25 @@
+[Unit]
+Description=PineSpeak central voice repository and integration service
+After=network-online.target respeaker.service whisper.service
+Wants=network-online.target respeaker.service whisper.service
+Conflicts=respeaker-sync.service
+
+[Service]
+Type=simple
+User=ehm_eckx
+WorkingDirectory=/home/ehm_eckx/pineSpeak
+Environment=PINESPEAK_CONFIG=/home/ehm_eckx/pineSpeak/runtime/config.json
+ExecStartPre=/usr/bin/test -s /home/ehm_eckx/pineSpeak/runtime/clients.json
+ExecStart=/home/ehm_eckx/pineSpeak/.venv/bin/pinespeak serve --host 0.0.0.0 --port 8179
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ehm_eckx/pineSpeak/data
+
+[Install]
+WantedBy=multi-user.target

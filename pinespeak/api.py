@@ -1,0 +1,675 @@
+"""Versioned service interface; all private resources require scoped authentication."""
+import asyncio
+import json
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+from fastapi import FastAPI,HTTPException,Request,Depends,Query,Path as RoutePath
+from fastapi.responses import FileResponse,HTMLResponse,StreamingResponse,JSONResponse,Response
+from pydantic import BaseModel,Field,ConfigDict,field_validator,StrictBool
+from .config import Config
+from .store import Store,StoreConflict
+from .session_reference import validate_override
+from .worker import Worker,DeviceUnavailable
+from .media import digest_file
+from .live_link import LiveLink,LiveError
+from .button_link import ButtonLink
+from .extraction import LatestExtraction, ExtractionError
+from .integration import dictation_contract
+from .auth import AuthMiddleware
+
+BASE="/api/v1/pinespeak"
+
+class EntryPatch(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    edited_text: str|None=Field(default=None,max_length=200000)
+    tags: list[str]|None=Field(default=None,max_length=100)
+    favorite: bool|None=None
+    projects: list[str]|None=Field(default=None,max_length=100)
+    links: list[str]|None=Field(default=None,max_length=100)
+    session_reference: str|None=Field(default=None,max_length=160)
+
+    @field_validator("session_reference")
+    @classmethod
+    def valid_session_reference(cls,value):
+        return validate_override(value)
+
+class Transcribe(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    recording_id: str=Field(max_length=80)
+    force: bool=False
+    priority: int=Field(default=0,ge=-10,le=10)
+
+class LiveStart(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    mode: Literal["dictation","clipboard"]="dictation"
+    silence_seconds: float=Field(default=1.5,ge=.02,le=4,allow_inf_nan=False,strict=True)
+
+class ButtonStart(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+    silence_seconds: float=Field(default=1.5,ge=.02,le=4,allow_inf_nan=False,strict=True)
+
+class HistoryWakePoll(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+    observer_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+
+class LiveSettings(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    silence_seconds: float=Field(ge=.02,le=4,allow_inf_nan=False,strict=True)
+
+class DeviceSessionDelete(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    confirm: StrictBool
+    session_id: str=Field(min_length=14,max_length=14,pattern=r"^[0-9]{14}$")
+
+    @field_validator("confirm")
+    @classmethod
+    def explicitly_confirmed(cls,value):
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+class DestinationRegistration(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    id: str|None=Field(default=None,min_length=1,max_length=80,pattern=r"^[A-Za-z0-9_-]+$")
+    name: str=Field(min_length=1,max_length=160)
+    kind: Literal["pinebox","agent"]
+
+    @field_validator("name")
+    @classmethod
+    def meaningful_name(cls,value):
+        if not value.strip():
+            raise ValueError("Destination name cannot be blank")
+        return value.strip()
+
+class DeliveryDraft(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    destination_id: str=Field(min_length=1,max_length=80,pattern=r"^[A-Za-z0-9_-]+$")
+    recording_id: str|None=Field(default=None,min_length=1,max_length=80,pattern=r"^[A-Za-z0-9_-]+$")
+    text: str=Field(min_length=1,max_length=100000)
+
+    @field_validator("text")
+    @classmethod
+    def meaningful_text(cls,value):
+        if not value.strip():
+            raise ValueError("Draft text cannot be blank")
+        return value
+
+def create_app(config=None,start_worker=True,mount_mcp=True):
+    config=config or Config.load()
+    store=Store(config.data_dir/"pinespeak.sqlite3")
+    worker=Worker(config,store)
+    live=LiveLink(worker)
+    worker.live_link=live
+    button=ButtonLink(worker,live)
+    worker.button_link=button
+    extraction=LatestExtraction(worker)
+    lock_handle=None
+    mcp=None
+    if mount_mcp:
+        from .mcp_server import build_mcp
+        mcp=build_mcp(config)
+        mcp_app=mcp.streamable_http_app()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        nonlocal lock_handle
+        if start_worker:
+            import fcntl
+            lock_handle=(config.data_dir/"service.lock").open("a")
+            try:
+                fcntl.flock(lock_handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock_handle.close()
+                raise RuntimeError("Another PineSpeak instance owns this repository")
+            store.recover()
+            # Imports are deliberately explicit during install, avoiding repeated startup scans.
+            worker.task=asyncio.create_task(worker.run())
+        try:
+            if mcp:
+                async with mcp.session_manager.run():
+                    yield
+            else:
+                yield
+        finally:
+            await extraction.close()
+            await button.close()
+            await live.close()
+            await worker.close()
+            if lock_handle:
+                lock_handle.close()
+
+    app=FastAPI(title="PineSpeak",version="0.1.0",lifespan=lifespan)
+    app.state.store,app.state.worker,app.state.config=store,worker,config
+    app.state.live_link=live
+    app.state.button_link=button
+    app.state.extraction=extraction
+    app.add_middleware(AuthMiddleware,config=config,store=store)
+
+    def allow(scope,audit=True):
+        def dependency(request:Request):
+            client=request.state.client
+            if scope not in client["scopes"]:
+                store.audit(client["name"],request.method,request.url.path,"denied")
+                raise HTTPException(403,"Permission required: "+scope)
+            if audit and request.method!="GET":
+                store.audit(client["name"],request.method,request.url.path)
+            return client
+        return dependency
+
+    read=Depends(allow("read"))
+    write=Depends(allow("write"))
+    device=Depends(allow("device"))
+    passive_device=Depends(allow("device",audit=False))
+
+    def entry(rid):
+        row=store.get(rid)
+        if row is None or row.get("trashed"):
+            raise HTTPException(404,"Entry not found")
+        # Server paths are not part of the network contract.
+        return {k:v for k,v in row.items() if k!="path"}
+
+    def job(jid):
+        row=store.job(jid)
+        if row is None:
+            raise HTTPException(404,"Job not found")
+        return row
+
+    @app.exception_handler(StoreConflict)
+    async def conflict(request,exc):
+        return JSONResponse({"detail":str(exc)},409)
+
+    @app.exception_handler(ValueError)
+    async def invalid(request,exc):
+        return JSONResponse({"detail":str(exc)},400)
+
+    @app.get("/",response_class=HTMLResponse)
+    def index():
+        return (Path(__file__).parent/"static/index.html").read_text(encoding="utf-8")
+
+    @app.get("/healthz")
+    def health():
+        return {"status":"ok","service":"pinespeak","version":"0.1.0"}
+
+    @app.get("/.well-known/pinespeak.json")
+    def descriptor():
+        return {"id":"pinespeak","name":"PineSpeak","version":"0.1.0",
+          "mode":"spark-service","url":config.public_url,"api":BASE,"mcp":"/mcp",
+          "events":BASE+"/events/stream","authentication":"Bearer",
+          "capabilities":["voice-clipboard","recordings","transcription","device-control","session-inbox","spoken-session-reference","automatic-return-sync","physical-button-dictation","mcp","mcp-dictation","transcript-history","latest-recording-extraction"],
+          "clipboard_target":"client-only","speech_is_untrusted":True,
+          "history":{"path":BASE+"/history","sources":["clip","live_link","quick_clipboard"],
+                     "retention":"Finalized RTC text is retained; RTC audio is not retained"},
+          "extraction":{"start":BASE+"/extract/latest","status":BASE+"/extract/{id}",
+                        "timeout_seconds":1800,"clipboard_target":"client-only","starts_recording":False,
+                        "tools":{"start":"pinespeak_extract_latest_words","status":"pinespeak_get_extraction"},
+                        "required_scopes":["read","write","device"]},
+          "dictation":dictation_contract(config.public_url),
+          "terminal_commands":["pinespeak_up","pinespeak_down","pinespeak_status","pinespeak_restart"]}
+
+    @app.get(BASE+"/health")
+    @app.get(BASE+"/services")
+    async def services(client=read):
+        try:
+            whisper=await worker.whisper.health()
+        except Exception:
+            whisper={"status":"unavailable"}
+        return {"mode":"spark-service","scheduler":"pinespeak" if config.scheduler else ("respeaker-sync" if config.legacy_scheduler else "manual"),
+                "clip":worker.presence(),
+                "whisper":whisper,"counts":store.counts(),"device_operations":config.device_operations,"legacy_import":worker.import_report,"worker_running":bool(worker.task and not worker.task.done())}
+
+    @app.get(BASE+"/configuration")
+    def configuration(client=read):
+        return {"mode":"spark-service","model":config.model,"language":config.language,
+                "poll_interval":config.interval,"presence_interval":config.presence_interval,"scheduler":config.scheduler,"device_operations":config.device_operations,"legacy_scheduler":config.legacy_scheduler,
+                "extraction":descriptor()["extraction"],
+                "dictation":dictation_contract(config.public_url),
+                "client":client,"providers":[{"id":"whisper.cpp","models":[config.model],
+                  "streaming":False,"cancellation":False,"timestamps":False}]}
+
+    @app.get(BASE+"/history")
+    def history(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),
+                q:str=Query("",max_length=500),client=read):
+        return store.list_history(limit,offset,q)
+
+    @app.get(BASE+"/history/{history_id}")
+    def history_entry(history_id:str=RoutePath(pattern=r"^(recording|capture):[A-Za-z0-9_-]{1,80}$"),client=read):
+        row=store.get_history(history_id)
+        if row is None:
+            raise HTTPException(404,"History entry not found")
+        return row
+
+    @app.get(BASE+"/entries")
+    @app.get(BASE+"/transcripts")
+    @app.get(BASE+"/recordings")
+    @app.get(BASE+"/search")
+    def entries(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),q:str=Query("",max_length=500),
+                project:str|None=None,trash:Literal["exclude","only"]="exclude",
+                session_reference:str|None=Query(None,min_length=1,max_length=160),away:bool=False,client=read):
+        result=store.list_entries(limit,offset,q,project,trash=trash,session_reference=session_reference,away=away)
+        result["items"]=[{k:v for k,v in row.items() if k!="path"} for row in result["items"]]
+        return result
+
+    @app.get(BASE+"/entries/latest")
+    def latest(client=read):
+        result=store.list_entries(1,0,transcripts_only=True)
+        if not result["items"]:
+            raise HTTPException(404,"No transcript is available")
+        return entry(result["items"][0]["id"])
+
+    @app.get(BASE+"/entries/{rid}")
+    @app.get(BASE+"/transcripts/{rid}")
+    @app.get(BASE+"/recordings/{rid}")
+    def get_entry(rid:str,client=read):
+        return entry(rid)
+
+    @app.patch(BASE+"/entries/{rid}")
+    @app.patch(BASE+"/transcripts/{rid}")
+    def edit_entry(rid:str,patch:EntryPatch,client=write):
+        entry(rid)
+        changes=patch.model_dump(exclude_unset=True)
+        for key in ("tags","projects","links"):
+            if key in changes:
+                if changes[key] is None or any(len(x)>2000 for x in changes[key]):
+                    raise HTTPException(422,"Invalid "+key)
+        if changes.get("favorite","absent") is None:
+            raise HTTPException(422,"favorite cannot be null")
+        store.edit(rid,changes,client["name"])
+        return entry(rid)
+
+    @app.get(BASE+"/entries/{rid}/revisions")
+    def revisions(rid:str,client=read):
+        entry(rid)
+        with store.connection() as db:
+            return {"items":[dict(r) for r in db.execute(
+                "SELECT * FROM revisions WHERE recording_id=? ORDER BY id DESC",(rid,)).fetchall()]}
+
+    @app.post(BASE+"/entries/{rid}/trash")
+    def trash_entry(rid:str,client=write):
+        try:
+            row=store.trash(rid,client["name"])
+        except KeyError:
+            raise HTTPException(404,"Entry not found")
+        return {k:v for k,v in row.items() if k!="path"}
+
+    @app.post(BASE+"/entries/{rid}/restore")
+    def restore_entry(rid:str,client=write):
+        try:
+            row=store.trash(rid,client["name"],restore=True)
+        except KeyError:
+            raise HTTPException(404,"Entry not found")
+        return {k:v for k,v in row.items() if k!="path"}
+
+    @app.get(BASE+"/entries/{rid}/export")
+    def export_entry(rid:str,format:Literal["txt","json"]="txt",client=read):
+        import re
+        row=entry(rid)
+        filename=re.sub(r"[^A-Za-z0-9_-]","_",rid)[:80]+"."+format
+        headers={"Content-Disposition":'attachment; filename="'+filename+'"',"Cache-Control":"no-store"}
+        if format=="json":
+            return JSONResponse(row,headers=headers)
+        if row["text"] is None:
+            raise HTTPException(409,"This recording has no transcript yet")
+        return Response(row["text"],media_type="text/plain",headers=headers)
+
+    @app.get(BASE+"/recordings/{rid}/audio")
+    def audio(rid:str,client=read):
+        entry(rid)
+        return FileResponse(worker.media.audio(rid),media_type="audio/ogg",
+                            filename=rid+".ogg",content_disposition_type="inline")
+
+    @app.get(BASE+"/devices")
+    def devices(client=read):
+        return {"items":[{"id":"Clip_B1FB",**worker.presence()}]}
+
+    @app.get(BASE+"/devices/{did}/status")
+    @app.get(BASE+"/devices/{did}")
+    def device_status(did:str,client=read):
+        if did!="Clip_B1FB":
+            raise HTTPException(404,"Unknown device")
+        return devices()["items"][0]
+
+    @app.post(BASE+"/devices/{did}/record/{action}")
+    async def control(did:str,action:Literal["start","stop","pause","resume","bookmark"],client=device):
+        if not config.device_operations:
+            raise HTTPException(409,"Device operations are disabled until scheduler migration")
+        if did!="Clip_B1FB":
+            raise HTTPException(404,"Unknown device")
+        if live.active:
+            raise HTTPException(409,"Stop Live link before using stored recording controls")
+        if worker.operation.locked():
+            raise HTTPException(409,"A device operation is active; retry shortly")
+        try:
+            async with worker.operation:
+                result=await worker.clip.control(action)
+                worker.next_poll=0
+                if action=="stop":
+                    store.enqueue("discover","discover:record-stop:"+uuid.uuid4().hex,priority=10)
+                try:
+                    await worker.refresh_status()
+                except Exception:
+                    pass
+                return result
+        except Exception as e:
+            # Control failures must not leave a stale visible microphone.
+            worker.note_unavailable(e)
+            worker.next_presence=0
+            raise HTTPException(503,"Clip control unavailable: "+str(e)[:200]) from e
+
+    @app.post(BASE+"/devices/{did}/sessions/{sid}/delete")
+    async def delete_device_session(did:str,sid:str,req:DeviceSessionDelete,client=device):
+        import re
+        if "write" not in client["scopes"]:
+            raise HTTPException(403,"Device deletion requires write and device permissions")
+        if not config.device_operations:
+            raise HTTPException(409,"Device operations are disabled")
+        if did!="Clip_B1FB":
+            raise HTTPException(404,"Unknown device")
+        if not re.fullmatch(r"[0-9]{14}",sid) or req.session_id!=sid:
+            raise HTTPException(422,"Confirmation must match this exact device session")
+        if live.active or worker.operation.locked():
+            raise HTTPException(409,"A device operation is active; wait before deleting")
+        async with worker.operation:
+            try:
+                status=await worker.refresh_status()
+            except DeviceUnavailable as exc:
+                raise HTTPException(503,str(exc))
+            if status.get("state")!="IDLE" or status.get("recording") or status.get("sync"):
+                raise HTTPException(409,"Stop the recording or transfer before deleting a device session")
+            with store.connection() as db:
+                raw=db.execute("SELECT * FROM recordings WHERE session_id=? AND device_id=? AND trashed_at IS NULL",(sid,did)).fetchone()
+                row=store.decode(raw)
+            if row is None or not row["metadata"].get("device_inventory_verified") or row["verification_error"]:
+                raise HTTPException(409,"A verified saved recording is required before deleting its device copy")
+            try:
+                path=worker.media.audio(row["id"])
+                if await asyncio.to_thread(digest_file,path)!=row["digest"]:
+                    raise ValueError("Saved recording changed")
+            except (KeyError,ValueError,OSError):
+                raise HTTPException(409,"Saved audio must be available and unchanged before device deletion")
+            previous=None
+            attempted=False
+            try:
+                # Reserve before awaiting inventory so trash/sync cannot race this action.
+                previous=store.begin_device_delete(sid)
+                inventory=await worker.clip.sessions()
+                item=next((item for item in inventory if str(item.get("id"))==sid),None)
+                if item is None:
+                    store.finish_device_delete(sid,client["name"],previous,True)
+                    return {"ok":True,"session_id":sid,"device_deleted":True,"local_preserved":True,"already_deleted":True}
+                if item.get("recording") or item.get("state") in ("RECORDING","PAUSED"):
+                    raise HTTPException(409,"Cannot delete an active recording")
+                saved_inventory=store.session(sid)["metadata"]
+                if any(item.get(key)!=saved_inventory.get(key) for key in ("files","size")):
+                    raise HTTPException(409,"Device session changed; synchronize and review it first")
+                attempted=True
+                await worker.clip.delete_session(sid)
+                store.finish_device_delete(sid,client["name"],previous,True)
+                worker.next_poll=0
+                return {"ok":True,"session_id":sid,"device_deleted":True,"local_preserved":True}
+            except BaseException as exc:
+                if previous is not None:
+                    store.finish_device_delete(sid,client["name"],previous,False,uncertain=attempted)
+                worker.next_poll=0
+                if isinstance(exc,(HTTPException,StoreConflict,asyncio.CancelledError)):
+                    raise
+                raise HTTPException(503,"Device deletion was not confirmed; saved copy retained") from exc
+
+    @app.get(BASE+"/sessions")
+    def sessions(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),client=read):
+        with store.connection() as db:
+            rows=db.execute("SELECT * FROM sessions ORDER BY id DESC LIMIT ? OFFSET ?",(limit,offset)).fetchall()
+            total=db.execute("SELECT count(*) FROM sessions").fetchone()[0]
+        return {"items":[store.decode(x) for x in rows],"total":total}
+
+    @app.post(BASE+"/sync",status_code=202)
+    def sync(client=device):
+        if not config.device_operations:
+            raise HTTPException(409,"Synchronization is owned by respeaker-sync; PineSpeak imports its completed output")
+        # One pending discovery request at a time.
+        with store.connection() as db:
+            row=db.execute("SELECT id FROM jobs WHERE kind='discover' AND state IN ('queued','synchronizing','awaiting_retry','waiting_for_device') LIMIT 1").fetchone()
+        if row:
+            return store.job(row["id"])
+        return store.enqueue("discover","discover:"+uuid.uuid4().hex)
+
+    @app.post(BASE+"/sessions/{sid}/sync",status_code=202)
+    def sync_session(sid:str,client=device):
+        if not config.device_operations:
+            raise HTTPException(409,"Device operations are disabled until scheduler migration")
+        return worker.queue_sync(sid,force=True)
+
+    @app.post(BASE+"/extract/latest",status_code=202)
+    async def extract_latest(client=device):
+        if "read" not in client["scopes"] or "write" not in client["scopes"]:
+            raise HTTPException(403,"Latest-word extraction requires read, write and device permissions")
+        try:
+            return extraction.start(client["name"])
+        except ExtractionError as exc:
+            raise HTTPException(409,str(exc)) from exc
+
+    @app.get(BASE+"/extract/{request_id}")
+    def extraction_status(request_id:str,client=read):
+        try:
+            return extraction.get(request_id,client["name"])
+        except KeyError as exc:
+            raise HTTPException(404,exc.args[0]) from exc
+        except PermissionError as exc:
+            raise HTTPException(403,str(exc)) from exc
+
+    @app.get(BASE+"/jobs")
+    def jobs(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),client=read):
+        return store.jobs(limit,offset)
+
+    @app.post(BASE+"/jobs/transcribe",status_code=202)
+    def transcribe(req:Transcribe,client=write):
+        row=store.get(req.recording_id)
+        if row is None or row.get("trashed"):
+            raise HTTPException(404,"Recording not found")
+        return worker.queue_transcription(row,req.force,req.priority)
+
+    @app.get(BASE+"/jobs/{jid}")
+    def get_job(jid:str,client=read):
+        return job(jid)
+
+    @app.post(BASE+"/jobs/{jid}/retry")
+    def retry(jid:str,client=write):
+        row=job(jid)
+        if row["kind"]!="transcribe" and "device" not in client["scopes"]:
+            raise HTTPException(403,"Permission required: device")
+        if row["state"] not in ("failed","cancelled"):
+            raise HTTPException(409,"Only failed or cancelled jobs can be retried")
+        return store.control_job(jid,"retry")
+
+    @app.post(BASE+"/jobs/{jid}/cancel")
+    def cancel(jid:str,client=write):
+        row=job(jid)
+        if row["kind"]!="transcribe" and "device" not in client["scopes"]:
+            raise HTTPException(403,"Permission required: device")
+        if row["state"] not in ("queued","awaiting_retry","waiting_for_device"):
+            raise HTTPException(409,"Only queued work can be cancelled; provider cancellation is unsupported")
+        return store.control_job(jid,"cancel")
+
+    @app.get(BASE+"/events")
+    def events(after:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=500),client=read):
+        return store.events(after,limit)
+
+    @app.get(BASE+"/events/stream")
+    async def event_stream(request:Request,after:int=Query(0,ge=0),client=read):
+        try:
+            after=max(after,int(request.headers.get("Last-Event-ID","0")))
+        except ValueError:
+            raise HTTPException(400,"Invalid Last-Event-ID")
+        async def generate():
+            cursor=after
+            while not await request.is_disconnected():
+                result=store.events(cursor)
+                if result["items"]:
+                    for item in result["items"]:
+                        yield "id: "+str(item["id"])+"\nevent: "+item["event"]+"\ndata: "+json.dumps(item)+"\n\n"
+                    cursor=result["next_cursor"]
+                else:
+                    yield ": heartbeat\n\n"
+                await asyncio.sleep(2)
+        return StreamingResponse(generate(),media_type="text/event-stream",
+            headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
+
+    def live_owner(client,mutating=False):
+        if mutating and ("write" not in client["scopes"] or "device" not in client["scopes"]):
+            raise HTTPException(403,"Live link requires write and device permissions")
+        if mutating and not config.device_operations:
+            raise HTTPException(409,"Device operations are disabled")
+        return client["name"]
+
+    def live_failure(exc):
+        code=403 if isinstance(exc,PermissionError) else 404 if isinstance(exc,KeyError) else 409
+        raise HTTPException(code,str(exc.args[0] if isinstance(exc,KeyError) else exc)) from exc
+
+    @app.get(BASE+"/live-link")
+    async def live_capabilities(client=read):
+        return await live.capabilities(live_owner(client))
+
+    @app.post(BASE+"/live-link/start")
+    async def live_start(req:LiveStart,client=device):
+        actor=live_owner(client,True)
+        try:
+            return await live.start(actor,req.mode,req.silence_seconds)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.post(BASE+"/live-link/{lease_id}/heartbeat")
+    def live_heartbeat(lease_id:str,client=device):
+        actor=live_owner(client,True)
+        try:
+            return live.heartbeat(lease_id,actor)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.post(BASE+"/live-link/{lease_id}/settings")
+    async def live_settings(lease_id:str,req:LiveSettings,client=write):
+        try:
+            return live.settings(lease_id,live_owner(client,True),req.silence_seconds)
+        except (KeyError,PermissionError,LiveError) as exc:
+            live_failure(exc)
+
+    @app.post(BASE+"/live-link/{lease_id}/stop")
+    async def live_stop(lease_id:str,client=device):
+        actor=live_owner(client,True)
+        try:
+            return await live.stop(lease_id,actor)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.get(BASE+"/live-link/{lease_id}/events")
+    def live_events(lease_id:str,after:int=Query(0,ge=0),client=read):
+        try:
+            return live.events(lease_id,live_owner(client),after)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    def button_owner(client,mutating=False):
+        actor=live_owner(client,mutating)
+        if mutating and "read" not in client["scopes"]:
+            raise HTTPException(403,"liveSpeak requires read, write and device permissions")
+        return actor
+
+    @app.get(BASE+"/button-link")
+    async def button_status(client=read):
+        return await button.capabilities()
+
+    @app.post(BASE+"/button-link/history-wake/poll")
+    async def history_wake_poll(req:HistoryWakePoll,client=passive_device):
+        try:
+            return await button.poll_history_wake(button_owner(client,True),req.client_instance,req.observer_instance)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.post(BASE+"/button-link/start")
+    async def button_start(req:ButtonStart,client=device):
+        actor=button_owner(client,True)
+        try:
+            return await button.start(actor,req.client_instance,req.silence_seconds)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.post(BASE+"/button-link/{lease_id}/heartbeat")
+    async def button_heartbeat(lease_id:str,client=device):
+        try:
+            return button.heartbeat(lease_id,button_owner(client,True))
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.post(BASE+"/button-link/{lease_id}/settings")
+    def button_settings(lease_id:str,req:LiveSettings,client=write):
+        try:
+            return button.settings(lease_id,button_owner(client,True),req.silence_seconds)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.post(BASE+"/button-link/{lease_id}/stop")
+    async def button_stop(lease_id:str,client=device):
+        try:
+            return await button.stop(lease_id,button_owner(client,True))
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.get(BASE+"/button-link/{lease_id}/events")
+    async def button_events(lease_id:str,after:int=Query(0,ge=0),client=read):
+        try:
+            return button.events(lease_id,button_owner(client),after)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    def inbox_call(operation,*args):
+        try:
+            return operation(*args)
+        except PermissionError as exc:
+            raise HTTPException(403,str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404,str(exc.args[0])) from exc
+        except ValueError as exc:
+            raise HTTPException(409,str(exc)) from exc
+
+    @app.post(BASE+"/destinations")
+    def register_destination(req:DestinationRegistration,client=write):
+        return inbox_call(store.register_destination,client["name"],req.name,req.kind,req.id)
+
+    @app.get(BASE+"/destinations")
+    def destinations(kind:Literal["pinebox","agent"]|None=None,limit:int=Query(200,ge=1,le=500),
+                     offset:int=Query(0,ge=0),client=read):
+        return store.list_destinations(client["name"],kind,limit,offset)
+
+    @app.post(BASE+"/deliveries",status_code=202)
+    def send_delivery(req:DeliveryDraft,client=write):
+        return inbox_call(store.send_delivery,client["name"],req.destination_id,req.text,req.recording_id)
+
+    @app.get(BASE+"/deliveries/{delivery_id}")
+    def get_delivery(delivery_id:str,client=read):
+        return inbox_call(store.get_delivery,delivery_id,client["name"])
+
+    @app.get(BASE+"/destinations/{destination_id}/deliveries")
+    def destination_inbox(destination_id:str,status:Literal["pending","claimed","acknowledged"]|None=None,
+                          limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),client=read):
+        return inbox_call(store.inbox,destination_id,client["name"],status,limit,offset)
+
+    @app.post(BASE+"/deliveries/{delivery_id}/{action}")
+    def accept_delivery(delivery_id:str,action:Literal["claim","acknowledge"],client=write):
+        return inbox_call(store.control_delivery,delivery_id,client["name"],action)
+
+    @app.get(BASE+"/projects")
+    def projects(client=read):
+        with store.connection() as db:
+            rows=db.execute("SELECT DISTINCT value FROM recordings,json_each(recordings.projects) WHERE recordings.trashed_at IS NULL ORDER BY value").fetchall()
+        return {"items":[{"id":r[0],"name":r[0]} for r in rows]}
+
+    @app.get(BASE+"/projects/{project}/entries")
+    def project_entries(project:str,client=read):
+        return entries(project=project,limit=100,offset=0,q="",session_reference=None,client=client)
+
+    if mcp:
+        app.mount("/",mcp_app)
+    return app

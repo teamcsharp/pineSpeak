@@ -1,0 +1,67 @@
+{
+  "checked_at": 1798184533.610233,
+  "credential_pending": false,
+  "capture_started_by_check": false,
+  "pinespeak": {
+    "/devices": {
+      "items": [
+        {
+          "id": "Clip_B1FB",
+          "connected": true,
+          "availability": "online",
+          "last_seen": 1798184528.530977,
+          "busy": false,
+          "stale": false
+        }
+      ]
+    },
+    "/entries?limit=100": {
+      "total": 14,
+      "items": 14,
+      "titled": 14,
+      "unique_titles": true,
+      "transcribed": 14
+    },
+    "/live-link": {
+      "supported": true,
+      "mode": "rtc_chunked_dictation",
+      "active": false,
+      "owned_by_me": false,
+      "lease_seconds": 15,
+      "heartbeat_after": 5,
+      "silence_seconds": 1.5,
+      "state": "idle",
+      "reason": null
+    }
+  },
+  "pinebox": {
+    "/status": {
+      "service_connected": true,
+      "connected": true,
+      "devices": 1
+    },
+    "/entries?limit=100": {
+      "total": 14,
+      "items": 14,
+      "titled": 14
+    },
+    "/live-link": {
+      "supported": true,
+      "mode": "rtc_chunked_dictation",
+      "active": false,
+      "owned_by_me": false,
+      "lease_seconds": 15,
+      "heartbeat_after": 5,
+      "silence_seconds": 1.5,
+      "state": "idle",
+      "reason": null
+    },
+    "unauthenticated_status": 401
+  },
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active"
+  },
+  "physical_capture_tested": false,
+  "windows_rebuild_required": true
+}

@@ -1,0 +1,56 @@
+{
+  "ok": true,
+  "checks": [
+    "desktop single click and all manager actions delegate once; right click and double click preserve menu/quick behavior",
+    "missing capability preserves embedded fallback; rejected launch preserves drafts and explains fallback; overlay closes only after success",
+    "actual standalone HTML fills 700x400,1000x900 and480x400; tall resize reveals more rows, list/editor/Copy remain scrollable",
+    "internal close hides singleton and pauses API polling; empty reopen preserves selection, query, list scroll, unsaved text and subscriptions",
+    "reopen reloads shared library read metadata without resurrecting New badges",
+    "late native-copy failure cannot fall back after hide; superseded slow sync route issues zero hardware POSTs",
+    "late audio bytes after hide never start playback",
+    "Ready-before-paint and paint-before-Ready both render and execute initial action once; duplicate revision never repeats it"
+  ],
+  "layouts": [
+    {
+      "width": 700,
+      "height": 400,
+      "popupWidth": 700,
+      "popupHeight": 400,
+      "pageWidth": 700,
+      "listHeight": 139,
+      "listScroll": 12162,
+      "detailHeight": 179,
+      "detailScroll": 471,
+      "rows": 1
+    },
+    {
+      "width": 1000,
+      "height": 900,
+      "popupWidth": 1000,
+      "popupHeight": 900,
+      "pageWidth": 1000,
+      "listHeight": 586,
+      "listScroll": 12162,
+      "detailHeight": 627,
+      "detailScroll": 627,
+      "rows": 4
+    },
+    {
+      "width": 480,
+      "height": 400,
+      "popupWidth": 480,
+      "popupHeight": 400,
+      "pageWidth": 480,
+      "listHeight": 139,
+      "listScroll": 12162,
+      "detailHeight": 179,
+      "detailScroll": 541,
+      "rows": 1
+    }
+  ],
+  "screenshots": [
+    "runtime/screenshots/pinespeak-manager-700x400.png",
+    "runtime/screenshots/pinespeak-manager-1000x900.png",
+    "runtime/screenshots/pinespeak-manager-480x400.png"
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "status": "files-installed-full-PineBox-restart-required",
+  "installed_at": "2026-12-25T15:47:09.6438714Z",
+  "windows_backup": "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-history-dismiss-20261225T154041729Z",
+  "windows_local_backup": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineSpeak\\backups\\history-dismiss-20261225T154041729Z",
+  "spark_backup": "runtime/backups/pinepip-20261225T153914174665Z",
+  "files": [
+    {
+      "Before": "311abe840eb7498b9b043c3716308721bc34366542e47189aac0fbefd3239d63",
+      "Name": "pinespeak-live-link.cjs",
+      "After": "069b7ec525b51daac7478d9a5cb2a8bdc9109e698a7a09a3738a90ae1bebe14a"
+    },
+    {
+      "Before": "5f4e2e0f25f2c3608d7a610e575505221c244145f54458300e04ae7cb96d7b9a",
+      "Name": "pinespeak-activity-preload.cjs",
+      "After": "4e7b61d28669940a52bcb22e0d87a72e6010f8834b5bef41e618bbd7ee2e9dfe"
+    },
+    {
+      "Before": "d4eabedbfc11e074848ec7ce104480e3fe73a51a6a50cbb97edf47f3428d8316",
+      "Name": "pinespeak-activity.html",
+      "After": "aa20b43b6baf3ac279f9e12199257fe3b93dd5fa5876e3518d96e9f246fb52af"
+    }
+  ],
+  "native_tests": 165,
+  "history_browser_tests": "passed",
+  "activity_browser_tests": "passed",
+  "live_link_preserved": true,
+  "real_user_click_verified": false,
+  "verified_spark_files": [
+    "/home/ehm_eckx/pineSpeak/integrations/pinespeak-live-link.cjs",
+    "/home/ehm_eckx/PineStack/desktop/pinespeak-live-link.cjs",
+    "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinespeak-live-link.cjs",
+    "/home/ehm_eckx/pineSpeak/integrations/pinespeak-activity-preload.cjs",
+    "/home/ehm_eckx/PineStack/desktop/pinespeak-activity-preload.cjs",
+    "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinespeak-activity-preload.cjs",
+    "/home/ehm_eckx/pineSpeak/integrations/pinespeak-activity.html",
+    "/home/ehm_eckx/PineStack/desktop/pinespeak-activity.html",
+    "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinespeak-activity.html"
+  ],
+  "verified_at": "2026-12-25T15:47:15.953634+00:00",
+  "independent_review": "passed",
+  "scope": "Either X while History is open dismisses the full window and preserves Live Link; activity X outside History retains its recording controls.",
+  "runtime_check": {
+    "pid": 74840,
+    "started_at": "2026-12-25T15:03:15.543Z",
+    "predates_installation": true,
+    "observed_at": "2026-12-25T19:01:22.616062+00:00",
+    "finding": "Current main process predates the installed native close-button update. F5 has not reloaded this process; a full PineBox exit/reopen is required."
+  }
+}

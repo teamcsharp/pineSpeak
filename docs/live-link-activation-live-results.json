@@ -1,0 +1,90 @@
+{
+  "checked_at": "2026-12-25T10:16:38.582099+00:00",
+  "read_only": true,
+  "watch_armed": false,
+  "capture_started": false,
+  "clipboard_written": false,
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "http": {
+    "health": {
+      "http_status": 200,
+      "latency_ms": 3
+    },
+    "direct_devices": {
+      "http_status": 200,
+      "latency_ms": 5
+    },
+    "direct_button": {
+      "http_status": 200,
+      "latency_ms": 20
+    },
+    "direct_rtc": {
+      "http_status": 200,
+      "latency_ms": 43
+    },
+    "pinebox_status": {
+      "http_status": 200,
+      "latency_ms": 614
+    },
+    "pinebox_button": {
+      "http_status": 200,
+      "latency_ms": 140
+    }
+  },
+  "direct_button": {
+    "supported": true,
+    "connected": true,
+    "active": false,
+    "state": "idle",
+    "reason": null,
+    "lease_seconds": 15,
+    "heartbeat_after": 5
+  },
+  "pinebox_button": {
+    "supported": true,
+    "connected": true,
+    "active": false,
+    "state": "idle",
+    "reason": null,
+    "lease_seconds": 15,
+    "heartbeat_after": 5
+  },
+  "direct_rtc": {
+    "supported": true,
+    "active": false,
+    "state": "idle"
+  },
+  "devices": [
+    {
+      "id": "Clip_B1FB",
+      "connected": true,
+      "availability": "online",
+      "last_seen": 1798193797.7365837
+    }
+  ],
+  "pinebox_devices": [
+    {
+      "id": "Clip_B1FB",
+      "connected": true,
+      "availability": "online",
+      "last_seen": 1798193797.7365837
+    }
+  ],
+  "pinebox_service_connected": true,
+  "service_blockers": [],
+  "service_reads_healthy": true,
+  "notes": [
+    "Read-only checks only: no watch, recording, clipboard action, or library mutation.",
+    "No transcript text was requested. Tokens and lease identifiers are omitted.",
+    "Physical device state came from the existing read-only button journal; no device connection or command was requested."
+  ],
+  "clip_observer": {
+    "connected": true,
+    "state": "IDLE",
+    "errors": 0
+  }
+}

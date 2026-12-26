@@ -1,0 +1,92 @@
+{
+  "checked_at": 1798188180.8218553,
+  "status": "passed",
+  "http_method": "GET",
+  "capture_started": false,
+  "recording_commands_sent": false,
+  "watch_started_or_stopped": false,
+  "recordings_mutated": false,
+  "audio_fetched": false,
+  "transcript_contents_exposed": false,
+  "physical_end_to_end_tested": false,
+  "windows_rebuild_required": true,
+  "sdk": {
+    "snapshot_gets": 2,
+    "first": {
+      "connected": true,
+      "state": "IDLE",
+      "cursor": 0,
+      "connection_epoch": 1,
+      "events_in_page": 0,
+      "errors": 0,
+      "last_error_present": false
+    },
+    "second": {
+      "connected": true,
+      "state": "STREAMING",
+      "cursor": 0,
+      "connection_epoch": 1,
+      "events_in_page": 0,
+      "errors": 0,
+      "last_error_present": false
+    },
+    "boot_stable": true,
+    "connection_epoch_stable": true,
+    "cursor_delta": 0,
+    "error_delta": 0
+  },
+  "pinespeak": {
+    "supported": true,
+    "active": false,
+    "connected": true,
+    "state": "idle",
+    "mode": "physical_button",
+    "lease_identity_exposed": false
+  },
+  "pinebox": {
+    "supported": true,
+    "active": false,
+    "connected": true,
+    "state": "idle",
+    "mode": "physical_button",
+    "lease_identity_exposed": false,
+    "service_connected": true
+  },
+  "unauthenticated_status": {
+    "pinespeak": 401,
+    "pinebox": 401
+  },
+  "advertised_capabilities": [
+    "automatic-return-sync",
+    "physical-button-dictation",
+    "recordings",
+    "transcription"
+  ],
+  "background_worker": {
+    "running": true,
+    "scheduler": "pinespeak",
+    "device_operations": true
+  },
+  "library": {
+    "before": {
+      "saved": 14,
+      "trash": 0
+    },
+    "after": {
+      "saved": 14,
+      "trash": 0
+    },
+    "pinebox": {
+      "saved": 14,
+      "trash": 0
+    },
+    "counts_equal": true,
+    "matches_expected_baseline": true
+  },
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "pinebox_container_running": true
+}

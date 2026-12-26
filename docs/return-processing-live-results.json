@@ -1,0 +1,61 @@
+{
+  "checked_at": 1798188269.0650337,
+  "capture_started": false,
+  "recordings_mutated_by_check": false,
+  "text_sent": false,
+  "live_link_active": true,
+  "clip": {
+    "connected": true,
+    "availability": "online",
+    "busy": true,
+    "poll_interval": 10
+  },
+  "automation": {
+    "enabled": true,
+    "phase": "paused_live_link",
+    "device_phase": "paused_live_link",
+    "transcription_phase": "idle",
+    "pending_sync": 0,
+    "pending_transcriptions": 0,
+    "failed": 0,
+    "last_discovered": 1798188167.443525
+  },
+  "library": {
+    "total": 14,
+    "entries_with_reference_fields": 14,
+    "transcribed": 14
+  },
+  "bridge_automation": true,
+  "session_filter_supported": true,
+  "advertised_capabilities": [
+    "automatic-return-sync",
+    "spoken-session-reference"
+  ],
+  "unauthenticated_status": 401,
+  "schema_version": 4,
+  "job_counts": [
+    {
+      "kind": "discover",
+      "state": "completed",
+      "count": 1
+    },
+    {
+      "kind": "sync",
+      "state": "completed",
+      "count": 14
+    },
+    {
+      "kind": "transcribe",
+      "state": "completed",
+      "count": 3
+    }
+  ],
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "physical_return_tested": false,
+  "second_pc_firefox_tested": false,
+  "windows_rebuild_required": true
+}

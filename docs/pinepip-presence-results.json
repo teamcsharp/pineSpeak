@@ -1,0 +1,13 @@
+{
+  "status": "passed",
+  "checks": [
+    "Device recording, busy sync, empty inventory, timeout, away, and reconnect preserve visible keyboard/pointer access and geometry",
+    "Native listening/finishing state survives status failure with accurate recording/processing cues",
+    "Three rapid start/finish cycles retain the same microphone without accidental popup activation",
+    "Latest extraction stays retryable after stale presence failure and reports actual request failure honestly",
+    "Saved history, explicit full-transcript copy, and keyboard library access stay reachable while status is unavailable"
+  ],
+  "quiet_arming_unchanged": true,
+  "mock_only": true,
+  "browser_errors": []
+}

@@ -1,0 +1,106 @@
+{
+  "completed_at": "2026-12-26T09:34:38.958528+00:00",
+  "feature": "While away tab and per-computer New badges",
+  "deployment": "active",
+  "backend_activation_report": "runtime/while-away-activation.json",
+  "installed_files_manifest": "runtime/backups/pinepip-20261226T092839968789Z/manifest.json",
+  "installed_files_verified": 10,
+  "windows": {
+    "already_current": true,
+    "files": [
+      {
+        "matches_distribution": true,
+        "sha256": "d933fdaed68d632688f39a6c4a27cbeb39e5538af6f17cda17566178d14e9552",
+        "file": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\renderer\\pine-pip.js"
+      },
+      {
+        "matches_distribution": true,
+        "sha256": "fbbea02e21947379dc853c6cabf06744c1c5df27ee0f13e319a1854483140f03",
+        "file": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\renderer\\pine-pip.css"
+      }
+    ],
+    "files_written_by_this_check": false,
+    "source_bundle_matches": true,
+    "syntax": "passed",
+    "checked_at": "2026-12-26T09:33:09.6673362Z",
+    "renderer_reload_required": true
+  },
+  "live": {
+    "checked_at": "2026-12-26T09:34:06.138386+00:00",
+    "restarted": true,
+    "away_total": 40,
+    "library_total": 91,
+    "returned_entries": 40,
+    "away_filter_applied": true,
+    "library_id": "802e0909b9f745078c6bb1c403c0c53b",
+    "library_import_sequence": 1091,
+    "direct_bridge_match": true,
+    "pagination_passed": true,
+    "service_connected": true,
+    "automation_enabled": true,
+    "unauthenticated_status": 401
+  },
+  "backend_regression_tests_passed": 180,
+  "browser_suites": [
+    {
+      "report": "docs/pinepip-away-results.json",
+      "checks": 7,
+      "browser_errors": 0,
+      "sha256": "27c9eb3ac531715421c58c8763bc3858a1654f20894ed414d7c84ab0f8836e97"
+    },
+    {
+      "report": "docs/pinepip-popup-results.json",
+      "checks": 15,
+      "browser_errors": 0,
+      "sha256": "cf1a7c6435e5fce610dada0df185259821644b87a0bd3120e94be6069eabdc2e"
+    },
+    {
+      "report": "docs/pinepip-history-results.json",
+      "checks": 7,
+      "browser_errors": 0,
+      "sha256": "55f04074efeee4f76c82863d0053a8e3624de7ea73627d437c83c5b295c44f38"
+    },
+    {
+      "report": "docs/pinepip-capture-refresh-results.json",
+      "checks": 8,
+      "browser_errors": 0,
+      "sha256": "b70a583fc47afd9fd48656536aa242e3e4bd6b2ab5aefb38cea4110b42e8545b"
+    },
+    {
+      "report": "docs/pinepip-management-results.json",
+      "checks": 11,
+      "browser_errors": 0,
+      "sha256": "510981835164525254afe6756e87dae1d89e86c180f5154824cb37b1339918f9"
+    },
+    {
+      "report": "docs/pinepip-return-sync-results.json",
+      "checks": 6,
+      "browser_errors": 0,
+      "sha256": "a2b8b8db1458b25788b00f3664a9f6f53428cc519192390d9b04bf6a6b32ab6d"
+    },
+    {
+      "report": "docs/pinepip-latest-copy-results.json",
+      "checks": 10,
+      "browser_errors": 0,
+      "sha256": "48d6a9d6f7069b700a3a4411842f79ee01c82c2299d4b42b1033fe16e15e80b6"
+    }
+  ],
+  "original_recording_rows_preserved": 91,
+  "audio_modified": false,
+  "transcript_modified": false,
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "service_pids": {
+    "pinespeak.service": "3653425",
+    "respeaker.service": "4017151",
+    "whisper.service": "1125139"
+  },
+  "pinebox_health": "healthy",
+  "renderer_reload": "F5 inside PinePiP",
+  "physical_return_retested": false,
+  "classification": "Collected after observed reconnect; offline recording wall-clock times are unavailable.",
+  "new_badges": "Initial latest away batch and subsequent imports; clears only on explicit opening on this computer."
+}

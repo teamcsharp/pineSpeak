@@ -1,0 +1,21 @@
+{
+  "status": "passed",
+  "checks": [
+    "reserved microphone slot",
+    "persistent microphone and offline library",
+    "draft and caret-safe refresh",
+    "flagged audio warning and transcription block",
+    "native clipboard and manual fallback",
+    "explicit recording, immediate stop-sync, and transcription requests",
+    "explicit remote session sync",
+    "local conversation draft without submission",
+    "agent inbox and acknowledged receipt",
+    "all destination pages selectable",
+    "clean draft refresh",
+    "newest transcript auto-selection and dirty-draft notice",
+    "keyboard close/focus containment",
+    "320px and 900px layouts",
+    "dispose cleanup"
+  ],
+  "browser_errors": []
+}

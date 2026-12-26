@@ -1,0 +1,23 @@
+{
+  "at_utc": "2026-12-25T10:47:05.849207+00:00",
+  "installed": true,
+  "python_tests": 258,
+  "browser_latest_words": "passed",
+  "browser_native_contract": "passed",
+  "installer_idempotent": true,
+  "real_capture_or_clipboard_tested": false,
+  "windows_reload_required": true,
+  "server_backup": "runtime/backups/pinepip-20261225T104241800713Z",
+  "recording_backup": "runtime/backups/latest-words-20261225T102731Z/pinespeak.sqlite3",
+  "backend_backup": "runtime/backups/latest-extract-prechange",
+  "sha256": {
+    "pinespeak/extraction.py": "d7443ae1caa71bda3233aa3d8c92caea2e44822787f5d5f94e956d46f74ad031",
+    "pinespeak/worker.py": "c16540255b3ec32c9a7b1f79446c5137781830fefaa3286f060c9fcf5f8b2138",
+    "pinespeak/api.py": "5fe924205c36af987a3cefc0ac2577710e3716e0f03e87848fd0372e07068ceb",
+    "pinespeak/mcp_server.py": "2cbe042673ee5a991d04d1c999224460cf2724285a6a633db9d3052bc9639200",
+    "integrations/pinebox_pinespeak.py": "381bae5dcd8f0c011c52dee72906258f83b1e03ed629c8f0d741227360902b9d",
+    "integrations/pinespeak-pip.js": "0bda858471a155a2c1490b2db98b24d48c0b6c15d298e13d21b30b109b7d3517",
+    "integrations/pinespeak-menu.cjs": "1a6fffdbb56f9ca1cd7c4ccb5d312eb585d5db451347e9b84ce9b731a7ed3fb1",
+    "integrations/pinespeak-live-link.cjs": "87e318a68e75ec93a318ed59ccb806632ff01350bd3f038ad408f72f39c46cba"
+  }
+}

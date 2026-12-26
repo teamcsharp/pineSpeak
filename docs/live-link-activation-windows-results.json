@@ -1,0 +1,10 @@
+{
+    "ok":  true,
+    "at_utc":  "2026-12-25T10:18:15.7330692Z",
+    "path":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs",
+    "before":  "cdeb6f6e404b7febf7f5c757ad0d95800c5805c421cbe0bea79caab9bfbe8e1c",
+    "after":  "87e318a68e75ec93a318ed59ccb806632ff01350bd3f038ad408f72f39c46cba",
+    "backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-live-link-activation-20261225T101815641Z",
+    "changed":  true,
+    "restart_required":  true
+}

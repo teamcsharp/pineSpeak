@@ -1,0 +1,89 @@
+{
+  "status": "provided-paste-sample-complete-native-field-outcome-not-directly-observed",
+  "installed_at": "2026-12-25T15:00:28.9022124Z",
+  "windows_backup": "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-history-single-paste-20261225T150027916Z",
+  "windows_local_backup": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineSpeak\\backups\\history-single-paste-20261225T150027916Z",
+  "spark_backup": "runtime/backups/pinepip-20261225T145855074226Z",
+  "files": [
+    {
+      "Before": "42ac1596c9637a5807382efd81737832102e3d3f413ea3807fa7cf415c1abdc2",
+      "Name": "pinespeak-live-link.cjs",
+      "After": "311abe840eb7498b9b043c3716308721bc34366542e47189aac0fbefd3239d63"
+    },
+    {
+      "Before": "ef3cdb9f0e546dd18f7844f69a47f6f0bf3f0a9ab3cf3e98ded877a088f0993d",
+      "Name": "pinespeak-live-input.cs",
+      "After": "50fee77d83830b1d74884869f38f66c5ccebe0deab853aa78ea89f96d9d15986"
+    },
+    {
+      "Before": "9e5b128621ba589c3d623abc07ea24ab0341e4e0ca0e70f458b57cb07e428bb4",
+      "Name": "pinespeak-activity.html",
+      "After": "d4eabedbfc11e074848ec7ce104480e3fe73a51a6a50cbb97edf47f3428d8316"
+    }
+  ],
+  "tests": {
+    "windows_helper_compile": "passed",
+    "windows_helper_selftest": "passed",
+    "native": 159,
+    "history_ui": "passed",
+    "windows_helper_report": "docs/history-entry-paste-windows-helper-results.json"
+  },
+  "user_insertion_verified": false,
+  "previous_user_feedback": "Per-character insertion stopped after a few words in this app.",
+  "behavior": "One guarded clipboard paste of full saved transcription; selected entry remains copied; no Enter and no automatic retry.",
+  "verified_at": "2026-12-25T15:03:03.030885+00:00",
+  "verified_spark_files": [
+    "/home/ehm_eckx/pineSpeak/integrations/pinespeak-live-link.cjs",
+    "/home/ehm_eckx/pineSpeak/integrations/pinespeak-live-input.cs",
+    "/home/ehm_eckx/pineSpeak/integrations/pinespeak-activity.html",
+    "/home/ehm_eckx/PineStack/desktop/pinespeak-live-link.cjs",
+    "/home/ehm_eckx/PineStack/desktop/pinespeak-live-input.cs",
+    "/home/ehm_eckx/PineStack/desktop/pinespeak-activity.html",
+    "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinespeak-live-link.cjs",
+    "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinespeak-live-input.cs",
+    "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinespeak-activity.html"
+  ],
+  "latest_user_feedback": "User reported dots inside destination field and with manual Copy/Ctrl+V; subsequently supplied the pasted text for comparison.",
+  "active_controller": {
+    "pid": 74840,
+    "started_at": "2026-12-25T15:03:15.543293Z",
+    "started_after_installation": true
+  },
+  "latest_history_paste": {
+    "at": "2026-12-25T18:52:09.486Z",
+    "event": "history_paste",
+    "reason": "sent",
+    "inputs_sent": 4,
+    "chars": 229
+  },
+  "preceding_history_request": {
+    "at": "2026-12-25T15:04:08.197Z",
+    "event": "history_requested",
+    "reason": "device_double_tap"
+  },
+  "detail_verification": {
+    "report": "runtime/verification/history-detail-audit-20261225T151213Z.json",
+    "observed_at": "2026-12-25T15:12:13.982717+00:00",
+    "history_id": "recording:d99e004d6d895fe1944b05f159a3afa7",
+    "saved_direct_bridge_text_equal": true,
+    "chars": 229,
+    "ends_ellipsis": false,
+    "sha256": "09f8ca855f184bb1e409c0396f4a1e1a5eb75986f14c3817c9710793dde8f495",
+    "edited_text_present": false,
+    "finding": "The saved source and live direct/proxy detail endpoints return identical full text without a trailing ellipsis. This does not verify the target field contents or resolve the user report."
+  },
+  "last_evidence_update": "2026-12-25T15:13:29.776207+00:00",
+  "pasted_sample_verification": {
+    "checked_at": "2026-12-25T19:01:58.078378+00:00",
+    "history_id": "recording:d99e004d6d895fe1944b05f159a3afa7",
+    "saved_chars": 229,
+    "supplied_chars": 227,
+    "exact_after_trimming_outer_whitespace": true,
+    "saved_words": 46,
+    "supplied_words": 46,
+    "same_word_order": true,
+    "same_final_punctuation": true,
+    "ends_ellipsis": false,
+    "finding": "The user-provided pasted sample contains all words and punctuation from the saved transcript. This does not independently inspect the destination UI."
+  }
+}

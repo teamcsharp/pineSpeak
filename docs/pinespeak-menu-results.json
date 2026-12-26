@@ -1,0 +1,26 @@
+{
+  "checks": [
+    "Read-only snapshot does not dispatch actions",
+    "Tablet section and recent entries expand without invoking capture or export",
+    "Long literal titles wrap within a 320px tablet viewport",
+    "Explicit recording action carries only its validated ID and closes the tablet panel",
+    "Trash navigation dispatches the supported management action",
+    "History navigation closes the Pine dropdown and dispatches its dedicated tab action",
+    "Failed library refresh preserves cached false flags; quick capture stays distinct from Live link",
+    "Service failure disables capture while retaining saved-library navigation",
+    "Unavailable actions render as inert text; no browser errors"
+  ],
+  "geometry": {
+    "viewport": 320,
+    "panelLeft": 39.9921875,
+    "panelRight": 279.9921875,
+    "summaryHeight": 92,
+    "summaryWidth": 198,
+    "panelClient": 238,
+    "panelScroll": 238,
+    "pageClient": 320,
+    "pageScroll": 320
+  },
+  "screenshot": "/home/ehm_eckx/pineSpeak/docs/pinespeak-menu-tablet.png",
+  "hardware_access": false
+}

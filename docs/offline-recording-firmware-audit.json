@@ -1,0 +1,120 @@
+{
+  "audited_at": "2026-12-25T15:23:27.465790+00:00",
+  "method": "Read-only source and existing deployment metadata audit; no device commands or out-of-range recording test this turn.",
+  "firmware": {
+    "application_version": "1.0.0",
+    "package_sha256": "84259ddaa1bfbf063c46c81ea66ed504cffc43a3d189a511b67be529901bf726",
+    "application_image_hash_prefix": "6909f0f2c802ab11",
+    "port": "COM9",
+    "upload_log_completed_at": "2026-12-25T14:09:09Z",
+    "flashed": true
+  },
+  "firmware_evidence": "docs/hardware-history-deployment.json#firmware_activation",
+  "standalone": {
+    "start": "While idle, hold the button for about one second until the vibration, then release. This starts the normal SD recording pipeline without a BLE subscriber.",
+    "stop": "While recording or paused, hold for about one second. STOP is posted immediately at the long-press threshold; release does not restart it.",
+    "pause_resume": "Double-click while recording to pause; double-click while paused to resume. Paused time contains no recording.",
+    "single_click": "During recording, creates a bookmark. Idle single-click shows status.",
+    "ambient_always_on": false,
+    "records_only_while_started": true,
+    "standalone_transcription": false,
+    "ordinary_sd_recording_continues_after_ble_disconnect": true,
+    "rtc_distinction": "AT+START=rtc is a separate link-dependent live stream without SD storage. BLE disconnect tears down RTC and any transfer, not normal SD recording.",
+    "offline_silence_autostop": "PineSpeak silence control requires a live connected observer. When out of range, stop the stored recording with the physical button.",
+    "idle_double_tap_change": "The installed custom gesture emits History only while IDLE, BLE connected and notifications enabled; offline gestures are not queued. It does not change standalone start/stop."
+  },
+  "retention": {
+    "pinespeak_delete_after_sync": false,
+    "unsynced_recorded_audio_deleted_by_cleanup": false,
+    "explicit_gc": "AT+GC calls storage_cleanup_empty, which sweeps zero-audio/metadata-only and fully synced sessions.",
+    "boot_gc": "Comments describe a boot sweep, but current C call graph has no boot invocation. Only AT+GC calls storage_cleanup_empty; it is the sole caller of storage_sweep_empty_sessions.",
+    "automatic_empty_cleanup": "Closing a zero-chunk session removes it only if disk inspection confirms metadata-only/zero-audio contents.",
+    "other_explicit_deletion": "DELETE/PURGE/format/reset and other clients may remove recordings; PineSpeak synchronization requests delete_after:false.",
+    "durability": "Data is written in 4KiB buffers and file metadata synced at chunk close/normal stop. Abrupt power loss can expose the current chunk metadata; no lossless power-cut claim."
+  },
+  "flashed_build_limits": {
+    "storage_full_percent": 95,
+    "chunk_seconds_no_sync": 300,
+    "chunk_seconds_during_sync": 60,
+    "max_chunks_per_session": 9999,
+    "max_sessions_listing_config": 100,
+    "listing_limit_note": "Listing configuration is not a maximum number of retained recordings; PineSpeak walks paged inventory and rejects incomplete/repeated pages.",
+    "practical_limits": "Available storage and battery. Recording is refused when near full/critically low, and a running recording stops cleanly on full storage or low battery. USB storage mode and manual Wi-Fi mode can block a start."
+  },
+  "pinespeak_return_flow": {
+    "scheduler_enabled": true,
+    "legacy_scheduler_enabled": false,
+    "default_presence_seconds": 10,
+    "default_inventory_seconds": 60,
+    "reconnect": "A confirmed return or transition from recording to idle sets next_poll=0 and resumes persisted device jobs.",
+    "busy_device": "Inventory/download waits until IDLE and no existing sync; it does not interrupt an ongoing stored recording.",
+    "archive": "Fetch all session pages, queue unsynced completed sessions, download with delete_after:false, verify/import local audio, then queue transcription."
+  },
+  "source_references": [
+    {
+      "file": "/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/src/button.c",
+      "lines": [
+        90,
+        133,
+        160,
+        188
+      ]
+    },
+    {
+      "file": "/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/src/clip_event.c",
+      "lines": [
+        943,
+        981,
+        999
+      ]
+    },
+    {
+      "file": "/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/src/ble.c",
+      "lines": [
+        623,
+        662,
+        667
+      ]
+    },
+    {
+      "file": "/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/src/storage.c",
+      "lines": [
+        113,
+        493,
+        1010,
+        1296,
+        2212,
+        2243
+      ]
+    },
+    {
+      "file": "/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/src/at_commands.c",
+      "lines": [
+        2785
+      ]
+    },
+    {
+      "file": "runtime/firmware-build/build-clip-prod/clip/zephyr/.config"
+    },
+    {
+      "file": "pinespeak/adapters.py",
+      "lines": [
+        39,
+        63,
+        65,
+        100
+      ]
+    },
+    {
+      "file": "pinespeak/worker.py",
+      "symbols": [
+        "note_status",
+        "_discover",
+        "_execute"
+      ]
+    }
+  ],
+  "hardware_test_this_turn": false,
+  "firmware_changed_this_turn": false,
+  "device_commands_this_turn": false
+}

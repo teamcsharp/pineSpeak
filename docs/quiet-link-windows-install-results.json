@@ -1,0 +1,11 @@
+﻿{
+    "status":  "passed",
+    "installed":  2,
+    "backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-startup-20261225T100125307Z",
+    "files":  [
+                  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\main.js",
+                  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs"
+              ],
+    "processes_restarted":  false,
+    "needs_reopen":  true
+}

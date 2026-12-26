@@ -1,0 +1,17 @@
+{
+  "status": "passed",
+  "checks": [
+    "Right-side History icon is separate; latest extraction copies exact full result once after processing",
+    "Away/recording wait states remain usable and Cancel prevents later clipboard overwrite",
+    "Dismissed in-flight POST/poll and failed latest audio never copy an older or late transcript",
+    "Human-readable ambiguous-clock guidance replaces machine reason codes; mismatched extraction IDs never reach clipboard",
+    "Cancel during native clipboard refusal blocks any later browser fallback write",
+    "All capture types paginate/search with literal previews; pending disabled and partial text copyable from full authoritative detail",
+    "History dismissal revokes pending detail copy and releases the UI blocker",
+    "Closing history during clipboard refusal also blocks browser fallback",
+    "History error/retry and ordinary wheel scrolling remain usable at 320x400, 490x426, and 900x660",
+    "Saved-recording manager navigation closes the compact history panel"
+  ],
+  "browser_errors": [],
+  "real_capture_or_clipboard": false
+}

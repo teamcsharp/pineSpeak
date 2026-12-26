@@ -1,0 +1,108 @@
+{
+  "at_utc": "2026-12-25T11:36:27.435951+00:00",
+  "real_capture_or_clipboard": false,
+  "service": {
+    "/devices": {
+      "http": 200,
+      "private": false
+    },
+    "/history?limit=1&offset=0": {
+      "http": 200,
+      "private": false,
+      "total": 28
+    },
+    "/extract/deployment-check-missing": {
+      "http": 404,
+      "private": false,
+      "actionable_missing_request": true
+    },
+    "unauthenticated_start_http": 401
+  },
+  "pinebox": {
+    "/status": {
+      "http": 200,
+      "private": true
+    },
+    "/history?limit=1&offset=0": {
+      "http": 200,
+      "private": true,
+      "total": 28
+    },
+    "/extract/deployment-check-missing": {
+      "http": 404,
+      "private": true,
+      "actionable_missing_request": true
+    },
+    "unauthenticated_start_http": 401
+  },
+  "mcp": {
+    "tools": 54,
+    "new_tools_present": true,
+    "missing_request_rejected": true
+  },
+  "recordings": {
+    "before": 22,
+    "after": 28,
+    "missing": 0,
+    "changed_fields": {},
+    "original_audio_files_present": true
+  },
+  "service_control": {
+    "systemd": {
+      "pinespeak.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      },
+      "respeaker.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      },
+      "whisper.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      }
+    },
+    "pinespeak": {
+      "http_healthy": true,
+      "authenticated": true,
+      "operator_credential_available": true,
+      "worker_running": true,
+      "active_jobs": 0,
+      "scheduler": "pinespeak"
+    },
+    "clip": {
+      "owner_healthy": true,
+      "observer_available": true,
+      "connected": true,
+      "state": "RECORDING",
+      "rtc_active": false,
+      "busy": false,
+      "physical_recording": true
+    },
+    "live_link": {
+      "active": false
+    },
+    "live_speak": {
+      "active": true
+    },
+    "whisper": {
+      "healthy": true,
+      "explicitly_idle": false
+    },
+    "mcp": {
+      "ready": true,
+      "authenticated": true
+    },
+    "readiness": {
+      "service_ready": true,
+      "capture_ready": false,
+      "clip_may_be_away": false
+    }
+  }
+}

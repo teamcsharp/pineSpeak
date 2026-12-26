@@ -1,0 +1,35 @@
+﻿{
+    "Status":  "installed",
+    "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-latest-words-20261225T104356383Z",
+    "Files":  [
+                  {
+                      "File":  "pinespeak-menu.cjs",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-menu.cjs",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-latest-words-20261225T104356383Z\\pinespeak-menu.cjs",
+                      "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-latest-words-20261225T104356383Z\\pinespeak-menu.cjs.before",
+                      "Before":  "a082b114e9092dc9f1efd1c8541ffd912a8212b5779a4372e7e5cc7fba2775aa",
+                      "After":  "1a6fffdbb56f9ca1cd7c4ccb5d312eb585d5db451347e9b84ce9b731a7ed3fb1",
+                      "UnrelatedCodePreserved":  true
+                  },
+                  {
+                      "File":  "renderer\\pine-pip.js",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\renderer\\pine-pip.js",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-latest-words-20261225T104356383Z\\renderer-pine-pip.js",
+                      "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-latest-words-20261225T104356383Z\\renderer-pine-pip.js.before",
+                      "Before":  "1a1bb988c025e8dde7616f54fc037ae2a4ae5ecca7dd74015f38227cf6af390c",
+                      "After":  "1a1bb988c025e8dde7616f54fc037ae2a4ae5ecca7dd74015f38227cf6af390c",
+                      "UnrelatedCodePreserved":  true
+                  },
+                  {
+                      "File":  "renderer\\pine-pip.css",
+                      "Target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\renderer\\pine-pip.css",
+                      "Candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-latest-words-20261225T104356383Z\\renderer-pine-pip.css",
+                      "Backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-latest-words-20261225T104356383Z\\renderer-pine-pip.css.before",
+                      "Before":  "d18dde30e9b006bad883b20dc6b01af952ef94b309073e8b49518d9db05312c8",
+                      "After":  "d18dde30e9b006bad883b20dc6b01af952ef94b309073e8b49518d9db05312c8",
+                      "UnrelatedCodePreserved":  true
+                  }
+              ],
+    "RestartRequired":  true,
+    "RunningApplicationRestarted":  false
+}

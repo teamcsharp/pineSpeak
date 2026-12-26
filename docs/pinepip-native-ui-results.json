@@ -1,0 +1,44 @@
+{
+  "status": "passed",
+  "native_status_contract": {
+    "initial": {
+      "enabled": false,
+      "mode": null,
+      "button_supported": true,
+      "activity_visible": false
+    },
+    "after_stop": {
+      "enabled": false,
+      "mode": null,
+      "button_supported": true,
+      "activity_visible": false
+    },
+    "after_navigation_reset": {
+      "enabled": false,
+      "mode": null,
+      "button_supported": true,
+      "activity_visible": false
+    }
+  },
+  "checks": [
+    "actual native initial, stopped, and navigation-reset IPC status enables the quiet physical watch",
+    "double-click never opens library",
+    "second double-click finishes quick capture",
+    "single-click opens library",
+    "native UI blocking",
+    "explicit Live checkbox reflects native state",
+    "unsupported Live does not disable clipboard mode",
+    "Escape and context cancel",
+    "native event status",
+    "context menu fits 320px",
+    "one Live Link toggle arms a quiet physical-button watcher",
+    "toolbar gestures unchanged while armed",
+    "physical recording status from native events",
+    "desktop-native mode isolation and clipboard fallback receipt",
+    "exclusive-link failure remains visible",
+    "Live Link capability and clipboard-only gates",
+    "mixed-version enable blocked before any capture call; old watcher disarm preserved",
+    "listener cleanup"
+  ],
+  "browser_errors": []
+}

@@ -1,0 +1,23 @@
+{
+  "/status": {
+    "service_connected": true,
+    "connected": true,
+    "devices": 1
+  },
+  "/entries?limit=100": {
+    "total": 14,
+    "items": 14,
+    "titled": 14
+  },
+  "/live-link": {
+    "supported": true,
+    "mode": "rtc_chunked_dictation",
+    "active": false,
+    "owned_by_me": false,
+    "lease_seconds": 15,
+    "heartbeat_after": 5,
+    "state": "idle",
+    "reason": null
+  },
+  "unauthenticated_status": 401
+}

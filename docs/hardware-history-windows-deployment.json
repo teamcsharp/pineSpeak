@@ -1,0 +1,31 @@
+{
+  "status": "active-controller-hardware-popup-verified",
+  "hardware_firmware": "flashed-and-genuine-double-tap-popup-confirmed",
+  "backup": "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-hardware-history-20261225T133523086Z",
+  "files": [
+    {
+      "Before": "940df312c4c2bbc0f39abc4c8afc2e3f03e6d262acb3449f5e3fff1ffe35da77",
+      "Name": "pinespeak-live-link.cjs",
+      "After": "f4c4af84f5281b594833abb8c92ddb79b09b1cd8968ef631dd9aa96add7f3364"
+    },
+    {
+      "Before": "b057651fc00ac40ae1675f98dafffdd806e1d49dc7476c8493b658a8738fce03",
+      "Name": "pinespeak-activity.html",
+      "After": "e6928112bb8d3a97621d89459f7740c8a4947206697afc08b5e16646d27bf4c5"
+    }
+  ],
+  "installed_at": "2026-12-25T13:35:23.8981798Z",
+  "hardware_updated_at": "2026-12-25T14:27:22.540904+00:00",
+  "active_controller": {
+    "pid": 35100,
+    "started_at": "2026-12-25T14:23:58.778Z",
+    "watch_armed_at": "2026-12-25T14:24:24.783Z",
+    "history_requested_at": "2026-12-25T14:24:31.619Z",
+    "evidence": "Metadata-only Windows controller log reviewed by audit agent; popup appearance confirmed by user after PinePiP F5.",
+    "manual_clipboard_paste_verified": false,
+    "metadata_report": "runtime/verification/hardware-history-windows-20261225T142502Z.json",
+    "user_confirmed": true
+  },
+  "hardware_popup_confirmed": true,
+  "manual_clipboard_paste_verified": false
+}

@@ -1,0 +1,15 @@
+{
+  "status": "passed",
+  "checks": [
+    "five-second poll updates new imports and pending transcripts while only Capture history is active",
+    "query, page, list scroll, focused copy control and search caret survive refresh; unchanged rows are retained",
+    "one poll request in flight; a changed search invalidates the older response before its debounce",
+    "late responses from a closed panel cannot replace a reopened history",
+    "copy detail requests and recent copy feedback pause background refresh; polling never copies words",
+    "copy started during an in-flight refresh retains its progress and completion feedback",
+    "transient history failures retain rows and recover; independent status errors do not block history reads",
+    "existing saved-manager selection and unsaved transcript edits survive Capture history polling"
+  ],
+  "browser_errors": [],
+  "mode": "Synthetic bridge and clipboard only; no device or external requests"
+}

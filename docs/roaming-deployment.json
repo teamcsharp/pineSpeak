@@ -1,0 +1,131 @@
+{
+  "validation": {
+    "activity_widget_smoke": "passed",
+    "python_tests": 335,
+    "boundary_scenarios": 9,
+    "sdk_synthetic_checks": "passed",
+    "electron_startup": "passed",
+    "native_menu_tests": 138,
+    "no_words_boundary_sequence": "passed; punctuation/replay preserved clipboard; single letter/digit/nonLatin delivered; History preserved"
+  },
+  "backups": [
+    "runtime/backups/roaming-continuity-prechange",
+    "runtime/backups/roaming-sdk-20261225T120540Z",
+    "runtime/backups/worker-return-inventory-20261225T120206Z",
+    "runtime/backups/worker-generation-retry-20261225T120534Z",
+    "runtime/backups/roaming-native-20261225T115946Z",
+    "runtime/backups/pinepip-20261225T122407166221Z",
+    "runtime/backups/windows-roaming-20261225T122503554Z",
+    "runtime/backups/no-words-native-20261225T125345Z",
+    "runtime/backups/pinepip-20261225T125823428110Z",
+    "runtime/backups/windows-no-words-20261225T125858605Z"
+  ],
+  "real_device_delivery": "Recovered full146-character capture matched Windows clipboard exactly; later wordless capture overwrote it. Full capture conditionally restored and verified at12:57:58Z. Final no-words guard installed; Windows reload pending.",
+  "activation_blocker": null,
+  "state": "roaming_active_final_clipboard_guard_installed_awaiting_PinePiP_F5",
+  "source_hashes": {
+    "pinespeak\\integration.py": "de2cfb828e89580c42645f0b2dbe9de1428652c69adf9104fa1a91d0b6f539bd",
+    "integrations\\pinespeak-activity.html": "b057651fc00ac40ae1675f98dafffdd806e1d49dc7476c8493b658a8738fce03",
+    "pinespeak\\button_link.py": "9ef37ffe738aeba54cdac0ec252dc11015921b1753c832d6b502d715791466b8",
+    "integrations\\pinespeak-live-link.cjs": "940df312c4c2bbc0f39abc4c8afc2e3f03e6d262acb3449f5e3fff1ffe35da77",
+    "pinespeak\\worker.py": "49c50cb4189c444a5c3538779e48f4ba85593cbfac7802b9ad4bb37ba41712a1",
+    "integrations\\pinespeak_button_events.py": "01d594e01b1128d91e9a21aacef3342fbf34f5a277e6b6473dec92db8dc3e48e"
+  },
+  "updated_at": "2026-12-25T12:59:31.233997+00:00",
+  "activated_at": "2026-12-25T12:36:25.335748+00:00",
+  "sdk_install": {
+    "installed": 1,
+    "backup": "/home/ehm_eckx/pineSpeak/runtime/backups/rtc-20261225T123621515448Z"
+  },
+  "verified_at": "2026-12-25T12:40:20.359031+00:00",
+  "server_status": {
+    "systemd": {
+      "pinespeak.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      },
+      "respeaker.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      },
+      "whisper.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      }
+    },
+    "pinespeak": {
+      "http_healthy": true,
+      "authenticated": true,
+      "operator_credential_available": true,
+      "worker_running": true,
+      "active_jobs": 0,
+      "scheduler": "pinespeak"
+    },
+    "clip": {
+      "owner_healthy": true,
+      "observer_available": true,
+      "connected": false,
+      "state": "unknown",
+      "rtc_active": false,
+      "busy": true,
+      "physical_recording": false
+    },
+    "live_link": {
+      "active": false
+    },
+    "live_speak": {
+      "active": false
+    },
+    "whisper": {
+      "healthy": true,
+      "explicitly_idle": false
+    },
+    "mcp": {
+      "ready": true,
+      "authenticated": true
+    },
+    "readiness": {
+      "service_ready": true,
+      "capture_ready": false,
+      "clip_may_be_away": true
+    }
+  },
+  "observer_capabilities": {
+    "continuity_resume_supported": true,
+    "silence_stop_supported": true
+  },
+  "library_counts": {
+    "recordings": 41,
+    "transcripts": 41,
+    "jobs": {
+      "completed": 82
+    }
+  },
+  "windows_process": {
+    "pid": 564,
+    "started_at": "2026-12-25T12:40:21Z"
+  },
+  "real_capture": {
+    "recording_observed_at": "2026-12-25T12:42:03.857Z",
+    "copied_logged_at": "2026-12-25T12:45:12.765Z",
+    "chars": 146,
+    "recovered": true,
+    "reason": "recovered_capture",
+    "direct_field_delivery_verified": false
+  },
+  "clipboard_restoration": {
+    "verified": true,
+    "characters": 146,
+    "at": "2026-12-25T12:57:58.3589977Z",
+    "condition": "Only replaced exact unwanted capture checksum"
+  },
+  "direct_field_delivery_verified": false,
+  "latest_field_detection": true,
+  "hardware_findings": "Repeated real BLE command/setup failures observed; exact RF, firmware, or BlueZ cause not established."
+}

@@ -1,0 +1,129 @@
+{
+  "started_at": "2026-12-25T09:48:30.811037+00:00",
+  "database_backup": "/home/ehm_eckx/pineSpeak/runtime/backups/quiet-link-20261225T094830795557Z/pinespeak.sqlite3",
+  "backend_rollback": "/home/ehm_eckx/pineSpeak/runtime/backups/quiet-link-20261225T094830795557Z/button_link.py",
+  "backend_rollback_reconstructed": true,
+  "recordings_before": 20,
+  "installer": {
+    "installed": 10,
+    "backup": "/home/ehm_eckx/pineSpeak/runtime/backups/pinepip-20261225T094851086871Z"
+  },
+  "restart": {
+    "systemd": {
+      "pinespeak.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      },
+      "respeaker.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      },
+      "whisper.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      }
+    },
+    "pinespeak": {
+      "http_healthy": true,
+      "authenticated": true,
+      "operator_credential_available": true,
+      "worker_running": true,
+      "active_jobs": 0,
+      "scheduler": "pinespeak"
+    },
+    "clip": {
+      "owner_healthy": true,
+      "observer_available": true,
+      "connected": true,
+      "state": "IDLE",
+      "rtc_active": false,
+      "busy": false,
+      "physical_recording": false
+    },
+    "live_link": {
+      "active": false
+    },
+    "live_speak": {
+      "active": false
+    },
+    "whisper": {
+      "healthy": true,
+      "explicitly_idle": false
+    },
+    "mcp": {
+      "ready": true,
+      "authenticated": true
+    },
+    "readiness": {
+      "service_ready": true,
+      "capture_ready": true,
+      "clip_may_be_away": false
+    },
+    "action": "restart",
+    "actions": [
+      "daemon-reload",
+      "enable pinespeak.service",
+      "validated configuration and private runtime permissions",
+      "stop pinespeak.service",
+      "start pinespeak.service"
+    ],
+    "warnings": []
+  },
+  "startup_fix_installer": {
+    "installed": 8,
+    "backup": "/home/ehm_eckx/pineSpeak/runtime/backups/pinepip-20261225T095941572998Z"
+  },
+  "installer_idempotent": true,
+  "status": "passed",
+  "completed_at": "2026-12-25T10:04:44.775883+00:00",
+  "python_tests": 234,
+  "button_tests_after_wording_change": 26,
+  "native_and_menu_tests": 91,
+  "browser_suites": [
+    "native_ui",
+    "management",
+    "history",
+    "activity",
+    "activity_history",
+    "menu",
+    "layout"
+  ],
+  "live_verification": "docs/quiet-link-live-results.json",
+  "windows_install": {
+    "status": "passed",
+    "installed": 2,
+    "backup": "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-startup-20261225T100125307Z",
+    "files": [
+      "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\main.js",
+      "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs"
+    ],
+    "processes_restarted": false,
+    "needs_reopen": true
+  },
+  "electron_cold_start": {
+    "status": "passed",
+    "electron": "37.10.3",
+    "real_electron": true,
+    "module_path": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs",
+    "windows_created": 0,
+    "screen_reads": 1,
+    "clipboard_writes": 0,
+    "device_requests": 0,
+    "network_requests": 0,
+    "mock_requests": [
+      "/api/pinespeak/button-link/start",
+      "/api/pinespeak/button-link/synthetic-only-lease/stop"
+    ],
+    "error": null
+  },
+  "local_client_needs_reopen": true,
+  "other_windows_clients_need_rebuild": true,
+  "real_capture_started": false,
+  "real_clipboard_written": false
+}

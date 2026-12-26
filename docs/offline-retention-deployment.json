@@ -1,0 +1,65 @@
+{
+  "installed_at": "2026-12-25T15:27:25.395388+00:00",
+  "status": "active",
+  "worker_sha256": "dc73699c0cfbeb63434b87ce827a9513d77ae0b2cd63912bf659d9cc52ba3cda",
+  "backup": "runtime/backups/offline-provider-retry-activation-20261225T152723Z",
+  "pids_before": {
+    "pinespeak.service": "4017247",
+    "respeaker.service": "4017151",
+    "whisper.service": "1125139"
+  },
+  "pids_after": {
+    "pinespeak.service": "574660",
+    "respeaker.service": "4017151",
+    "whisper.service": "1125139"
+  },
+  "readiness": {
+    "service_ready": true,
+    "capture_ready": true,
+    "clip_may_be_away": false
+  },
+  "recordings": 47,
+  "transcribed": 47,
+  "existing_recordings_unchanged": true,
+  "baseline_recordings": 47,
+  "jobs": [
+    {
+      "kind": "discover",
+      "state": "completed",
+      "count": 12
+    },
+    {
+      "kind": "sync",
+      "state": "completed",
+      "count": 48
+    },
+    {
+      "kind": "transcribe",
+      "state": "completed",
+      "count": 36
+    }
+  ],
+  "tests": {
+    "existing_return_presence_inventory_service_management": 70,
+    "provider_retry": 23,
+    "independent_provider_retry_review": "23 passed"
+  },
+  "physical_out_of_range_test_this_turn": false,
+  "desktop_reload_required": false,
+  "firmware_changed": false,
+  "post_restart_verification": {
+    "checked_at": "2026-12-25T15:28:06.901539+00:00",
+    "device_connected": true,
+    "device_state": "IDLE",
+    "automation": {
+      "enabled": true,
+      "background": true,
+      "phase": "idle",
+      "pending_sync": 0,
+      "pending_transcriptions": 0,
+      "failed": 0
+    },
+    "pinebox_connected": true,
+    "pinebox_history_total": 47
+  }
+}

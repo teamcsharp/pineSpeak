@@ -1,0 +1,29 @@
+{
+  "status": "passed",
+  "electron": "37.10.3",
+  "real_electron": true,
+  "module_path": "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs",
+  "windows_created": 0,
+  "screen_reads": 1,
+  "clipboard_writes": 0,
+  "device_requests": 0,
+  "network_requests": 0,
+  "mock_requests": [
+    "/api/pinespeak/button-link/start",
+    "/api/pinespeak/button-link/synthetic-only-lease/events?after=0",
+    "/api/pinespeak/button-link/synthetic-only-lease/stop"
+  ],
+  "fresh_status": {
+    "enabled": false,
+    "mode": null,
+    "button_supported": true,
+    "activity_visible": false
+  },
+  "stopped_status": {
+    "enabled": false,
+    "mode": null,
+    "button_supported": true,
+    "activity_visible": false
+  },
+  "error": null
+}

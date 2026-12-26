@@ -1,0 +1,97 @@
+{
+  "checked_at": "2026-12-25T09:50:26.466034+00:00",
+  "passed": true,
+  "read_only": true,
+  "watch_armed": false,
+  "capture_started": false,
+  "clipboard_written": false,
+  "recordings_mutated": false,
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "http_statuses": {
+    "pinespeak/button-link": 200,
+    "pinespeak/devices": 200,
+    "pinespeak/history": 200,
+    "pinebox/button-link": 200,
+    "pinebox/status": 200,
+    "pinebox/history": 200
+  },
+  "database_backup": "/home/ehm_eckx/pineSpeak/runtime/backups/quiet-link-20261225T094830795557Z/pinespeak.sqlite3",
+  "recordings_before": 20,
+  "recordings_after": 20,
+  "new_recording_ids": [],
+  "missing_original_recording_ids": [],
+  "modified_original_recordings": [],
+  "missing_original_audio_ids": [],
+  "missing_current_original_audio_ids": [],
+  "capture_history_before": 0,
+  "capture_history_after": 0,
+  "history_total": 20,
+  "exact_text_rows_checked": 20,
+  "history_mismatch_ids": [],
+  "button_status": {
+    "pinespeak": {
+      "supported": true,
+      "connected": true,
+      "active": false,
+      "state": "idle",
+      "reason": null
+    },
+    "pinebox": {
+      "supported": true,
+      "connected": true,
+      "active": false,
+      "state": "idle",
+      "reason": null
+    }
+  },
+  "button_discovery": {
+    "activation": "arms a passive watch; recording starts only on the device",
+    "idle_ui": "hidden until a newly observed physical recording starts",
+    "reconnect": "wait quietly, then rearm from a fresh idle baseline; never replay offline recordings into a field",
+    "stop": "disarms routing only; physical recording continues until its button is pressed"
+  },
+  "checks": {
+    "pinespeak/button-link_authenticated_200": true,
+    "pinespeak/button-link_unauthenticated_401": true,
+    "pinespeak/devices_authenticated_200": true,
+    "pinespeak/devices_unauthenticated_401": true,
+    "pinespeak/history_authenticated_200": true,
+    "pinespeak/history_unauthenticated_401": true,
+    "pinebox/button-link_authenticated_200": true,
+    "pinebox/button-link_unauthenticated_401": true,
+    "pinebox/status_authenticated_200": true,
+    "pinebox/status_unauthenticated_401": true,
+    "pinebox/history_authenticated_200": true,
+    "pinebox/history_unauthenticated_401": true,
+    "pinespeak_button_status_no_private_lease": true,
+    "pinespeak_button_observer_supported": true,
+    "pinebox_button_status_no_private_lease": true,
+    "pinebox_button_observer_supported": true,
+    "pinebox_status_service_connected": true,
+    "history_bridge_direct_same_ids": true,
+    "history_bridge_direct_same_count": true,
+    "history_exact_list_and_detail_text": true,
+    "history_no_private_fields": true,
+    "descriptor_has_watch_reset": true,
+    "descriptor_activation_is_passive": true,
+    "descriptor_reconnect_fresh_idle_no_offline_replay": true,
+    "descriptor_idle_widget_is_quiet": true,
+    "pinespeak_health_200": true,
+    "pinespeak.service_active": true,
+    "respeaker.service_active": true,
+    "whisper.service_active": true,
+    "original_recording_rows_exactly_preserved": true,
+    "original_audio_paths_present": true,
+    "current_original_audio_paths_present": true,
+    "schema_5_unchanged": true
+  },
+  "notes": [
+    "No watch was armed, no capture was started, and no clipboard or library data was changed.",
+    "Transcript text, credentials, and lease identifiers are omitted.",
+    "Original rows were compared field by field against the pre-deployment SQLite backup; differences are reported without overwriting them."
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "live_recordings": 12,
+  "live_range_audio": "passed",
+  "live_sse": "passed",
+  "anonymous_access": "denied",
+  "pinebox_consumer": {
+    "consumer": "spark-agent",
+    "recordings": 12,
+    "received_entry": true
+  },
+  "live_mcp": {
+    "tools": 22,
+    "read": "passed",
+    "device_scope": "denied"
+  },
+  "real_whisper_pipeline": "completed in isolated temporary repository"
+}

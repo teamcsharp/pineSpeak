@@ -1,0 +1,121 @@
+{
+  "database_backup": "/home/ehm_eckx/pineSpeak/runtime/backups/capture-history-20261225T093103458373Z/pinespeak.sqlite3",
+  "recordings_before": 19,
+  "started_at": "2026-12-25T09:31:03.475891+00:00",
+  "installer": {
+    "installed": 8,
+    "backup": "/home/ehm_eckx/pineSpeak/runtime/backups/pinepip-20261225T093121891989Z"
+  },
+  "pinespeak_restart": {
+    "systemd": {
+      "pinespeak.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      },
+      "respeaker.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      },
+      "whisper.service": {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "Result": "success"
+      }
+    },
+    "pinespeak": {
+      "http_healthy": true,
+      "authenticated": true,
+      "operator_credential_available": true,
+      "worker_running": true,
+      "active_jobs": 0,
+      "scheduler": "pinespeak"
+    },
+    "clip": {
+      "owner_healthy": true,
+      "observer_available": true,
+      "connected": true,
+      "state": "IDLE",
+      "rtc_active": false,
+      "busy": true,
+      "physical_recording": false
+    },
+    "live_link": {
+      "active": false
+    },
+    "live_speak": {
+      "active": false
+    },
+    "whisper": {
+      "healthy": true,
+      "explicitly_idle": false
+    },
+    "mcp": {
+      "ready": true,
+      "authenticated": true
+    },
+    "readiness": {
+      "service_ready": true,
+      "capture_ready": true,
+      "clip_may_be_away": false
+    },
+    "action": "restart",
+    "actions": [
+      "daemon-reload",
+      "enable pinespeak.service",
+      "validated configuration and private runtime permissions",
+      "stop pinespeak.service",
+      "start pinespeak.service"
+    ],
+    "warnings": []
+  },
+  "pinebox_restart": {
+    "Running": true,
+    "StartedAt": "2026-12-25T09:31:58.679455247Z",
+    "Restarting": false,
+    "ExitCode": 0
+  },
+  "warning_ui_installer": {
+    "installed": 2,
+    "backup": "/home/ehm_eckx/pineSpeak/runtime/backups/pinepip-20261225T093632824535Z"
+  },
+  "installer_idempotent": true,
+  "status": "passed",
+  "completed_at": "2026-12-25T09:37:19.580355+00:00",
+  "python_tests": 226,
+  "native_tests": 71,
+  "original_recordings_preserved": 19,
+  "windows_client_rebuild_required": true,
+  "real_clipboard_tested": false,
+  "real_capture_started": false,
+  "service_ready": true,
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "backend": {
+    "report": "docs/capture-history-backend-live-results.json",
+    "passed": true
+  },
+  "bridge": {
+    "report": "docs/capture-history-bridge-live-results.json",
+    "passed": true
+  },
+  "widget_history": {
+    "report": "docs/pinespeak-activity-history-results.json",
+    "passed": true
+  },
+  "widget_states": {
+    "report": "docs/pinespeak-activity-results.json",
+    "passed": true
+  },
+  "mcp": {
+    "report": "docs/mcp-application-live-results.json",
+    "passed": true
+  }
+}

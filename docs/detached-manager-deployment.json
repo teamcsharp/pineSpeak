@@ -1,0 +1,164 @@
+{
+  "installed_at": "2026-12-26T09:57:55.674735+00:00",
+  "feature": "Detached resizable PineSpeak Manager",
+  "source_files": {
+    "integrations/pinespeak-manager.cjs": "9e73a1028e26614c2df22edd0ecdb19c5150fdc74fc0e1b23847f82bb44997d2",
+    "integrations/pinespeak-manager-preload.cjs": "3e39bf019fe12c953eb96c1c73165b8efa29dce9e9219a7b2a60867a329aa37b",
+    "integrations/pinespeak-library.cjs": "781fb5b78f4a0ba0b8433a49c2670fa5c0ac2f48280b42475e305ea6412f1ae5",
+    "scripts/install_pinepip.py": "004aaa7ae35159a7ad3a121e1a2391cc143a68d3b64b1cc038c21959bc4843e0",
+    "tests/pinespeak-manager.test.cjs": "1fee93c1baf9bf5fbb5775baae7c52de7b84d593039b0fb1079cbe1785b0d707",
+    "tests/pinespeak-library.test.cjs": "21ba6f0935064a5c1addbffec72c983cab2d9b99a3b7129b3aa72f466f72d6ab",
+    "integrations/pinespeak-pip.js": "c09abf184682e3ffce7ee0dbfafcd1ecd913c011385b28e9ffde0307e68ff919",
+    "integrations/pinespeak-manager.html": "a24d7f01baa442ee87de6865a33debff8d2d68d457bbdf7069de42b7cb987f8f",
+    "integrations/pinespeak-manager.js": "2a34eb3581cc35b85b2dbe40df90a062eec510f851742961355c2fe21a1e48a3",
+    "scripts/pinespeak_manager_smoke.py": "60eeb053561bf1c3d327927d15b54bf482b0e327e14d10f8af02b0b2586556b1"
+  },
+  "remote_files_verified": 20,
+  "installer_manifest": "runtime/backups/pinepip-20261226T095559141298Z/manifest.json",
+  "windows": {
+    "native_rebuild_required": true,
+    "files": [
+      {
+        "changed": true,
+        "sha256": "df3e323d6cb725b70d09c8a3f9cafde28a1dac9ff2a9f989eca61e4c5c441bcd",
+        "name": "main.js",
+        "managed_block_only": true
+      },
+      {
+        "changed": true,
+        "sha256": "3c98183c4fb0d84aa8a8b02bf5812d5ee73112a157eaaaf7befe2e1b7fdb17f5",
+        "name": "preload.js",
+        "managed_block_only": true
+      },
+      {
+        "changed": true,
+        "sha256": "9e73a1028e26614c2df22edd0ecdb19c5150fdc74fc0e1b23847f82bb44997d2",
+        "name": "pinespeak-manager.cjs",
+        "managed_block_only": false
+      },
+      {
+        "changed": true,
+        "sha256": "3e39bf019fe12c953eb96c1c73165b8efa29dce9e9219a7b2a60867a329aa37b",
+        "name": "pinespeak-manager-preload.cjs",
+        "managed_block_only": false
+      },
+      {
+        "changed": true,
+        "sha256": "a24d7f01baa442ee87de6865a33debff8d2d68d457bbdf7069de42b7cb987f8f",
+        "name": "pinespeak-manager.html",
+        "managed_block_only": false
+      },
+      {
+        "changed": true,
+        "sha256": "2a34eb3581cc35b85b2dbe40df90a062eec510f851742961355c2fe21a1e48a3",
+        "name": "pinespeak-manager.js",
+        "managed_block_only": false
+      },
+      {
+        "changed": true,
+        "sha256": "c09abf184682e3ffce7ee0dbfafcd1ecd913c011385b28e9ffde0307e68ff919",
+        "name": "pinespeak-pip.js",
+        "managed_block_only": false
+      },
+      {
+        "changed": true,
+        "sha256": "781fb5b78f4a0ba0b8433a49c2670fa5c0ac2f48280b42475e305ea6412f1ae5",
+        "name": "pinespeak-library.cjs",
+        "managed_block_only": false
+      },
+      {
+        "changed": false,
+        "sha256": "b8d75ea5361193d8b1ea0e33b5d7c89f85cbeeec401b5809f1c6efe4dd626265",
+        "name": "renderer\\pine-pip.js",
+        "managed_block_only": true
+      }
+    ],
+    "changed_files": 8,
+    "verified_files": 9,
+    "checked_at": "2026-12-26T09:57:22.7334057Z",
+    "unrelated_managed_file_content_preserved": true,
+    "backup": "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-detached-manager-20261226T095717Z"
+  },
+  "native_tests_passed": 42,
+  "browser_suites": [
+    {
+      "name": "pinespeak-manager",
+      "checks": 8,
+      "report": "docs/pinespeak-manager-results.json",
+      "sha256": "8cb88be5b21cdaae60cb054683ccb416c95df756ba9bbab848114402fe903ac9"
+    },
+    {
+      "name": "pinepip-away",
+      "checks": 7,
+      "report": "docs/pinepip-away-results.json",
+      "sha256": "27c9eb3ac531715421c58c8763bc3858a1654f20894ed414d7c84ab0f8836e97"
+    },
+    {
+      "name": "pinepip-popup",
+      "checks": 15,
+      "report": "docs/pinepip-popup-results.json",
+      "sha256": "cf1a7c6435e5fce610dada0df185259821644b87a0bd3120e94be6069eabdc2e"
+    },
+    {
+      "name": "pinepip-history",
+      "checks": 7,
+      "report": "docs/pinepip-history-results.json",
+      "sha256": "55f04074efeee4f76c82863d0053a8e3624de7ea73627d437c83c5b295c44f38"
+    },
+    {
+      "name": "pinepip-management",
+      "checks": 11,
+      "report": "docs/pinepip-management-results.json",
+      "sha256": "510981835164525254afe6756e87dae1d89e86c180f5154824cb37b1339918f9"
+    },
+    {
+      "name": "pinepip-capture-refresh",
+      "checks": 8,
+      "report": "docs/pinepip-capture-refresh-results.json",
+      "sha256": "b70a583fc47afd9fd48656536aa242e3e4bd6b2ab5aefb38cea4110b42e8545b"
+    },
+    {
+      "name": "pinepip-return-sync",
+      "checks": 6,
+      "report": "docs/pinepip-return-sync-results.json",
+      "sha256": "a2b8b8db1458b25788b00f3664a9f6f53428cc519192390d9b04bf6a6b32ab6d"
+    },
+    {
+      "name": "pinepip-latest-copy",
+      "checks": 10,
+      "report": "docs/pinepip-latest-copy-results.json",
+      "sha256": "48d6a9d6f7069b700a3a4411842f79ee01c82c2299d4b42b1033fe16e15e80b6"
+    },
+    {
+      "name": "pinepip-native-ui",
+      "checks": 18,
+      "report": "docs/pinepip-native-ui-results.json",
+      "sha256": "f13a3d1684ead51cda530220ca93b48b6b5d4da8602e5cf1f1412112e47f5029"
+    }
+  ],
+  "visual_review": [
+    "1000x900",
+    "480x400"
+  ],
+  "native_activation": "Pending PineBox Update and rebuild (F5 inside PinePiP)",
+  "windows_visual_test": {
+    "completed": false,
+    "reason": "Computer Use helper exited during initialization on both attempts."
+  },
+  "services": {
+    "pinespeak.service": "active",
+    "respeaker.service": "active",
+    "whisper.service": "active"
+  },
+  "backend_restart_performed": false,
+  "recording_or_clipboard_actions_performed": false,
+  "source_behavior": {
+    "singleton": true,
+    "resizable": true,
+    "hide_preserves_drafts": true,
+    "remember_window_bounds": true,
+    "independent_scrolling": true,
+    "live_link_blocked_only_while_manager_focused": true
+  },
+  "user_instructions": "Use Update and rebuild Pine once (F5 inside PinePiP), then single-click the microphone."
+}

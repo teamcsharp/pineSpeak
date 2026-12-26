@@ -1,0 +1,21 @@
+﻿{
+    "backup":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-roaming-20261225T122503554Z",
+    "activation":  "waiting_for_PinePiP_F5",
+    "files":  [
+                  {
+                      "before":  "141dddd881bbad17dcb531de72c2868ab0808f12cafc317ee3dee50a5cd2b451",
+                      "candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-roaming-20261225T122503554Z\\candidate-pinespeak-live-link.cjs",
+                      "name":  "pinespeak-live-link.cjs",
+                      "target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-live-link.cjs",
+                      "after":  "f55a2e1e30918bca5ea6e73f96de26764454a9b46da6254551734332ddad0d29"
+                  },
+                  {
+                      "before":  "e5f1a1cade1ecd76b07eccb321c9336d46f1140efcafa05d42d5ed777a29c358",
+                      "candidate":  "\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\runtime\\backups\\windows-roaming-20261225T122503554Z\\candidate-pinespeak-activity.html",
+                      "name":  "pinespeak-activity.html",
+                      "target":  "C:\\Users\\Ehm Ecks\\AppData\\Local\\PineBoxDesktop\\runner\\desktop\\pinespeak-activity.html",
+                      "after":  "b057651fc00ac40ae1675f98dafffdd806e1d49dc7476c8493b658a8738fce03"
+                  }
+              ],
+    "installed_at":  "2026-12-25T12:25:06.6886366Z"
+}
