@@ -2235,3 +2235,33 @@ test('formatDialogue cleans choppy Whisper newlines, spacing, capitalization, an
   assert.equal(formatDialogue("first paragraph.\n\nsecond paragraph here"),"First paragraph.\n\nSecond paragraph here");
   assert.equal(formatDialogue("http://127.0.0.1:8189/profiler"),"http://127.0.0.1:8189/profiler");
 });
+
+test('duplicate hardware double-tap bounce within 750ms does not open-and-close history, and unavailable leases auto-rearm',async()=>{
+  let now=10000,opened=0,claims=0,starts=0;
+  const link=new LiveLink({
+    get:async()=>({state:'armed',server_time:11,next_cursor:2,items:[
+      {id:1,event:'history.requested',payload:{requested_at:10.900,source:'device_double_tap',gesture_id:'b'.repeat(32)+':9'}},
+      {id:2,event:'history.requested',payload:{requested_at:10.902,source:'device_double_tap',gesture_id:'b'.repeat(32)+':10'}},
+    ]}),
+    post:async(route)=>{
+      if(route===BUTTON_BASE+'/claim'){claims++;return {claimed:true,take_over:false};}
+      if(route===BUTTON_BASE+'/start'){starts++;return {id:'btn-rearm-'+starts,state:'armed'};}
+      return {};
+    },
+    native:{capability:()=>({supported:true}),prepare:async()=>{},universalButtonPaste:true,probe:async()=>({ok:false}),paste:async()=>({ok:true}),cancel:()=>{}},
+    clipboard:{writeText:()=>{}},
+    onHistory:()=>{opened++;return {open:opened%2===1,toggled:true};},
+    getIdleSeconds:()=>0,
+    clock:()=>now,schedule:()=>null,cancel:()=>{},
+  });
+  await link.setEnabled(true);
+  await link.tickButton(link.epoch);
+  assert.equal(opened,1);
+  // If lease drops to unavailable, checkPresence must auto-rearm instead of staying dead
+  link.loseButtonLease(link.epoch,'connection_lost');
+  assert.equal(link.enabled,false);assert.equal(link.state,'unavailable');
+  now+=2500;
+  await link.checkPresence();
+  assert.equal(claims,1);assert.equal(starts,2);assert.equal(link.enabled,true);assert.equal(link.state,'armed');
+  link.closeHistoryWake();
+});

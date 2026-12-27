@@ -218,7 +218,7 @@ class LiveLink {
     this.enabled=false;this.finishing=false;this.mode=null;this.state='disabled';this.reason='';this.progress='';this.copied=false;this.focusCode='';this.focusReason='';
     this.epoch=0;this.cursor=0;this.lease=null;this.timer=null;this.busyTurn=null;this.uiBlocked=false;this.blockers=new Set();
     this.targets=new Map();this.seen=new Set();this.held=[];this.parts=[];this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.lastFocus=null;
-    this.historyGestures=new Set();this.lastFieldPoint=null;this.captureGeneration=0;
+    this.historyGestures=new Set();this.lastHistoryGestureAt=-Infinity;this.lastFieldPoint=null;this.captureGeneration=0;
     this.observerInstance=crypto.randomUUID();this.historyWakeEnabled=historyWake===true;this.rememberHistory=rememberHistory;this.historyWakeTimer=null;this.historyWakeBusy=false;this.historyWakeClosed=false;this.historyWakeSerial=0;this.claimBusy=false;this.lastClaimAt=0;this.activateBusy=false;this.lastActivateSyncAt=0;
     this.isServerRecipient=null;this.userWasIdle=false;this.transferredAwayAt=0;this.presenceTimer=null;this.presenceClosed=false;
     this.historyWarning='';this.clientInstance=clientInstance;this.buttonFocus=null;this.buttonActive=false;this.buttonRecording=false;
@@ -386,7 +386,7 @@ class LiveLink {
       this.emit();this.queueTick(turn);return this.status();
     }catch(error){if(turn===this.epoch){this.enabled=false;this.mode=mode==='button'?'button':null;this.state='error';this.reason=String(error.message||'Capture could not start.');this.progress='';this.emit();}throw error;}
   }
-  queueTick(turn){this.cancel(this.timer);const delay=this.mode==='button'?(this.buttonActive&&this.native?.universalButtonPaste===true?60:150):(this.mode==='live'&&this.native?.universalButtonPaste===true?45:300);this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},delay);}
+  queueTick(turn){this.cancel(this.timer);const delay=this.mode==='button'?(this.native?.universalButtonPaste===true?50:150):(this.mode==='live'&&this.native?.universalButtonPaste===true?45:300);this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},delay);}
   async stop(reason='Live link disabled',options={}){
     ++this.epoch;this.native.cancel?.();const endpoint=this.mode==='button'?BUTTON_BASE:BASE,lease=this.lease;this.lease=null;this.enabled=false;this.reset();this.mode=null;this.state='disabled';this.reason=reason;this.progress='';this.emit();
     if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(250);
@@ -649,7 +649,7 @@ class LiveLink {
       if(idle<=1&&!this.enabled&&!this.finishing&&this.state!=='starting'&&!this.claimBusy){
         const now=this.clock();
         if(this.transferredAwayAt&&(idle>0||now-this.transferredAwayAt<3000))return;
-        if((this.isServerRecipient!==true||this.userWasIdle)&&(!this.lastClaimAt||now-this.lastClaimAt>=2000)){
+        if((this.isServerRecipient!==true||this.userWasIdle||this.state==='unavailable')&&(!this.lastClaimAt||now-this.lastClaimAt>=2000)){
           await this.claimDesktop();
         }
       }
@@ -672,7 +672,7 @@ class LiveLink {
         if(typeof this.rememberHistory==='function')try{this.rememberHistory();}catch{}
       }
       if(!this.enabled&&!this.finishing&&this.state!=='starting'){
-        if(result.take_over===true){
+        if(result.take_over===true||this.state==='unavailable'){
           await this.setEnabled(true).catch(()=>{});
           this.triggerReturnSync();
         }else{
@@ -743,7 +743,9 @@ class LiveLink {
       typeof gesture!=='string'||!/^[a-f0-9]{32}:[1-9][0-9]{0,19}$/.test(gesture)){
       this.trace('history_ignored',{event_id:eventId,reason:'invalid_or_stale_gesture'});return;
     }
-    if(this.historyGestures.has(gesture)){this.trace('history_ignored',{event_id:eventId,reason:'duplicate_gesture'});return;}
+    const debounceSec=this.native?.universalButtonPaste===true?0.75:0.05;
+    if(this.historyGestures.has(gesture)||Math.abs(requested-this.lastHistoryGestureAt)<debounceSec){this.trace('history_ignored',{event_id:eventId,reason:'duplicate_gesture'});return;}
+    this.lastHistoryGestureAt=requested;
     this.historyGestures.add(gesture);while(this.historyGestures.size>256)this.historyGestures.delete(this.historyGestures.values().next().value);
     try{
       const result=typeof this.onHistory==='function'?this.onHistory(this.lastFieldPoint?{...this.lastFieldPoint}:null,current):null;
@@ -1086,8 +1088,9 @@ function createWidget(options){
     windowShown=true;
     try{win.setIgnoreMouseEvents?.(false);}catch{}
     try{win.setOpacity?.(1);}catch{}
-    try{win.setAlwaysOnTop(true,'floating');}catch{}
+    try{win.setAlwaysOnTop(true,'pop-up-menu');}catch{try{win.setAlwaysOnTop(true,'floating');}catch{}}
     win.showInactive();
+    try{win.moveTop?.();}catch{}
   }
   function dismissHistory(){
     if(destroyed)return {open:false,dismissed:true};
@@ -1409,7 +1412,25 @@ function install(options){
     });
   }
   const canFastPath=route=>usePineLinkFastPath&&typeof route==='string'&&route.startsWith('/api/pinespeak/')&&!route.startsWith('/api/pinespeak/recordings/')&&Date.now()>=pineLinkDownUntil;
+  const leaseTransport=new Map();
+  const leaseIdFor=route=>{
+    const m=typeof route==='string'?route.match(/^\/api\/pinespeak\/(?:button|live)-link\/([A-Za-z0-9_-]{8,80})(?:\/|$)/):null;
+    return m?m[1]:null;
+  };
+  const rememberLease=(id,via)=>{
+    if(!id)return;
+    leaseTransport.set(id,via);
+    while(leaseTransport.size>32)leaseTransport.delete(leaseTransport.keys().next().value);
+  };
   const get=async route=>{
+    const lid=leaseIdFor(route);
+    const pinned=lid?leaseTransport.get(lid):null;
+    if(pinned==='pinelink'){
+      return await pineLinkRequest('GET',route,undefined,6000);
+    }
+    if(pinned==='fallback'){
+      return await fallbackGet(route);
+    }
     if(canFastPath(route)){
       try{return await pineLinkRequest('GET',route,undefined,6000);}
       catch(err){if(err?.fallback){pineLinkDownUntil=Date.now()+4000;}else throw err;}
@@ -1417,11 +1438,25 @@ function install(options){
     return fallbackGet(route);
   };
   const post=async(route,body)=>{
-    if(canFastPath(route)){
-      try{return await pineLinkRequest('POST',route,body||{},route.includes('/live-link/')?40000:8000);}
-      catch(err){if(err?.fallback){pineLinkDownUntil=Date.now()+4000;}else throw err;}
+    const lid=leaseIdFor(route);
+    const pinned=lid?leaseTransport.get(lid):null;
+    const isStart=route==='/api/pinespeak/button-link/start'||route==='/api/pinespeak/live-link/start';
+    if(pinned==='pinelink'){
+      return await pineLinkRequest('POST',route,body||{},route.includes('/live-link/')?40000:8000);
     }
-    return fallbackPost(route,body);
+    if(pinned==='fallback'){
+      return await fallbackPost(route,body);
+    }
+    if(canFastPath(route)){
+      try{
+        const res=await pineLinkRequest('POST',route,body||{},route.includes('/live-link/')?40000:8000);
+        if(isStart&&res?.id)rememberLease(res.id,'pinelink');
+        return res;
+      }catch(err){if(err?.fallback){pineLinkDownUntil=Date.now()+4000;}else throw err;}
+    }
+    const res=await fallbackPost(route,body);
+    if(isStart&&res?.id)rememberLease(res.id,'fallback');
+    return res;
   };
   let widget=null;const identity=options.identity||desktopIdentity(userData);
   const getIdleSeconds=typeof options.getIdleSeconds==='function'?options.getIdleSeconds:
