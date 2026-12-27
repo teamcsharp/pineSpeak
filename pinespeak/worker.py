@@ -102,8 +102,11 @@ class LocalAsrCoordinator:
         entry = self.pending.get(job_id)
         if not entry or entry["recording_id"] != recording_id or entry["done"].is_set():
             return {"accepted": False}
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            return {"accepted": False, "reason": "empty_fallback_to_spark"}
         entry["result"] = {
-            "text": str(text or ""),
+            "text": cleaned,
             "model": str(model or "handy/local")[:120],
             "elapsed_ms": float(elapsed_ms or 0.0),
             "source": "local_asr",

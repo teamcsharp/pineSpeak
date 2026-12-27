@@ -1435,7 +1435,7 @@ function install(options){
         isBusy:()=>controller.buttonActive===true||controller.state==='transcribing'||controller.state==='listening',
         diagnostic:options.diagnostic||diagnosticWriter(userData),
       });
-      localAsr.start(4000);
+      localAsr.start(800);
     }catch{}
   }
   function bind(main){

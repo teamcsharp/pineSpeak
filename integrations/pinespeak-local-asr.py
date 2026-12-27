@@ -188,7 +188,16 @@ class ParakeetTDT:
 
         if len(pcm) < 160:
             return ""
-        wf = pcm.reshape(1, -1).astype(np.float32, copy=False)
+        # Normalize quiet pendant audio and add 0.25s leading/trailing silence
+        # so NeMo Parakeet TDT emits every initial/final token reliably on short clips.
+        peak = float(np.max(np.abs(pcm)))
+        if peak < 1e-4:
+            return ""
+        if peak < 0.65:
+            pcm = pcm * (0.7 / peak)
+        pad = np.zeros(4000, dtype=np.float32)
+        pcm = np.concatenate([pad, pcm.astype(np.float32, copy=False), pad])
+        wf = pcm.reshape(1, -1)
         wf_len = np.array([wf.shape[1]], dtype=np.int64)
         feats, feat_lens = self.pre.run(None, {"waveforms": wf, "waveforms_lens": wf_len})
         enc_out, enc_lens = self.enc.run(None, {"audio_signal": feats, "length": feat_lens})

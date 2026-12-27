@@ -1,0 +1,1294 @@
+"""PineLink — Standalone low-level Windows background service for PineSpeak.
+
+Extends PineSpeak from the Spark server to any local Windows PC, working both
+outside PineBox (via http://127.0.0.1:8189 REST + SSE API, CLI, and standalone
+Win32 pendant dictation) and seamlessly alongside PineBox Desktop (serving as a
+24/7 warm local Handy Parakeet V3 / ONNX transcription accelerator with zero
+reload lag across PineBox restarts).
+"""
+from __future__ import annotations
+
+import base64
+import ctypes
+import ctypes.wintypes
+import hashlib
+import http.client
+import json
+import logging
+import os
+import queue
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+SERVICE_NAME = "pineLink"
+SERVICE_VERSION = "1.0.0"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8189
+
+log = logging.getLogger("pinelink")
+
+
+# ---------------------------------------------------------------------------
+# Configuration & Identity Discovery
+# ---------------------------------------------------------------------------
+
+def _appdata_dir() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    return Path(base)
+
+
+def _localappdata_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base)
+
+
+def pinelink_data_dir() -> Path:
+    override = os.environ.get("PINELINK_DATA_DIR")
+    d = Path(override) if override else (_appdata_dir() / "PineLink")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def load_config() -> dict[str, Any]:
+    """Auto-discover Spark/PineSpeak credentials from PineLink config, env, or PineBox."""
+    cfg: dict[str, Any] = {
+        "host": os.environ.get("PINELINK_HOST", DEFAULT_HOST),
+        "port": int(os.environ.get("PINELINK_PORT", str(DEFAULT_PORT))),
+        "spark_url": os.environ.get("PINELINK_SPARK_URL", "").strip().rstrip("/"),
+        "api_key": os.environ.get("PINELINK_API_KEY", "").strip(),
+        "api_prefix": os.environ.get("PINELINK_API_PREFIX", "/api/pinespeak").rstrip("/"),
+        "pinespeak_url": os.environ.get("PINELINK_PINESPEAK_URL", "").strip().rstrip("/"),
+        "pinespeak_token": os.environ.get("PINELINK_PINESPEAK_TOKEN", "").strip(),
+        "standalone_live_link": os.environ.get("PINELINK_STANDALONE_LIVE_LINK", "1") != "0",
+        "silence_seconds": 1.5,
+        "local_asr_enabled": os.environ.get("PINELINK_LOCAL_ASR", "1") != "0",
+        "local_asr_url": os.environ.get("PINELINK_LOCAL_ASR_URL", "").strip().rstrip("/"),
+    }
+
+    # 1. Explicit PineLink config file (%APPDATA%\PineLink\config.json)
+    cfg_file = pinelink_data_dir() / "config.json"
+    if cfg_file.is_file():
+        try:
+            saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                for key in (
+                    "host", "port", "spark_url", "api_key", "api_prefix",
+                    "pinespeak_url", "pinespeak_token", "standalone_live_link",
+                    "silence_seconds", "local_asr_enabled", "local_asr_url",
+                ):
+                    if key in saved and saved[key] not in (None, ""):
+                        cfg[key] = saved[key]
+        except Exception as exc:
+            log.warning("Could not parse %s: %s", cfg_file, exc)
+
+    # 2. Auto-discover from PineBox Desktop config (%APPDATA%\pinebox-desktop\pinebox-desktop.json)
+    pinebox_cfg = _appdata_dir() / "pinebox-desktop" / "pinebox-desktop.json"
+    if (not cfg["spark_url"] or not cfg["api_key"]) and pinebox_cfg.is_file():
+        try:
+            pb = json.loads(pinebox_cfg.read_text(encoding="utf-8"))
+            if not cfg["spark_url"] and isinstance(pb.get("baseUrl"), str) and pb["baseUrl"].strip():
+                cfg["spark_url"] = pb["baseUrl"].strip().rstrip("/")
+            if not cfg["api_key"] and isinstance(pb.get("apiKey"), str) and pb["apiKey"].strip():
+                cfg["api_key"] = pb["apiKey"].strip()
+            if isinstance(pb.get("pinespeakSilenceSeconds"), (int, float)):
+                s = float(pb["pinespeakSilenceSeconds"])
+                if 0.02 <= s <= 4.0:
+                    cfg["silence_seconds"] = s
+        except Exception as exc:
+            log.warning("Could not read PineBox config %s: %s", pinebox_cfg, exc)
+
+    # Direct PineSpeak service mode override if pinespeak_url + token provided
+    if cfg["pinespeak_url"] and cfg["pinespeak_token"] and not cfg["spark_url"]:
+        cfg["spark_url"] = cfg["pinespeak_url"]
+        cfg["api_key"] = cfg["pinespeak_token"]
+        cfg["api_prefix"] = "/api/v1/pinespeak"
+
+    cfg["port"] = int(cfg.get("port") or DEFAULT_PORT)
+    return cfg
+
+
+def load_client_instance() -> str:
+    """Share PineBox's desktop client_instance when available so Spark recognizes this PC."""
+    valid = lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{16,128}", v))
+    candidates = [
+        _appdata_dir() / "pinebox-desktop" / "pinespeak-desktop.json",
+        pinelink_data_dir() / "identity.json",
+    ]
+    for path in candidates:
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                cid = data.get("client_instance")
+                if valid(cid):
+                    return cid
+            except Exception:
+                pass
+    cid = str(uuid.uuid4())
+    ident_file = pinelink_data_dir() / "identity.json"
+    try:
+        ident_file.write_text(json.dumps({"version": 1, "client_instance": cid}) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    return cid
+
+
+# ---------------------------------------------------------------------------
+# Low-Level Windows Integration (Idle Time, Clipboard, Win32 Paste Daemon)
+# ---------------------------------------------------------------------------
+
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.wintypes.UINT), ("dwTime", ctypes.wintypes.DWORD)]
+
+
+class Win32Bridge:
+    """Low-level Windows desktop integration: idle presence, clipboard, and SendInput paste."""
+
+    def __init__(self, script_dir: Path):
+        self.script_dir = script_dir
+        self.is_win = os.name == "nt"
+        self._lock = threading.Lock()
+        self._exe: Path | None = None
+        self._proc: subprocess.Popen | None = None
+
+    def idle_seconds(self) -> float | None:
+        if not self.is_win:
+            return None
+        try:
+            lii = _LASTINPUTINFO()
+            lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+            if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+                return None
+            tick = ctypes.windll.kernel32.GetTickCount64() & 0xFFFFFFFF
+            elapsed_ms = (tick - lii.dwTime) & 0xFFFFFFFF
+            return elapsed_ms / 1000.0
+        except Exception:
+            return None
+
+    def foreground_info(self) -> dict[str, Any]:
+        if not self.is_win:
+            return {"hwnd": 0, "pid": 0, "title": ""}
+        try:
+            u32 = ctypes.windll.user32
+            hwnd = u32.GetForegroundWindow()
+            if not hwnd:
+                return {"hwnd": 0, "pid": 0, "title": ""}
+            pid = ctypes.wintypes.DWORD(0)
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            length = u32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(min(length + 1, 256))
+            if length > 0:
+                u32.GetWindowTextW(hwnd, buf, len(buf))
+            return {"hwnd": int(hwnd), "pid": int(pid.value), "title": buf.value}
+        except Exception:
+            return {"hwnd": 0, "pid": 0, "title": ""}
+
+    def set_clipboard(self, text: str) -> bool:
+        """Write Unicode text directly to the Windows clipboard via Win32 API."""
+        if not self.is_win:
+            return False
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        u32.OpenClipboard.argtypes = [ctypes.wintypes.HWND]
+        u32.SetClipboardData.argtypes = [ctypes.wintypes.UINT, ctypes.wintypes.HANDLE]
+        u32.SetClipboardData.restype = ctypes.wintypes.HANDLE
+        k32.GlobalAlloc.argtypes = [ctypes.wintypes.UINT, ctypes.c_size_t]
+        k32.GlobalAlloc.restype = ctypes.wintypes.HGLOBAL
+        k32.GlobalLock.argtypes = [ctypes.wintypes.HGLOBAL]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [ctypes.wintypes.HGLOBAL]
+        k32.GlobalFree.argtypes = [ctypes.wintypes.HGLOBAL]
+
+        CF_UNICODETEXT = 13
+        GMEM_MOVEABLE = 0x0002
+        encoded = (text + "\0").encode("utf-16-le")
+
+        for _ in range(8):
+            if u32.OpenClipboard(None):
+                try:
+                    u32.EmptyClipboard()
+                    hmem = k32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+                    if not hmem:
+                        return False
+                    ptr = k32.GlobalLock(hmem)
+                    if not ptr:
+                        k32.GlobalFree(hmem)
+                        return False
+                    try:
+                        ctypes.memmove(ptr, encoded, len(encoded))
+                    finally:
+                        k32.GlobalUnlock(hmem)
+                    if not u32.SetClipboardData(CF_UNICODETEXT, hmem):
+                        k32.GlobalFree(hmem)
+                        return False
+                    return True
+                finally:
+                    u32.CloseClipboard()
+            time.sleep(0.02)
+        return False
+
+    def _find_or_compile_helper(self) -> Path | None:
+        if not self.is_win:
+            return None
+        if self._exe and self._exe.is_file():
+            return self._exe
+
+        # 1. Locate source .cs file
+        cs_candidates = [
+            self.script_dir / "pinespeak-live-input.cs",
+            self.script_dir.parent / "integrations" / "pinespeak-live-input.cs",
+            _localappdata_dir() / "PineBoxDesktop" / "runner" / "desktop" / "pinespeak-live-input.cs",
+        ]
+        source = next((p for p in cs_candidates if p.is_file()), None)
+
+        if source is not None:
+            tag = hashlib.sha256(source.read_bytes()).hexdigest()[:16]
+            # Check PineBox's already-compiled cache first, then PineLink's own cache
+            for cache_dir in (
+                _appdata_dir() / "pinebox-desktop" / "pinespeak-native",
+                pinelink_data_dir() / "native",
+            ):
+                exe = cache_dir / f"live-input-{tag}.exe"
+                if exe.is_file():
+                    self._exe = exe
+                    return exe
+
+            # Compile using built-in Windows .NET Framework csc.exe
+            windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+            fw = next(
+                (
+                    windir / "Microsoft.NET" / name / "v4.0.30319"
+                    for name in ("Framework64", "Framework")
+                    if (windir / "Microsoft.NET" / name / "v4.0.30319" / "csc.exe").is_file()
+                ),
+                None,
+            )
+            if fw:
+                out_dir = pinelink_data_dir() / "native"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                local_cs = out_dir / f"live-input-{tag}.cs"
+                exe = out_dir / f"live-input-{tag}.exe"
+                local_cs.write_bytes(source.read_bytes())
+                refs = [
+                    "System.Windows.Forms.dll",
+                    "System.Web.Extensions.dll",
+                    str(Path("WPF") / "UIAutomationClient.dll"),
+                    str(Path("WPF") / "UIAutomationTypes.dll"),
+                    str(Path("WPF") / "WindowsBase.dll"),
+                ]
+                cmd = [
+                    str(fw / "csc.exe"),
+                    "/nologo",
+                    "/target:exe",
+                    f"/out:{exe}",
+                    *[f"/reference:{fw / r}" for r in refs],
+                    str(local_cs),
+                ]
+                res = subprocess.run(
+                    cmd, capture_output=True, timeout=30,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if res.returncode == 0 and exe.is_file():
+                    self._exe = exe
+                    return exe
+
+        # Fallback: pick newest existing live-input-*.exe from PineBox cache
+        pb_native = _appdata_dir() / "pinebox-desktop" / "pinespeak-native"
+        if pb_native.is_dir():
+            exes = sorted(pb_native.glob("live-input-*.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if exes:
+                self._exe = exes[0]
+                return self._exe
+        return None
+
+    def _kill_daemon(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def _helper_request(self, body: dict[str, Any], timeout: float = 5.0) -> dict[str, Any]:
+        with self._lock:
+            exe = self._find_or_compile_helper()
+            if not exe:
+                return {"ok": False, "code": "helper_unavailable"}
+            payload = (json.dumps(body) + "\n").encode("utf-8")
+            # Try persistent --daemon first
+            for attempt in range(2):
+                if attempt == 0:
+                    try:
+                        if self._proc is None or self._proc.poll() is not None:
+                            self._proc = subprocess.Popen(
+                                [str(exe), "--daemon"],
+                                stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            )
+                        assert self._proc.stdin and self._proc.stdout
+                        self._proc.stdin.write(payload)
+                        self._proc.stdin.flush()
+                        line = self._proc.stdout.readline()
+                        if line:
+                            return json.loads(line.decode("utf-8", errors="replace").strip())
+                    except Exception:
+                        self._kill_daemon()
+                else:
+                    # One-shot fallback
+                    try:
+                        res = subprocess.run(
+                            [str(exe)],
+                            input=payload,
+                            capture_output=True,
+                            timeout=timeout,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        if res.returncode == 0 and res.stdout.strip():
+                            return json.loads(res.stdout.decode("utf-8", errors="replace").strip())
+                    except Exception:
+                        pass
+            return {"ok": False, "code": "helper_failed"}
+
+    def probe_paste_target(self) -> dict[str, Any]:
+        return self._helper_request({"op": "probe_paste"}, timeout=4.0)
+
+    def insert_text(self, text: str) -> dict[str, Any]:
+        """Probe active foreground window and paste text directly into it."""
+        probe = self.probe_paste_target()
+        if not (probe.get("ok") and probe.get("editable") and probe.get("target")):
+            return {"ok": False, "code": probe.get("code", "no_text_field")}
+        return self._helper_request({"op": "paste", "target": probe["target"], "text": text}, timeout=8.0)
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_daemon()
+
+
+# ---------------------------------------------------------------------------
+# Spark HTTP Client (Keep-Alive Thread-Safe)
+# ---------------------------------------------------------------------------
+
+class SparkClient:
+    """Thread-safe keep-alive HTTP client for Spark Agent / PineSpeak API."""
+
+    def __init__(self, base_url: str, api_key: str, prefix: str = "/api/pinespeak"):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.prefix = prefix.rstrip("/")
+        self._tls = threading.local()
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url)
+
+    def _conn(self, timeout: float) -> tuple[http.client.HTTPConnection, str]:
+        parsed = urllib.parse.urlsplit(self.base_url)
+        scheme = parsed.scheme or "http"
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if scheme == "https" else 80)
+        key = (scheme, host, port)
+        cached = getattr(self._tls, "conn", None)
+        if cached and getattr(self._tls, "key", None) == key:
+            cached.timeout = timeout
+            return cached, parsed.path.rstrip("/")
+        if cached:
+            try:
+                cached.close()
+            except Exception:
+                pass
+        if scheme == "https":
+            conn: http.client.HTTPConnection = http.client.HTTPSConnection(host, port, timeout=timeout)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        self._tls.conn = conn
+        self._tls.key = key
+        return conn, parsed.path.rstrip("/")
+
+    def _reset_conn(self) -> None:
+        cached = getattr(self._tls, "conn", None)
+        self._tls.conn = None
+        if cached:
+            try:
+                cached.close()
+            except Exception:
+                pass
+
+    def request(
+        self,
+        method: str,
+        route: str,
+        body: dict[str, Any] | None = None,
+        timeout: float = 8.0,
+        raw_path: bool = False,
+    ) -> tuple[int, dict[str, Any]]:
+        if not self.configured:
+            return 503, {"detail": "Spark connection is not configured."}
+        full_route = route if raw_path else (self.prefix + route)
+        headers = {"Accept": "application/json", "Connection": "keep-alive"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        last_err = None
+        for attempt in range(2):
+            try:
+                conn, base_path = self._conn(timeout)
+                conn.request(method, base_path + full_route, body=payload, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = resp.status
+                try:
+                    data = json.loads(raw.decode("utf-8")) if raw else {}
+                except Exception:
+                    data = {"raw": raw.decode("utf-8", errors="replace")[:500]}
+                if not isinstance(data, dict):
+                    data = {"data": data}
+                return status, data
+            except (http.client.HTTPException, OSError, socket.timeout) as exc:
+                last_err = exc
+                self._reset_conn()
+                if attempt == 0:
+                    continue
+        return 503, {"detail": f"Spark unreachable: {last_err}"}
+
+    def get(self, route: str, timeout: float = 8.0) -> tuple[int, dict[str, Any]]:
+        return self.request("GET", route, None, timeout=timeout)
+
+    def post(self, route: str, body: dict[str, Any] | None = None, timeout: float = 8.0) -> tuple[int, dict[str, Any]]:
+        return self.request("POST", route, body if body is not None else {}, timeout=timeout)
+
+
+# ---------------------------------------------------------------------------
+# Local ASR Engine Manager (Multi-Provider + Warm Pre-Initialized ONNX)
+# ---------------------------------------------------------------------------
+
+class LocalAsrManager:
+    """Keeps the fastest local transcription model warm in memory 24/7."""
+
+    def __init__(self, script_dir: Path, config: dict[str, Any]):
+        self.script_dir = script_dir
+        self.config = config
+        self.ready = False
+        self.loading = False
+        self.model: str | None = None
+        self.provider: str | None = None
+        self.execution_providers: list[str] = []
+        self.discovered_models: list[dict[str, Any]] = []
+        self.load_ms: float = 0.0
+        self.ms_per_audio_sec: float = 240.0
+        self.transcriptions_count: int = 0
+        self.last_elapsed_ms: float = 0.0
+        self.error: str | None = None
+        self._engine: Any = None
+        self._infer_lock = threading.Lock()
+
+    def _import_local_asr_module(self):
+        import importlib.util
+
+        candidates = [
+            self.script_dir / "pinespeak-local-asr.py",
+            self.script_dir.parent / "integrations" / "pinespeak-local-asr.py",
+            _localappdata_dir() / "PineBoxDesktop" / "runner" / "desktop" / "pinespeak-local-asr.py",
+        ]
+        mod_path = next((p for p in candidates if p.is_file()), None)
+        if mod_path is None:
+            return None
+        spec = importlib.util.spec_from_file_location("pinespeak_local_asr", str(mod_path))
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def discover_all(self) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        mod = self._import_local_asr_module()
+        if mod is not None:
+            spec = mod.discover_local_model()
+            if spec:
+                found.append({
+                    "provider": spec["provider"],
+                    "model": spec["model"],
+                    "engine": spec["engine"],
+                    "dir": spec["dir"],
+                })
+        # Check optional faster-whisper offering
+        try:
+            import faster_whisper  # noqa: F401
+            found.append({"provider": "faster-whisper", "model": "faster-whisper/small.en", "engine": "ctranslate2"})
+        except Exception:
+            pass
+        if self.config.get("local_asr_url"):
+            found.append({"provider": "http", "model": self.config["local_asr_url"], "engine": "http-asr"})
+        self.discovered_models = found
+        return found
+
+    def load_sync(self) -> bool:
+        if not self.config.get("local_asr_enabled", True):
+            self.error = "disabled_by_config"
+            return False
+        self.loading = True
+        self.error = None
+        try:
+            self.discover_all()
+            mod = self._import_local_asr_module()
+            if mod is None:
+                self.error = "local_asr_module_missing"
+                return False
+            spec = mod.discover_local_model()
+            if not spec:
+                self.error = "no_local_model_installed"
+                return False
+            t0 = time.perf_counter()
+            engine = mod.ParakeetTDT(spec)
+            # Warm up ONNX runtime buffers & thread pool with 0.3s silence so
+            # the very first real pendant utterance runs at peak speed!
+            try:
+                import numpy as np
+                engine._transcribe_chunk(np.zeros(4800, dtype=np.float32))
+            except Exception:
+                pass
+            self.load_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            self._engine = engine
+            self.model = spec["model"]
+            self.provider = spec["provider"]
+            try:
+                self.execution_providers = list(engine.enc.get_providers())
+            except Exception:
+                self.execution_providers = ["CPUExecutionProvider"]
+            self.ready = True
+            log.info(
+                "PineLink local ASR ready: model=%s providers=%s load_ms=%.1f",
+                self.model, self.execution_providers, self.load_ms,
+            )
+            return True
+        except Exception as exc:
+            self.error = str(exc)[:240]
+            log.warning("PineLink local ASR load failed: %s", self.error)
+            return False
+        finally:
+            self.loading = False
+
+    def transcribe_bytes(self, data: bytes) -> dict[str, Any]:
+        if not self.ready or self._engine is None:
+            return {"ok": False, "error": self.error or "local_asr_not_ready"}
+        with self._infer_lock:
+            res = self._engine.transcribe_bytes(data)
+        if res.get("ok"):
+            self.transcriptions_count += 1
+            self.last_elapsed_ms = float(res.get("elapsed_ms") or 0.0)
+            rate = res.get("ms_per_audio_sec")
+            if isinstance(rate, (int, float)) and rate > 0:
+                self.ms_per_audio_sec = round(self.ms_per_audio_sec * 0.5 + float(rate) * 0.5, 1)
+        return res
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "ready": self.ready,
+            "loading": self.loading,
+            "model": self.model,
+            "provider": self.provider,
+            "execution_providers": self.execution_providers,
+            "load_ms": self.load_ms,
+            "ms_per_audio_sec": self.ms_per_audio_sec,
+            "transcriptions_count": self.transcriptions_count,
+            "last_elapsed_ms": self.last_elapsed_ms,
+            "discovered_models": self.discovered_models,
+            "error": self.error,
+        }
+
+
+# ---------------------------------------------------------------------------
+# SSE Event Hub
+# ---------------------------------------------------------------------------
+
+class EventHub:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subs: list[queue.Queue] = []
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=128)
+        with self._lock:
+            self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+    def publish(self, event: str, payload: dict[str, Any]) -> None:
+        item = {"event": event, "at": time.time(), "data": payload}
+        with self._lock:
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait(item)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(item)
+                except Exception:
+                    pass
+
+
+# ---------------------------------------------------------------------------
+# Core PineLink Service Orchestrator
+# ---------------------------------------------------------------------------
+
+class PineLinkService:
+    def __init__(self, script_dir: Path, config: dict[str, Any]):
+        self.script_dir = script_dir
+        self.config = config
+        self.client_instance = load_client_instance()
+        self.started_at = time.time()
+        self.spark = SparkClient(
+            config.get("spark_url", ""),
+            config.get("api_key", ""),
+            config.get("api_prefix", "/api/pinespeak"),
+        )
+        self.win32 = Win32Bridge(script_dir)
+        self.asr = LocalAsrManager(script_dir, config)
+        self.events = EventHub()
+        self._stop = threading.Event()
+
+        # PineBox Desktop handoff state
+        self._state_lock = threading.Lock()
+        self.pinebox_heartbeat_at: float = 0.0
+        self.pinebox_active: bool = False
+        self.pinebox_busy: bool = False
+        self.pinebox_client_instance: str | None = None
+
+        # Standalone Live Link state (active when PineBox is closed)
+        self.standalone_enabled: bool = bool(config.get("standalone_live_link", True))
+        self.lease_id: str | None = None
+        self.lease_cursor: int = 0
+        self.lease_state: str = "idle"
+        self.lease_busy: bool = False
+        self.last_heartbeat_at: float = 0.0
+        self.last_claim_at: float = 0.0
+        self.last_transcript: dict[str, Any] | None = None
+        self.user_was_idle: bool = False
+        self.transferred_away_at: float = 0.0
+
+        self._threads: list[threading.Thread] = []
+
+    @property
+    def effective_client_instance(self) -> str:
+        with self._state_lock:
+            return self.pinebox_client_instance or self.client_instance
+
+    @property
+    def pinebox_connected(self) -> bool:
+        with self._state_lock:
+            return (time.time() - self.pinebox_heartbeat_at) < 12.0
+
+    def note_pinebox_heartbeat(self, data: dict[str, Any]) -> dict[str, Any]:
+        cid = data.get("client_instance")
+        yield_lease = None
+        with self._state_lock:
+            self.pinebox_heartbeat_at = time.time()
+            self.pinebox_active = bool(data.get("active", True))
+            self.pinebox_busy = bool(data.get("busy", False))
+            if isinstance(cid, str) and re.fullmatch(r"[A-Za-z0-9_-]{16,128}", cid):
+                self.pinebox_client_instance = cid
+            if self.lease_id:
+                yield_lease = self.lease_id
+                self.lease_id = None
+                self.lease_state = "delegated_to_pinebox"
+                self.lease_busy = False
+        if yield_lease:
+            # Cleanly yield standalone lease so PineBox can own Live Link UI
+            self.spark.post(f"/button-link/{yield_lease}/stop", {"keep_wanted": True}, timeout=3.0)
+            self.events.publish("status", {"mode": "delegated_to_pinebox"})
+        return {
+            "ok": True,
+            "service": SERVICE_NAME,
+            "asr_ready": self.asr.ready,
+            "model": self.asr.model,
+            "ms_per_audio_sec": self.asr.ms_per_audio_sec,
+        }
+
+    def start_background_workers(self) -> None:
+        for name, target in (
+            ("pinelink-asr-loader", self._asr_loader_and_worker),
+            ("pinelink-standalone-link", self._standalone_live_link_loop),
+        ):
+            t = threading.Thread(target=target, name=name, daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def stop(self) -> None:
+        self._stop.set()
+        lease = None
+        with self._state_lock:
+            lease = self.lease_id
+            self.lease_id = None
+        if lease and self.spark.configured:
+            try:
+                self.spark.post(f"/button-link/{lease}/stop", {"keep_wanted": True}, timeout=2.0)
+            except Exception:
+                pass
+        if self.spark.configured and self.asr.ready:
+            try:
+                self.spark.post("/local-asr/register", {
+                    "client_instance": self.effective_client_instance,
+                    "available": False,
+                }, timeout=2.0)
+            except Exception:
+                pass
+        self.win32.close()
+
+    # -- Local ASR Spark Worker Loop ---------------------------------------
+
+    def _asr_loader_and_worker(self) -> None:
+        if not self.asr.load_sync():
+            log.info("PineLink running without local ONNX model (Spark fallback mode): %s", self.asr.error)
+            return
+        self.events.publish("local_asr.ready", self.asr.snapshot())
+
+        last_reg = 0.0
+        while not self._stop.is_set():
+            if not self.spark.configured:
+                self._stop.wait(2.0)
+                continue
+            now = time.time()
+            cid = self.effective_client_instance
+            if now - last_reg >= 8.0:
+                status, _ = self.spark.post("/local-asr/register", {
+                    "client_instance": cid,
+                    "available": True,
+                    "model": self.asr.model,
+                    "ms_per_audio_sec": self.asr.ms_per_audio_sec,
+                }, timeout=4.0)
+                if status == 200:
+                    last_reg = now
+
+            with self._state_lock:
+                busy = self.pinebox_busy or self.lease_busy
+                active = self.pinebox_active or (self.lease_id is not None) or ((self.win32.idle_seconds() or 99) < 30)
+
+            delay = 0.04 if busy else (0.18 if active else 0.9)
+            try:
+                status, res = self.spark.post("/local-asr/poll", {"client_instance": cid}, timeout=4.0)
+                if status == 200 and res.get("job_id") and res.get("audio_b64"):
+                    raw = base64.b64decode(res["audio_b64"])
+                    out = self.asr.transcribe_bytes(raw)
+                    if out.get("ok"):
+                        self.spark.post("/local-asr/submit", {
+                            "client_instance": cid,
+                            "job_id": res["job_id"],
+                            "recording_id": res["recording_id"],
+                            "text": str(out.get("text") or ""),
+                            "model": str(out.get("model") or self.asr.model or "handy/local"),
+                            "elapsed_ms": float(out.get("elapsed_ms") or 0.0),
+                            "ms_per_audio_sec": float(out.get("ms_per_audio_sec") or self.asr.ms_per_audio_sec),
+                        }, timeout=5.0)
+                        self.events.publish("local_asr.transcribed", {
+                            "job_id": res["job_id"],
+                            "recording_id": res["recording_id"],
+                            "chars": len(str(out.get("text") or "")),
+                            "elapsed_ms": out.get("elapsed_ms"),
+                            "model": out.get("model"),
+                        })
+                        delay = 0.05
+            except Exception as exc:
+                log.debug("local-asr poll error: %s", exc)
+                delay = 1.5
+            self._stop.wait(delay)
+
+    # -- Standalone Pendant Live Link Loop (when PineBox Desktop is closed) --
+
+    def enable_standalone_live_link(self) -> dict[str, Any]:
+        if not self.spark.configured:
+            return {"ok": False, "error": "spark_not_configured"}
+        if self.pinebox_connected:
+            return {"ok": True, "state": "delegated_to_pinebox", "note": "PineBox Desktop currently manages Live Link."}
+        with self._state_lock:
+            self.standalone_enabled = True
+            if self.lease_id:
+                return {"ok": True, "lease_id": self.lease_id, "state": self.lease_state}
+        cid = self.effective_client_instance
+        self.spark.post("/button-link/claim", {"client_instance": cid}, timeout=4.0)
+        status, res = self.spark.post("/button-link/start", {
+            "client_instance": cid,
+            "silence_seconds": float(self.config.get("silence_seconds") or 1.5),
+        }, timeout=5.0)
+        if status == 200 and res.get("id"):
+            with self._state_lock:
+                self.lease_id = res["id"]
+                self.lease_cursor = 0
+                self.lease_state = str(res.get("state") or "armed")
+                self.last_heartbeat_at = time.time()
+            self.events.publish("status", {"state": self.lease_state, "standalone": True})
+            return {"ok": True, "lease_id": res["id"], "state": self.lease_state}
+        return {"ok": False, "status": status, "detail": res.get("detail") or "Could not arm Live Link."}
+
+    def disable_standalone_live_link(self, keep_wanted: bool = False) -> dict[str, Any]:
+        with self._state_lock:
+            if not keep_wanted:
+                self.standalone_enabled = False
+            lease = self.lease_id
+            self.lease_id = None
+            self.lease_state = "disabled"
+            self.lease_busy = False
+        if lease and self.spark.configured:
+            self.spark.post(f"/button-link/{lease}/stop", {"keep_wanted": keep_wanted}, timeout=4.0)
+        self.events.publish("status", {"state": "disabled", "standalone": False})
+        return {"ok": True, "state": "disabled"}
+
+    def _standalone_live_link_loop(self) -> None:
+        # Give PineBox a short grace period on startup before claiming standalone
+        self._stop.wait(4.0)
+        while not self._stop.is_set():
+            if not self.spark.configured:
+                self._stop.wait(3.0)
+                continue
+
+            if self.pinebox_connected:
+                self._stop.wait(1.0)
+                continue
+
+            if not self.standalone_enabled:
+                self._stop.wait(1.0)
+                continue
+
+            with self._state_lock:
+                lease = self.lease_id
+                cursor = self.lease_cursor
+
+            if not lease:
+                idle = self.win32.idle_seconds()
+                now = time.time()
+                if idle is not None and idle >= 3.0:
+                    self.user_was_idle = True
+                if (idle is None or idle <= 2.0) and (now - self.last_claim_at >= 3.0) and (now - self.transferred_away_at >= 4.0):
+                    self.last_claim_at = now
+                    status, claim = self.spark.post("/button-link/claim", {"client_instance": self.effective_client_instance}, timeout=4.0)
+                    if status == 200 and claim.get("claimed") and (claim.get("take_over") or self.standalone_enabled):
+                        self.user_was_idle = False
+                        self.enable_standalone_live_link()
+                self._stop.wait(0.8)
+                continue
+
+            # Renew heartbeat every 5s
+            now = time.time()
+            if now - self.last_heartbeat_at >= 5.0:
+                hb_status, hb = self.spark.post(f"/button-link/{lease}/heartbeat", {}, timeout=4.0)
+                if hb_status != 200 or hb.get("closed"):
+                    with self._state_lock:
+                        self.lease_id = None
+                        self.lease_busy = False
+                        self.lease_state = "disabled"
+                    if hb.get("reason") == "transferred":
+                        self.transferred_away_at = time.time()
+                    self._stop.wait(1.0)
+                    continue
+                self.last_heartbeat_at = now
+
+            # Poll button-link events
+            ev_status, page = self.spark.get(f"/button-link/{lease}/events?after={cursor}", timeout=4.0)
+            if ev_status != 200 or page.get("closed"):
+                with self._state_lock:
+                    self.lease_id = None
+                    self.lease_busy = False
+                    self.lease_state = "disabled"
+                if page.get("reason") == "transferred":
+                    self.transferred_away_at = time.time()
+                self._stop.wait(1.0)
+                continue
+
+            next_cursor = max(cursor, int(page.get("next_cursor") or 0))
+            new_state = str(page.get("state") or self.lease_state)
+            with self._state_lock:
+                self.lease_cursor = next_cursor
+                self.lease_state = new_state
+                self.lease_busy = new_state in ("recording", "processing")
+
+            for ev in page.get("items") or []:
+                ev_name = ev.get("event")
+                payload = ev.get("payload") or {}
+                if ev_name in ("recording.started", "recording.stopped", "processing", "history.requested"):
+                    if ev_name in ("recording.started", "recording.stopped", "processing"):
+                        with self._state_lock:
+                            self.lease_busy = True
+                    if ev_name == "history.requested":
+                        # Trigger fast Page-1 sync on double-tap even in standalone mode!
+                        self.spark.post("/sync", {}, timeout=3.0)
+                    self.events.publish(ev_name, payload)
+                elif ev_name == "transcript.final":
+                    with self._state_lock:
+                        self.lease_busy = False
+                    text = str(payload.get("text") or "").strip()
+                    if text:
+                        delivery = "clipboard"
+                        if not payload.get("clipboard_only"):
+                            res = self.win32.insert_text(text + " ")
+                            if res.get("ok"):
+                                delivery = "inserted"
+                            else:
+                                self.win32.set_clipboard(text)
+                        else:
+                            self.win32.set_clipboard(text)
+                        self.last_transcript = {
+                            "at": time.time(),
+                            "session_id": payload.get("session_id"),
+                            "recording_id": payload.get("recording_id"),
+                            "text": text,
+                            "delivery": delivery,
+                        }
+                        self.events.publish("transcript.final", self.last_transcript)
+
+            self._stop.wait(0.15)
+
+    # -- Public Status -----------------------------------------------------
+
+    def status_payload(self) -> dict[str, Any]:
+        pb_connected = self.pinebox_connected
+        with self._state_lock:
+            mode = "pinebox_shared" if pb_connected else ("standalone_armed" if self.lease_id else "standalone_idle")
+            lease_state = "delegated_to_pinebox" if pb_connected else self.lease_state
+            lease_active = bool(self.lease_id)
+        return {
+            "ok": True,
+            "service": SERVICE_NAME,
+            "version": SERVICE_VERSION,
+            "pid": os.getpid(),
+            "uptime_seconds": round(time.time() - self.started_at, 1),
+            "listen": f"http://{self.config['host']}:{self.config['port']}",
+            "client_instance": self.effective_client_instance,
+            "spark_configured": self.spark.configured,
+            "spark_url": self.spark.base_url,
+            "pinebox_connected": pb_connected,
+            "mode": mode,
+            "standalone_live_link": self.standalone_enabled,
+            "live_link_active": lease_active,
+            "live_link_state": lease_state,
+            "idle_seconds": self.win32.idle_seconds(),
+            "local_asr": self.asr.snapshot(),
+            "last_transcript": self.last_transcript,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Local HTTP + SSE Server (127.0.0.1:8189)
+# ---------------------------------------------------------------------------
+
+def make_handler(service: PineLinkService):
+    class PineLinkHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            log.debug("%s - %s", self.address_string(), fmt % args)
+
+        def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_body(self, limit: int = 32 * 1024 * 1024) -> bytes:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0:
+                return b""
+            if length > limit:
+                raise ValueError("Payload too large")
+            return self.rfile.read(length)
+
+        def _read_json(self) -> dict[str, Any]:
+            raw = self._read_body()
+            if not raw:
+                return {}
+            val = json.loads(raw.decode("utf-8"))
+            if not isinstance(val, dict):
+                raise ValueError("JSON object expected")
+            return val
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path.rstrip("/") or "/"
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if path in ("/", "/health"):
+                self._send_json({
+                    "ok": True,
+                    "service": SERVICE_NAME,
+                    "version": SERVICE_VERSION,
+                    "ready": service.asr.ready,
+                    "loading": service.asr.loading,
+                    "model": service.asr.model,
+                    "provider": service.asr.provider,
+                    "execution_providers": service.asr.execution_providers,
+                    "ms_per_audio_sec": service.asr.ms_per_audio_sec,
+                    "pinebox_connected": service.pinebox_connected,
+                    "spark_configured": service.spark.configured,
+                    "live_link_state": "delegated_to_pinebox" if service.pinebox_connected else service.lease_state,
+                })
+                return
+
+            if path == "/status":
+                payload = service.status_payload()
+                if service.spark.configured:
+                    st, dev = service.spark.get("/devices", timeout=3.0)
+                    if st == 200:
+                        payload["clip"] = dev
+                self._send_json(payload)
+                return
+
+            if path == "/models":
+                self._send_json({
+                    "ok": True,
+                    "active_model": service.asr.model,
+                    "execution_providers": service.asr.execution_providers,
+                    "models": service.asr.discover_all(),
+                })
+                return
+
+            if path == "/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                sub = service.events.subscribe()
+                try:
+                    hello = f"event: status\ndata: {json.dumps(service.status_payload())}\n\n".encode("utf-8")
+                    self.wfile.write(hello)
+                    self.wfile.flush()
+                    while not service._stop.is_set():
+                        try:
+                            item = sub.get(timeout=15.0)
+                            msg = f"event: {item['event']}\ndata: {json.dumps(item['data'], ensure_ascii=False)}\n\n".encode("utf-8")
+                            self.wfile.write(msg)
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    service.events.unsubscribe(sub)
+                return
+
+            if path == "/history":
+                limit = qs.get("limit", ["30"])[0]
+                offset = qs.get("offset", ["0"])[0]
+                q = qs.get("q", [""])[0]
+                route = f"/history?limit={urllib.parse.quote(limit)}&offset={urllib.parse.quote(offset)}&q={urllib.parse.quote(q)}"
+                st, data = service.spark.get(route, timeout=8.0)
+                self._send_json(data, st)
+                return
+
+            m = re.fullmatch(r"/history/((?:recording|capture):[A-Za-z0-9_-]{1,80})", path)
+            if m:
+                st, data = service.spark.get(f"/history/{urllib.parse.quote(m.group(1))}", timeout=8.0)
+                self._send_json(data, st)
+                return
+
+            if path == "/tags":
+                st, data = service.spark.get("/tags", timeout=5.0)
+                self._send_json(data, st)
+                return
+
+            self._send_json({"ok": False, "error": "not_found"}, 404)
+
+        def do_POST(self) -> None:
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path.rstrip("/") or "/"
+
+            try:
+                if path == "/pinebox/heartbeat":
+                    body = self._read_json()
+                    self._send_json(service.note_pinebox_heartbeat(body))
+                    return
+
+                if path == "/transcribe":
+                    ctype = (self.headers.get("Content-Type") or "").lower()
+                    if "application/json" in ctype or not ctype:
+                        body = self._read_json()
+                        if body.get("audio_b64"):
+                            audio = base64.b64decode(body["audio_b64"])
+                        elif body.get("file_path"):
+                            p = Path(str(body["file_path"]))
+                            if not p.is_file():
+                                self._send_json({"ok": False, "error": "file_not_found"}, 404)
+                                return
+                            audio = p.read_bytes()
+                        else:
+                            self._send_json({"ok": False, "error": "provide_audio_b64_or_file_path"}, 400)
+                            return
+                    else:
+                        audio = self._read_body()
+                    res = service.asr.transcribe_bytes(audio)
+                    self._send_json(res, 200 if res.get("ok") else 503)
+                    return
+
+                if path == "/sync":
+                    st, data = service.spark.post("/sync", {}, timeout=8.0)
+                    self._send_json(data, st)
+                    return
+
+                if path == "/live-link/enable":
+                    res = service.enable_standalone_live_link()
+                    self._send_json(res, 200 if res.get("ok") else 503)
+                    return
+
+                if path == "/live-link/disable":
+                    body = self._read_json()
+                    res = service.disable_standalone_live_link(keep_wanted=bool(body.get("keep_wanted")))
+                    self._send_json(res)
+                    return
+
+                if path == "/live-link/claim":
+                    st, data = service.spark.post("/button-link/claim", {"client_instance": service.effective_client_instance}, timeout=5.0)
+                    self._send_json(data, st)
+                    return
+
+                if path == "/insert":
+                    body = self._read_json()
+                    text = str(body.get("text") or "")
+                    if not text.strip():
+                        self._send_json({"ok": False, "error": "empty_text"}, 400)
+                        return
+                    res = service.win32.insert_text(text)
+                    self._send_json(res, 200 if res.get("ok") else 409)
+                    return
+
+                if path == "/clipboard":
+                    body = self._read_json()
+                    text = str(body.get("text") or "")
+                    if not text:
+                        self._send_json({"ok": False, "error": "empty_text"}, 400)
+                        return
+                    ok = service.win32.set_clipboard(text)
+                    self._send_json({"ok": ok, "chars": len(text)}, 200 if ok else 500)
+                    return
+
+                if path == "/tags":
+                    body = self._read_json()
+                    st, data = service.spark.post("/tags", body, timeout=5.0)
+                    self._send_json(data, st)
+                    return
+
+                m = re.fullmatch(r"/history/((?:recording|capture):[A-Za-z0-9_-]{1,80})/(copy|insert|tags|delete)", path)
+                if m:
+                    hid, action = m.group(1), m.group(2)
+                    if action == "tags":
+                        body = self._read_json()
+                        st, data = service.spark.post(f"/history/{urllib.parse.quote(hid)}/tags", body, timeout=5.0)
+                        self._send_json(data, st)
+                        return
+                    if action == "delete":
+                        st, data = service.spark.post(f"/history/{urllib.parse.quote(hid)}/delete", {}, timeout=5.0)
+                        self._send_json(data, st)
+                        return
+                    st, item = service.spark.get(f"/history/{urllib.parse.quote(hid)}", timeout=8.0)
+                    if st != 200 or not isinstance(item.get("text"), str) or not item["text"].strip():
+                        self._send_json({"ok": False, "error": "transcript_unavailable"}, 404 if st == 404 else 409)
+                        return
+                    if action == "copy":
+                        ok = service.win32.set_clipboard(item["text"])
+                        self._send_json({"ok": ok, "id": hid, "chars": len(item["text"])}, 200 if ok else 500)
+                        return
+                    if action == "insert":
+                        res = service.win32.insert_text(item["text"])
+                        self._send_json({"ok": bool(res.get("ok")), "id": hid, **res}, 200 if res.get("ok") else 409)
+                        return
+
+                self._send_json({"ok": False, "error": "not_found"}, 404)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:
+                log.exception("PineLink HTTP POST error on %s", path)
+                self._send_json({"ok": False, "error": str(exc)[:200]}, 500)
+
+    return PineLinkHandler
+
+
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def main() -> int:
+    log_dir = pinelink_data_dir()
+    log_file = log_dir / "pinelink.log"
+    handlers: list[logging.Handler] = [logging.FileHandler(log_file, encoding="utf-8")]
+    if "--foreground" in sys.argv or sys.stdout is not None:
+        try:
+            handlers.append(logging.StreamHandler(sys.stdout))
+        except Exception:
+            pass
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=handlers,
+    )
+
+    cfg = load_config()
+    host, port = str(cfg["host"]), int(cfg["port"])
+    script_dir = Path(__file__).resolve().parent
+    service = PineLinkService(script_dir, cfg)
+    server = ReusableThreadingHTTPServer((host, port), make_handler(service))
+
+    # Write PID + endpoint discovery file so any Windows app can locate PineLink
+    runtime_file = log_dir / "runtime.json"
+    try:
+        runtime_file.write_text(
+            json.dumps({
+                "service": SERVICE_NAME,
+                "version": SERVICE_VERSION,
+                "pid": os.getpid(),
+                "url": f"http://{host}:{port}",
+                "started_at": time.time(),
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+    log.info("Starting %s v%s on http://%s:%d (spark=%s)", SERVICE_NAME, SERVICE_VERSION, host, port, cfg.get("spark_url") or "<unconfigured>")
+    service.start_background_workers()
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        log.info("Stopping %s", SERVICE_NAME)
+        service.stop()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

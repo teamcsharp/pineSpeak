@@ -1,7 +1,38 @@
 'use strict';
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+
+function httpJson(baseUrl, method, route, body = null, timeoutMs = 1500) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try { parsed = new URL(route, baseUrl); } catch (err) { return reject(err); }
+    const payload = body !== null ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+    const req = http.request({
+      hostname: parsed.hostname,
+      port: parsed.port || 80,
+      path: parsed.pathname + parsed.search,
+      method,
+      headers: payload
+        ? { 'Content-Type': 'application/json', 'Content-Length': payload.length, Accept: 'application/json' }
+        : { Accept: 'application/json' },
+      timeout: timeoutMs,
+    }, res => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { if (raw.length < 200000) raw += chunk; });
+      res.on('end', () => {
+        try { resolve({ status: res.statusCode || 0, data: raw ? JSON.parse(raw) : {} }); }
+        catch { resolve({ status: res.statusCode || 0, data: {} }); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(Error('timeout')); });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
 
 function createLocalAsr({
   post,
@@ -10,6 +41,7 @@ function createLocalAsr({
   isBusy = () => false,
   scriptPath = path.join(__dirname, 'pinespeak-local-asr.py'),
   pythonBin = process.platform === 'win32' ? 'python' : 'python3',
+  pineLinkUrl = process.env.PINELINK_URL || 'http://127.0.0.1:8189',
   diagnostic = () => {},
 }) {
   let closed = false;
@@ -17,6 +49,9 @@ function createLocalAsr({
   let ready = false;
   let model = null;
   let msPerAudioSec = 250;
+  let delegatedToPineLink = false;
+  let pineLinkFailures = 0;
+  let pineLinkTimer = null;
   let proc = null;
   let buf = '';
   let pending = null;
@@ -33,7 +68,7 @@ function createLocalAsr({
   function killProc(reason = 'stopped') {
     const p = proc;
     proc = null;
-    ready = false;
+    if (!delegatedToPineLink) ready = false;
     buf = '';
     const wait = pending;
     pending = null;
@@ -43,8 +78,73 @@ function createLocalAsr({
     }
   }
 
+  function clearEmbeddedTimers() {
+    if (pollTimer) clearTimeout(pollTimer);
+    if (registerTimer) clearInterval(registerTimer);
+    pollTimer = registerTimer = null;
+  }
+
+  async function heartbeatPineLink() {
+    if (closed || !pineLinkUrl) return false;
+    try {
+      const res = await httpJson(pineLinkUrl, 'POST', '/pinebox/heartbeat', {
+        client_instance: clientInstance,
+        active: Boolean(isActive()),
+        busy: Boolean(isBusy()),
+      }, 1500);
+      if (res.status === 200 && res.data && res.data.ok === true && res.data.service === 'pineLink') {
+        const wasDelegated = delegatedToPineLink;
+        delegatedToPineLink = true;
+        pineLinkFailures = 0;
+        available = true;
+        ready = Boolean(res.data.asr_ready);
+        if (res.data.model) model = res.data.model;
+        if (Number.isFinite(res.data.ms_per_audio_sec) && res.data.ms_per_audio_sec > 0) {
+          msPerAudioSec = res.data.ms_per_audio_sec;
+        }
+        if (!wasDelegated) {
+          // Stop any embedded Python worker so PineLink owns the single warm ONNX instance.
+          clearEmbeddedTimers();
+          killProc('delegated_to_pinelink');
+          trace('local_asr_delegated_pinelink', { model, asr_ready: ready });
+        }
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function schedulePineLinkLoop(ms = 2000) {
+    if (pineLinkTimer) clearTimeout(pineLinkTimer);
+    pineLinkTimer = null;
+    if (closed || !pineLinkUrl) return;
+    pineLinkTimer = setTimeout(async () => {
+      pineLinkTimer = null;
+      if (closed) return;
+      const ok = await heartbeatPineLink();
+      if (ok) {
+        schedulePineLinkLoop(isBusy() ? 500 : 2000);
+        return;
+      }
+      if (delegatedToPineLink) {
+        pineLinkFailures++;
+        if (pineLinkFailures >= 3) {
+          delegatedToPineLink = false;
+          ready = false;
+          trace('local_asr_pinelink_lost', {});
+          probeAndStartEmbedded();
+        }
+        schedulePineLinkLoop(2000);
+      } else {
+        // Re-check periodically in case PineLink service starts later.
+        schedulePineLinkLoop(10000);
+      }
+    }, ms);
+    pineLinkTimer?.unref?.();
+  }
+
   function startDaemon() {
-    if (closed || !available || proc || !fs.existsSync(scriptPath)) return;
+    if (closed || delegatedToPineLink || !available || proc || !fs.existsSync(scriptPath)) return;
     const p = spawn(pythonBin, [scriptPath, '--daemon'], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -111,7 +211,7 @@ function createLocalAsr({
   }
 
   async function register() {
-    if (closed || !ready || !model) return;
+    if (closed || delegatedToPineLink || !ready || !model) return;
     try {
       await post('/api/pinespeak/local-asr/register', {
         client_instance: clientInstance,
@@ -125,7 +225,7 @@ function createLocalAsr({
   function schedulePoll(ms) {
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = null;
-    if (closed || !ready) return;
+    if (closed || delegatedToPineLink || !ready) return;
     pollTimer = setTimeout(() => {
       pollTimer = null;
       pollOnce().catch(() => {});
@@ -134,13 +234,13 @@ function createLocalAsr({
   }
 
   async function pollOnce() {
-    if (closed || !ready || polling) return;
+    if (closed || delegatedToPineLink || !ready || polling) return;
     polling = true;
     let nextDelay = isBusy() ? 75 : isActive() ? 350 : 1500;
     try {
       if (!isActive() && !isBusy()) return;
       const res = await post('/api/pinespeak/local-asr/poll', { client_instance: clientInstance });
-      if (closed || !res || !res.job_id || !res.audio_b64) return;
+      if (closed || delegatedToPineLink || !res || !res.job_id || !res.audio_b64) return;
       nextDelay = 150;
       const out = await transcribeBase64(res.audio_b64, 25000);
       if (closed || !out || out.ok !== true) return;
@@ -161,12 +261,12 @@ function createLocalAsr({
       nextDelay = 1500;
     } finally {
       polling = false;
-      if (!closed && ready) schedulePoll(nextDelay);
+      if (!closed && !delegatedToPineLink && ready) schedulePoll(nextDelay);
     }
   }
 
-  function probeAndStart() {
-    if (closed || !fs.existsSync(scriptPath)) return;
+  function probeAndStartEmbedded() {
+    if (closed || delegatedToPineLink || !fs.existsSync(scriptPath)) return;
     const p = spawn(pythonBin, [scriptPath, '--probe'], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -177,15 +277,16 @@ function createLocalAsr({
     p.on('error', () => clearTimeout(t));
     p.on('close', () => {
       clearTimeout(t);
-      if (closed) return;
+      if (closed || delegatedToPineLink) return;
       try {
         const info = JSON.parse(out.trim());
         if (info && info.available === true) {
           available = true;
           model = info.model || 'handy/local';
           startDaemon();
+          if (registerTimer) clearInterval(registerTimer);
           registerTimer = setInterval(() => {
-            if (!closed && ready) register().catch(() => {});
+            if (!closed && !delegatedToPineLink && ready) register().catch(() => {});
           }, 10000);
           registerTimer?.unref?.();
         }
@@ -193,11 +294,23 @@ function createLocalAsr({
     });
   }
 
-  function start(delayMs = 4000) {
+  async function boot() {
+    if (closed) return;
+    const hasPineLink = await heartbeatPineLink();
+    if (closed) return;
+    if (hasPineLink) {
+      schedulePineLinkLoop(2000);
+      return;
+    }
+    probeAndStartEmbedded();
+    schedulePineLinkLoop(10000);
+  }
+
+  function start(delayMs = 800) {
     if (closed) return;
     startTimer = setTimeout(() => {
       startTimer = null;
-      probeAndStart();
+      boot().catch(() => {});
     }, delayMs);
     startTimer?.unref?.();
   }
@@ -205,14 +318,21 @@ function createLocalAsr({
   function stop() {
     closed = true;
     if (startTimer) clearTimeout(startTimer);
-    if (pollTimer) clearTimeout(pollTimer);
-    if (registerTimer) clearInterval(registerTimer);
-    startTimer = pollTimer = registerTimer = null;
+    if (pineLinkTimer) clearTimeout(pineLinkTimer);
+    clearEmbeddedTimers();
+    startTimer = pineLinkTimer = null;
     killProc('closed');
   }
 
   function status() {
-    return { available, ready, model, ms_per_audio_sec: msPerAudioSec };
+    return {
+      available,
+      ready,
+      model,
+      ms_per_audio_sec: msPerAudioSec,
+      delegated_to_pinelink: delegatedToPineLink,
+      pinelink_url: pineLinkUrl,
+    };
   }
 
   return { start, stop, status, register };
