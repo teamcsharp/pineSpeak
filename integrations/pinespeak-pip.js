@@ -6,6 +6,8 @@
   const MIC = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>';
   const HISTORY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.7 6.4M3 4v7h7M12 7v5l3 2"/></svg>';
   const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V3H4v13h4"/></svg>';
+  const INSTALL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>';
+  const INSTALL_READY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7 9 18l-5-5"/></svg>';
   const CSS = String.raw`
 .pinespeak-mic-slot{display:inline-flex;align-items:center;justify-content:center;flex:0 0 18px;width:18px;height:18px;margin-right:3px;vertical-align:middle;-webkit-app-region:no-drag}
 .pinespeak-mic{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:2px;border:0;border-radius:4px;background:transparent;color:#7fe1bd;cursor:pointer;-webkit-app-region:no-drag}
@@ -82,6 +84,14 @@
 .pinespeak-mic[data-native-state="error"]{color:#ff958e}
 .pinespeak-live-overlay{display:block;padding:0;background:transparent;z-index:2147483250}
 .pinespeak-popup.pinespeak-live-menu{position:absolute;display:block;width:280px;max-width:calc(100vw - 12px);min-height:0;max-height:calc(100vh - 12px);overflow:auto;padding:6px;border-radius:9px}
+.pinespeak-live-menu .pinespeak-live-row{display:flex;align-items:center;gap:4px;min-width:0}
+.pinespeak-live-menu .pinespeak-live-row .pinespeak-live-toggle{flex:1;min-width:0;width:auto}
+.pinespeak-popup .pinespeak-pinelink-install{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:0 0 30px;width:30px;height:30px;min-height:30px;padding:6px;border-radius:6px;border:1px solid #355849;background:#162c22;color:#9de3bf;cursor:pointer}
+.pinespeak-popup .pinespeak-pinelink-install:hover:not(:disabled){background:#244838;border-color:#74c79d;color:#e6fff2}
+.pinespeak-popup .pinespeak-pinelink-install[data-state="ready"]{border-color:#4b8f6a;background:#1a3d2b;color:#8ff2bc}
+.pinespeak-popup .pinespeak-pinelink-install[data-state="ready"]::after{content:"";position:absolute;right:2px;top:2px;width:6px;height:6px;border-radius:50%;background:#6ef2a8;border:1px solid #0d1715}
+.pinespeak-popup .pinespeak-pinelink-install[data-state="installing"]{border-color:#9e894c;background:#2f2818;color:#f3d88b}
+.pinespeak-popup .pinespeak-pinelink-install svg{display:block;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .pinespeak-live-menu .pinespeak-live-toggle,.pinespeak-live-menu .pinespeak-quick-action{display:flex;align-items:center;gap:8px;width:100%;height:auto;min-height:34px;text-align:left;background:transparent;border-color:transparent;padding:7px 9px;line-height:1.4}
 .pinespeak-live-check{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;flex:0 0 15px;border:1px solid #749f89;border-radius:3px;color:#b1ffd7;font-size:12px}
 .pinespeak-live-explainer,.pinespeak-live-state{margin:5px 9px;color:#a8c7b5;font-size:11px;line-height:1.45;white-space:normal;overflow-wrap:anywhere}
@@ -142,6 +152,7 @@
   let destinationMap = new Map(), newestReadyId = null, pendingTranscript = null;
   let liveMenu = null, liveUi = {}, nativeStatus = null, nativeUnsubscribe = null;
   let nativeBusy = false, micClickTimer = null, nativeMessage = '', hoverActivateBusy = false, lastHoverActivateAt = 0;
+  let pineLinkStatus = null, pineLinkInstallBusy = false;
   let latestBusy = false, latestTurn = 0, latestTimer = null, latestMessage = '';
   let captureOverlay = null, captureUi = {}, captureTurn = 0, captureBusy = false, captureCopyBusy = false;
   let captureOffset = 0, captureTotal = 0, captureItems = [], captureQuery = '', captureSearchTimer = null;
@@ -443,6 +454,23 @@
     liveUi.toggle.setAttribute('aria-checked', String(checked));
     liveUi.toggle.title = !checked && !quietButtonHost() ? QUIET_LINK_UPDATE : checked ? 'Turn off Live Link on this computer' : 'Arm quiet physical-button Live Link';
     liveUi.check.textContent = checked ? '\u2713' : '';
+    if (liveUi.installPineLink) {
+      const canInstall = !!(bridge && typeof bridge.pinespeakPineLinkInstall === 'function');
+      liveUi.installPineLink.hidden = !canInstall;
+      liveUi.installPineLink.disabled = !canInstall || pineLinkInstallBusy;
+      const ready = !!(pineLinkStatus && pineLinkStatus.running && pineLinkStatus.ready);
+      const running = !!(pineLinkStatus && pineLinkStatus.running);
+      liveUi.installPineLink.dataset.state = pineLinkInstallBusy ? 'installing' : ready ? 'ready' : running ? 'loading' : 'idle';
+      liveUi.installPineLink.innerHTML = INSTALL_ICON;
+      liveUi.installPineLink.title = pineLinkInstallBusy
+        ? 'Installing PineLink service & initializing local Parakeet V3\u2026'
+        : ready
+          ? ('PineLink service active (' + (pineLinkStatus.model || 'local Parakeet V3') + '). Click to reinstall or update.')
+          : running
+            ? 'PineLink service running (initializing local Parakeet V3\u2026). Click to reinstall.'
+            : 'Install PineLink Windows service on this computer and initialize local Parakeet V3 transcription';
+      liveUi.installPineLink.setAttribute('aria-label', liveUi.installPineLink.title);
+    }
     liveUi.quick.disabled = nativeBusy || liveLinkEnabled() || !bridge || typeof bridge.pinespeakQuickCapture !== 'function' || !!(nativeStatus && nativeStatus.quick_supported === false);
     liveUi.quick.textContent = quickActive() ? 'Finish quick capture' : 'Record to clipboard';
     liveUi.latest.disabled = latestBusy || !bridge || typeof bridge.post !== 'function';
@@ -476,6 +504,37 @@
         if (typeof cleanup === 'function') nativeUnsubscribe = cleanup;
       }
     } catch (_) {}
+  }
+  async function refreshPineLinkStatus() {
+    try {
+      const bridge = api();
+      if (typeof bridge.pinespeakPineLinkStatus !== 'function') return;
+      const result = await bridge.pinespeakPineLinkStatus();
+      if (result && typeof result === 'object') { pineLinkStatus = result; renderNativeState(); }
+    } catch (_) {}
+  }
+  async function installPineLinkService(event) {
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    if (pineLinkInstallBusy) return;
+    let bridge = null; try { bridge = api(); } catch (_) {}
+    if (!bridge || typeof bridge.pinespeakPineLinkInstall !== 'function') {
+      nativeMessage = 'Update Pine Box desktop to install the PineLink service.';
+      renderNativeState(); return;
+    }
+    pineLinkInstallBusy = true;
+    nativeMessage = 'Installing PineLink service & initializing local Parakeet V3\u2026';
+    renderNativeState();
+    try {
+      const res = await bridge.pinespeakPineLinkInstall();
+      if (res && typeof res === 'object') pineLinkStatus = res;
+      nativeMessage = (res && res.message) || (res && res.ready ? 'PineLink installed and Parakeet V3 is ready.' : 'PineLink service installed.');
+    } catch (error) {
+      nativeMessage = 'PineLink install failed: ' + readableError(error);
+    } finally {
+      pineLinkInstallBusy = false;
+      renderNativeState();
+      refreshPineLinkStatus();
+    }
   }
   async function toggleLiveSpeak() { return toggleLive(); }
   async function toggleLive() {
@@ -775,11 +834,18 @@
     liveMenu = node('div', 'pinespeak-overlay pinespeak-live-overlay');
     const menu = node('div', 'pinespeak-popup pinespeak-live-menu');
     menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', 'PineSpeak microphone');
+    const liveRow = node('div', 'pinespeak-live-row');
     liveUi.toggle = button('', toggleLive, 'pinespeak-live-toggle');
     liveUi.toggle.setAttribute('role', 'menuitemcheckbox');
     liveUi.toggle.setAttribute('aria-label', 'Live Link');
     liveUi.check = node('span', 'pinespeak-live-check'); liveUi.check.setAttribute('aria-hidden', 'true');
     liveUi.toggle.append(liveUi.check, node('span', '', 'Live Link'));
+    liveUi.installPineLink = button('', installPineLinkService, 'pinespeak-pinelink-install');
+    liveUi.installPineLink.innerHTML = INSTALL_ICON;
+    liveUi.installPineLink.setAttribute('role', 'menuitem');
+    liveUi.installPineLink.title = 'Install PineLink Windows service on this computer and initialize local Parakeet V3 transcription';
+    liveUi.installPineLink.setAttribute('aria-label', liveUi.installPineLink.title);
+    liveRow.append(liveUi.toggle, liveUi.installPineLink);
     const latestRow = node('div', 'pinespeak-latest-row');
     liveUi.latest = button('Copy latest words', copyLatestWords, 'pinespeak-latest-action'); liveUi.latest.setAttribute('role', 'menuitem');
     liveUi.latest.title = 'Fetch the newest Clip recording, transcribe it, and copy its words to this computer';
@@ -815,7 +881,7 @@
     });
     silence.append(silenceLabel, liveUi.silence,
       node('small', '', 'Applies to Live Link and quick capture. Clip pause timing is approximate (about 0.2 s updates).'));
-    menu.append(liveUi.toggle,
+    menu.append(liveRow,
       node('div', 'pinespeak-live-explainer', 'Arms quietly on this computer. Press the Clip button to record, then press again or pause to transcribe. The activity pill appears while recording or processing.'),
       node('div', 'pinespeak-live-explainer', 'Choose a text field before recording. Text goes into that field if it stays available, or to this computer\'s clipboard.'),
       latestRow, liveUi.latestCancel, liveUi.quick, liveUi.cancel, liveUi.held, silence, history, library, liveUi.status);
@@ -841,7 +907,7 @@
     const bounds = menu.getBoundingClientRect();
     menu.style.left = Math.max(6, Math.min(x, root.innerWidth - bounds.width - 6)) + 'px';
     menu.style.top = Math.max(6, Math.min(y, root.innerHeight - bounds.height - 6)) + 'px';
-    updateUiBlocked(); renderNativeState(); refreshNativeState(true);
+    updateUiBlocked(); renderNativeState(); refreshNativeState(true); refreshPineLinkStatus();
     const first = menu.querySelector('button:not(:disabled)'); if (first) first.focus();
   }
   function quickEscape(event) {

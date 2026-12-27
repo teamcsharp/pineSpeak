@@ -20,8 +20,16 @@ param(
 $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PineLinkSrc = Split-Path -Parent $ScriptDir
-$RepoRoot = Split-Path -Parent $PineLinkSrc
+$ParentDir = Split-Path -Parent $ScriptDir
+# Support running either from repo (pinelink/windows/) or bundled inside PineBox (desktop/pinelink/)
+if (Test-Path (Join-Path $ScriptDir "pinelink_service.py")) {
+  $PineLinkSrc = $ScriptDir
+  $IntegrationsDir = $ParentDir
+} else {
+  $PineLinkSrc = $ParentDir
+  $RepoRoot = Split-Path -Parent $PineLinkSrc
+  $IntegrationsDir = Join-Path $RepoRoot "integrations"
+}
 $InstallDir = Join-Path $env:LOCALAPPDATA "PineLink"
 $DataDir = Join-Path $env:APPDATA "PineLink"
 
@@ -42,9 +50,26 @@ Write-Host "Installing PineLink to $InstallDir ..."
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_service.py") (Join-Path $InstallDir "pinelink_service.py")
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_cli.py") (Join-Path $InstallDir "pinelink_cli.py")
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink.cmd") (Join-Path $InstallDir "pinelink.cmd")
-Copy-Item -Force (Join-Path $RepoRoot "integrations\pinespeak-local-asr.py") (Join-Path $InstallDir "pinespeak-local-asr.py")
-Copy-Item -Force (Join-Path $RepoRoot "integrations\pinespeak-live-input.cs") (Join-Path $InstallDir "pinespeak-live-input.cs")
+Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-local-asr.py") (Join-Path $InstallDir "pinespeak-local-asr.py")
+Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-live-input.cs") (Join-Path $InstallDir "pinespeak-live-input.cs")
 Set-Content -Path (Join-Path $InstallDir "python_path.txt") -Value $PythonExe -Encoding ASCII
+
+# Initialize local Handy Parakeet V3 runtime dependencies if a Handy model is present
+$handyModels = @(
+  (Join-Path $env:APPDATA "com.pais.handy\models"),
+  (Join-Path $env:LOCALAPPDATA "com.pais.handy\models")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($handyModels) {
+  $depsOk = $false
+  try {
+    & $PythonExe -c "import onnxruntime, numpy, av" 2>$null
+    if ($LASTEXITCODE -eq 0) { $depsOk = $true }
+  } catch { }
+  if (-not $depsOk) {
+    Write-Host "Installing Python ONNX dependencies for local Parakeet V3 (onnxruntime, numpy, av)..."
+    & $PythonExe -m pip install --user --quiet onnxruntime numpy av 2>$null | Out-Null
+  }
+}
 
 # Optional explicit Spark config override
 if ($SparkUrl -or $ApiKey -or ($Port -ne 8189)) {
@@ -123,21 +148,26 @@ if ($SystemService) {
   Write-Host "Registered and started Windows background service task '$TaskName'."
 }
 
-# Wait for HTTP endpoint to come online
+# Wait for HTTP endpoint to come online and initialize local Parakeet model
 $healthUrl = "http://127.0.0.1:$Port/health"
 $online = $false
-for ($i = 0; $i -lt 30; $i++) {
+$lastResp = $null
+for ($i = 0; $i -lt 40; $i++) {
   Start-Sleep -Milliseconds 500
   try {
     $resp = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 2
     if ($resp.ok -eq $true) {
       $online = $true
-      Write-Host "PineLink is ONLINE at $healthUrl"
-      $resp | ConvertTo-Json -Depth 4
-      break
+      $lastResp = $resp
+      if ($resp.ready -eq $true -or $resp.loading -eq $false) {
+        break
+      }
     }
   } catch { }
 }
-if (-not $online) {
-  Write-Warning "PineLink did not answer at $healthUrl within 15s. Check $DataDir\pinelink.log"
+if ($online -and $lastResp) {
+  Write-Host "PineLink is ONLINE at $healthUrl"
+  $lastResp | ConvertTo-Json -Depth 4
+} else {
+  Write-Warning "PineLink did not answer at $healthUrl within 20s. Check $DataDir\pinelink.log"
 }

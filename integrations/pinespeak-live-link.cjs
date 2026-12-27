@@ -1,6 +1,6 @@
 /* Explicit, process-local Live link and quick clipboard capture. */
 'use strict';
-const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const fs=require('node:fs'),http=require('node:http'),path=require('node:path'),crypto=require('node:crypto');
 const {spawn}=require('node:child_process');
 
 const BASE='/api/pinespeak/live-link',BUTTON_BASE='/api/pinespeak/button-link';
@@ -1410,9 +1410,94 @@ function install(options){
     }});
   function own(event){const main=getWindow();if(!main||event.sender!==main.webContents||!event.senderFrame||
     event.senderFrame!==main.webContents.mainFrame)throw Error('PineSpeak capture belongs to this desktop.');bind(main);}
+  function findHandyParakeet(){
+    if(process.platform!=='win32')return false;
+    for(const envKey of ['APPDATA','LOCALAPPDATA']){
+      const base=process.env[envKey];
+      if(!base)continue;
+      const modelsDir=path.join(base,'com.pais.handy','models');
+      try{
+        if(!fs.existsSync(modelsDir))continue;
+        for(const entry of fs.readdirSync(modelsDir,{withFileTypes:true})){
+          if(entry.isDirectory()&&/parakeet/i.test(entry.name))return true;
+        }
+      }catch{}
+    }
+    return false;
+  }
+  function probePineLinkHttp(urlStr='http://127.0.0.1:8189/health',timeoutMs=900){
+    return new Promise(resolve=>{
+      let parsed;
+      try{parsed=new URL(urlStr);}catch{return resolve(null);}
+      const req=http.get({hostname:parsed.hostname,port:parsed.port||80,path:parsed.pathname+parsed.search,timeout:timeoutMs,headers:{Accept:'application/json'}},res=>{
+        let raw='';res.setEncoding('utf8');
+        res.on('data',c=>{if(raw.length<65536)raw+=c;});
+        res.on('end',()=>{try{resolve(res.statusCode===200&&raw?JSON.parse(raw):null);}catch{resolve(null);}});
+      });
+      req.on('timeout',()=>{req.destroy();resolve(null);});
+      req.on('error',()=>resolve(null));
+    });
+  }
+  async function getPineLinkStatus(){
+    const url=process.env.PINELINK_URL||'http://127.0.0.1:8189';
+    const localInstall=process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'PineLink','pinelink_service.py'):'';
+    const installed=Boolean(localInstall&&fs.existsSync(localInstall));
+    const parakeetFound=findHandyParakeet();
+    const health=await probePineLinkHttp(url.replace(/\/+$/,'')+'/health',900);
+    const running=Boolean(health&&health.ok===true&&health.service==='pineLink');
+    return {
+      supported:process.platform==='win32',
+      installed,
+      running,
+      ready:running&&health.ready===true,
+      loading:running&&health.loading===true,
+      model:running&&health.model?String(health.model):null,
+      provider:running&&health.provider?String(health.provider):null,
+      parakeet_found:parakeetFound,
+      pinebox_connected:running&&health.pinebox_connected===true,
+      url
+    };
+  }
+  let pineLinkInstallBusy=false;
+  async function installPineLinkService(){
+    if(process.platform!=='win32')throw Error('PineLink service installation is only supported on Windows.');
+    if(pineLinkInstallBusy)throw Error('PineLink installation is already in progress.');
+    const candidates=[
+      path.join(__dirname,'pinelink','install-pinelink.ps1'),
+      path.join(__dirname,'..','pinelink','windows','install-pinelink.ps1'),
+      '\\\\10.89.1.246\\ehm_eckx\\pineSpeak\\pinelink\\windows\\install-pinelink.ps1'
+    ];
+    const installer=candidates.find(p=>{try{return fs.existsSync(p);}catch{return false;}});
+    if(!installer)throw Error('PineLink installer script was not found on this computer.');
+    pineLinkInstallBusy=true;
+    try{
+      await child('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',installer],'',120000);
+      const url=(process.env.PINELINK_URL||'http://127.0.0.1:8189').replace(/\/+$/,'');
+      for(let i=0;i<24;i++){
+        const health=await probePineLinkHttp(url+'/health',900);
+        if(health&&health.ok===true&&(health.ready===true||health.loading===false))break;
+        await new Promise(r=>setTimeout(r,500));
+      }
+      if(localAsr&&typeof localAsr.checkNow==='function'){
+        try{await localAsr.checkNow();}catch{}
+      }
+      const st=await getPineLinkStatus();
+      return {
+        ok:st.running,
+        ...st,
+        message:st.ready
+          ?('PineLink service installed & running ('+(st.model||'local Parakeet')+').')
+          :st.running
+            ?(st.parakeet_found?'PineLink service installed; warming local Parakeet V3\u2026':'PineLink service installed (using Spark fallback; Handy Parakeet V3 not found).')
+            :'PineLink installer ran, but service did not respond yet.'
+      };
+    }finally{pineLinkInstallBusy=false;}
+  }
   const handlers={
     'pinespeak:live-status':()=>controller.status(),
     'pinespeak:live-activate':()=>controller.activateOnThisComputer(),
+    'pinespeak:pinelink-status':()=>getPineLinkStatus(),
+    'pinespeak:pinelink-install':()=>installPineLinkService(),
     'pinespeak:livespeak-set-enabled':value=>controller.setLiveSpeakEnabled(value),
     'pinespeak:live-set-enabled':value=>{if(typeof value!=='boolean')throw Error('Choose enabled or disabled.');return controller.setEnabled(value);},
     'pinespeak:live-ui-blocked':value=>controller.setUiBlocked(typeof value==='object'?value?.blocked===true:value===true,typeof value==='object'&&typeof value?.source==='string'?value.source.slice(0,40):'popup'),

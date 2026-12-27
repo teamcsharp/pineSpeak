@@ -335,7 +335,14 @@ function createLocalAsr({
     };
   }
 
-  return { start, stop, status, register };
+  async function checkNow() {
+    if (closed) return status();
+    const ok = await heartbeatPineLink();
+    if (ok) schedulePineLinkLoop(isBusy() ? 500 : 2000);
+    return status();
+  }
+
+  return { start, stop, status, register, checkNow };
 }
 
 module.exports = { createLocalAsr };
