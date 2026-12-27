@@ -125,7 +125,7 @@ def test_trashed_session_is_not_rediscovered_into_sync(app):
 
 def test_schema_two_migrates_without_changing_recordings(tmp_path):
     path=tmp_path/"old.sqlite"
-    old_schema=SCHEMA.replace(", trashed_at REAL, device_deleted_at REAL","").replace(",\n session_reference_override TEXT","").replace("user_version=6","user_version=2")
+    old_schema=SCHEMA.replace(", trashed_at REAL, device_deleted_at REAL","").replace(",\n session_reference_override TEXT","").replace("user_version=7","user_version=2").replace("user_version=6","user_version=2")
     with sqlite3.connect(path) as db:
         db.executescript(old_schema)
         db.execute("DROP TABLE capture_history")
@@ -133,7 +133,7 @@ def test_schema_two_migrates_without_changing_recordings(tmp_path):
     store=Store(path)
     row=store.get("old")
     assert row["text"]=="preserved" and not row["trashed"] and not row["device_deleted"]
-    with store.connection() as db:assert db.execute("PRAGMA user_version").fetchone()[0]==6
+    with store.connection() as db:assert db.execute("PRAGMA user_version").fetchone()[0]==7
 
 def fake_device(app,status=None,inventory=None,deleted=True):
     calls=[]

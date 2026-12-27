@@ -1477,7 +1477,10 @@ function install(options){
     }:null);
   const controller=new LiveLink({get,post,clipboard,readSilence,writeSilence,clientInstance:identity.clientInstance,historyWake:identity.remembered,
     rememberHistory:identity.persistent?()=>identity.remember():null,getIdleSeconds,clock:options.clock,schedule:options.schedule,cancel:options.cancel,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
-    onTarget:point=>widget?.target(point),onHistory:(point,current)=>widget?.toggleHistory(point,current),
+    onTarget:point=>widget?.target(point),onHistory:(point,current)=>{
+      if(localAsr&&typeof localAsr.hasNativeOverlay==='function'&&localAsr.hasNativeOverlay())return {open:true,delegated:true};
+      return widget?.toggleHistory(point,current);
+    },
     onRecordingStarted:()=>widget?.closeHistory(),
     notify:state=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('pinespeak:live-state',state);widget?.update(state);}});
   if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,

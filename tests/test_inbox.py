@@ -95,7 +95,7 @@ def test_offline_draft_owner_receipt_and_restart_persistence(app):
         restarted=Store(store.path)
         assert restarted.get_delivery(did,"recipient")["status"]=="acknowledged"
         with restarted.connection() as db:
-            assert db.execute("PRAGMA user_version").fetchone()[0]==6
+            assert db.execute("PRAGMA user_version").fetchone()[0]==7
 
 def test_draft_input_limits_scopes_and_missing_targets(app):
     with TestClient(app) as c:

@@ -572,6 +572,8 @@ class Worker:
                     self.queue_transcription(row,priority=max(0,int(job.get("priority") or 0)))
                 self.store.transition(job["id"],"completed")
                 self.last_synced=time.time()
+                # Avoid firing a redundant 2-4s BLE AT+LIST?1&12 right after a fresh clip synced.
+                self.next_poll=max(self.next_poll,self.last_synced+20.0)
                 with self.store.connection() as db:
                     db.execute("UPDATE jobs SET payload=json_remove(payload,'$.retry_on_return') WHERE kind='sync' AND session_id=?",(job["session_id"],))
             elif job["kind"]=="transcribe":

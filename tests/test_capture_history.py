@@ -99,7 +99,7 @@ def test_version_four_upgrade_keeps_recordings_and_revisions(tmp_path):
     upgraded=Store(path)
     assert upgraded.get_history("recording:clip1")["text"]=="Saved edit"
     with upgraded.connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0]==6
+        assert db.execute("PRAGMA user_version").fetchone()[0]==7
         assert db.execute("SELECT count(*) FROM revisions").fetchone()[0]==1
     upgraded.save_capture("new","live_link",[("segment","After upgrade")])
     assert upgraded.list_history()["total"]==2

@@ -107,6 +107,13 @@ class ProfilerDelivery(BaseModel):
     client_name: str|None=Field(default=None,max_length=80)
     target_app: str|None=Field(default=None,max_length=120)
 
+class WifiJoin(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    ssid: str=Field(min_length=1,max_length=64)
+    password: str=Field(default="",max_length=128)
+    server_ip: str|None=Field(default=None,max_length=64)
+    auto: bool=True
+
 class LiveSettings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     silence_seconds: float=Field(ge=.02,le=4,allow_inf_nan=False,strict=True)
@@ -655,6 +662,70 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     @app.get(BASE+"/button-link")
     async def button_status(client=read):
         return await button.capabilities()
+
+    @app.get(BASE+"/gestures")
+    async def button_gestures(after:int=Query(0,ge=0),client=read):
+        try:
+            return await button.gestures(after=after)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.get(BASE+"/wifi/status")
+    async def wifi_status(query:bool=Query(False),client=read):
+        try:
+            suffix="?query=1" if query else ""
+            if query:
+                if live.active or worker.operation.locked():
+                    return await worker.clip.request("GET","/api/wifi/status")
+                async with worker.operation:
+                    return await worker.clip.request("GET","/api/wifi/status"+suffix)
+            return await worker.clip.request("GET","/api/wifi/status")
+        except Exception as exc:
+            return {"ok":False,"error":str(exc)[:200]}
+
+    @app.post(BASE+"/wifi/scan")
+    async def wifi_scan(client=device):
+        if live.active or worker.operation.locked():
+            raise HTTPException(409,"Device is busy; try again shortly")
+        async with worker.operation:
+            try:
+                return await worker.clip.request("POST","/api/wifi/scan",{})
+            except Exception as exc:
+                raise HTTPException(503,str(exc)[:200]) from exc
+
+    @app.post(BASE+"/wifi/join")
+    async def wifi_join(req:WifiJoin,client=device):
+        if "write" not in client["scopes"]:
+            raise HTTPException(403,"Wi-Fi configuration requires write and device permissions")
+        if live.active or worker.operation.locked():
+            raise HTTPException(409,"Device is busy; try again shortly")
+        async with worker.operation:
+            try:
+                return await worker.clip.request("POST","/api/wifi/join",{
+                    "ssid":req.ssid,"password":req.password,"server_ip":req.server_ip,"auto":req.auto
+                })
+            except Exception as exc:
+                raise HTTPException(503,str(exc)[:200]) from exc
+
+    @app.post(BASE+"/wifi/wake")
+    async def wifi_wake(client=device):
+        if live.active or worker.operation.locked():
+            raise HTTPException(409,"Device is busy; try again shortly")
+        async with worker.operation:
+            try:
+                return await worker.clip.request("POST","/api/wifi/wake",{})
+            except Exception as exc:
+                raise HTTPException(503,str(exc)[:200]) from exc
+
+    @app.post(BASE+"/wifi/off")
+    async def wifi_off(client=device):
+        if live.active or worker.operation.locked():
+            raise HTTPException(409,"Device is busy; try again shortly")
+        async with worker.operation:
+            try:
+                return await worker.clip.request("POST","/api/wifi/off",{})
+            except Exception as exc:
+                raise HTTPException(503,str(exc)[:200]) from exc
 
     @app.post(BASE+"/button-link/history-wake/poll")
     async def history_wake_poll(req:HistoryWakePoll,client=passive_device):

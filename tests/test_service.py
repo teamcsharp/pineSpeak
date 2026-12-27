@@ -347,3 +347,31 @@ def test_format_dialogue_and_zero_size_session_sync_recovery(config):
     with store.connection() as db:
         st=db.execute("SELECT state FROM jobs WHERE id=?",(job["id"],)).fetchone()["state"]
     assert st=="completed"
+
+
+def test_button_link_gestures_feed_dedupes_and_filters(config):
+    from pinespeak.button_link import ButtonLink
+    from pinespeak.live_link import LiveLink
+    store=Store(config.data_dir/"test_gestures.sqlite")
+    worker=Worker(config,store)
+    live=LiveLink(worker)
+    bl=ButtonLink(worker,live)
+    now=time.time()
+    async def fake_journal(after=0):
+        return {
+            "ok":True,"boot_id":"a"*32,"cursor":5,"connection_epoch":2,
+            "connected":True,"state":"IDLE","events":[
+                {"cursor":3,"type":"button.double_tap","observed_at":now-0.3,"source":"device","connected":True,"state":"IDLE"},
+                {"cursor":4,"type":"button.double_tap","observed_at":now-0.29,"source":"device","connected":True,"state":"IDLE"},
+                {"cursor":5,"type":"recording.started","observed_at":now-0.1,"source":"device","connected":True,"state":"RECORDING"},
+            ]
+        }
+    bl.journal=fake_journal
+    out=asyncio.run(bl.gestures(after=2))
+    assert out["ok"] is True and out["cursor"]==5
+    # Two rapid bounces 10ms apart must collapse to a single history.requested gesture
+    assert len(out["items"])==1
+    assert out["items"][0]["event"]=="history.requested"
+    assert out["items"][0]["payload"]["gesture_id"]==("a"*32)+":3"
+    asyncio.run(bl.close())
+    asyncio.run(worker.close())

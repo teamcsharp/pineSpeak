@@ -480,6 +480,27 @@ class SparkClient:
     def get(self, route: str, timeout: float = 8.0) -> tuple[int, dict[str, Any]]:
         return self.request("GET", route, None, timeout=timeout)
 
+    def get_bytes(self, route: str, timeout: float = 15.0) -> tuple[int, bytes, str]:
+        if not self.configured:
+            return 503, b"", "application/octet-stream"
+        full_route = self.prefix + route
+        headers = {"Accept": "*/*", "Connection": "keep-alive"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        for attempt in range(2):
+            try:
+                conn, base_path = self._conn(timeout)
+                conn.request("GET", base_path + full_route, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                ctype = resp.getheader("Content-Type") or "application/octet-stream"
+                return resp.status, raw, ctype
+            except (http.client.HTTPException, OSError, socket.timeout):
+                self._reset_conn()
+                if attempt == 0:
+                    continue
+        return 503, b"", "application/octet-stream"
+
     def post(self, route: str, body: dict[str, Any] | None = None, timeout: float = 8.0) -> tuple[int, dict[str, Any]]:
         return self.request("POST", route, body if body is not None else {}, timeout=timeout)
 
@@ -818,6 +839,13 @@ class PineLinkService:
         # Optional Direct Local PC Bluetooth LE bridge
         self.local_ble = self._init_local_ble()
 
+        # Native 0ms Tray Clipboard History overlay clients & gesture watcher
+        self._overlay_clients: int = 0
+        self._gesture_cursor: int | None = None
+        self._gesture_boot_id: str | None = None
+        self._seen_gestures: set[str] = set()
+        self._last_gesture_at: float = 0.0
+
         self._threads: list[threading.Thread] = []
 
     def _init_local_ble(self):
@@ -907,17 +935,97 @@ class PineLinkService:
             "asr_ready": self.asr.ready,
             "model": self.asr.model,
             "ms_per_audio_sec": self.asr.ms_per_audio_sec,
+            "native_history_overlay": self.native_overlay_active,
         }
+
+    @property
+    def native_overlay_active(self) -> bool:
+        with self._state_lock:
+            return self._overlay_clients > 0
+
+    def register_overlay_client(self, delta: int) -> None:
+        with self._state_lock:
+            self._overlay_clients = max(0, self._overlay_clients + delta)
 
     def start_background_workers(self) -> None:
         for name, target in (
             ("pinelink-asr-loader", self._asr_loader_and_worker),
             ("pinelink-standalone-link", self._standalone_live_link_loop),
             ("pinelink-walkup-rtc", self._walkup_rtc_loop),
+            ("pinelink-gesture-watch", self._gesture_watch_loop),
         ):
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
             self._threads.append(t)
+
+    def _gesture_watch_loop(self) -> None:
+        """Ultra-fast (<40ms) independent hardware double-tap watcher for the native Win32 overlay.
+
+        Runs outside PineBox Desktop's Electron main loop so even during a 5-7s Electron
+        stall, pressing the Clip button twice opens PineLinkTray's native overlay instantly.
+        """
+        self._stop.wait(1.0)
+        last_clip_state: str | None = None
+        while not self._stop.is_set():
+            if not self.spark.configured or not self.native_overlay_active:
+                self._stop.wait(0.35)
+                continue
+            # Only intercept gestures when this PC is active (PineBox/LiveLink active or recent input)
+            idle = self.win32.idle_seconds()
+            pc_active = self.pinebox_connected or bool(self.lease_id) or (idle is None or idle < 180.0)
+            if not pc_active:
+                self._stop.wait(0.5)
+                continue
+            try:
+                after = self._gesture_cursor if self._gesture_cursor is not None else 0
+                st, res = self.spark.get(f"/gestures?after={after}", timeout=2.5)
+                if st != 200 or not isinstance(res, dict) or res.get("ok") is not True:
+                    self._stop.wait(0.5)
+                    continue
+                boot_id = str(res.get("boot_id") or "")
+                cursor = int(res.get("cursor") or 0)
+                clip_state = str(res.get("state") or "")
+                if clip_state == "RECORDING" and last_clip_state != "RECORDING":
+                    self.events.publish("recording.started", {"state": "RECORDING", "at": time.time()})
+                last_clip_state = clip_state
+
+                # First poll (or observer reboot) establishes baseline without replaying old gestures
+                if self._gesture_cursor is None or (boot_id and self._gesture_boot_id and boot_id != self._gesture_boot_id):
+                    self._gesture_boot_id = boot_id or self._gesture_boot_id
+                    self._gesture_cursor = cursor
+                    self._stop.wait(0.05)
+                    continue
+
+                self._gesture_boot_id = boot_id or self._gesture_boot_id
+                self._gesture_cursor = max(self._gesture_cursor, cursor)
+                for ev in res.get("items") or []:
+                    if ev.get("event") != "history.requested":
+                        continue
+                    payload = ev.get("payload") or {}
+                    gid = str(payload.get("gesture_id") or "")
+                    req_at = float(payload.get("requested_at") or time.time())
+                    now_m = time.monotonic()
+                    if (gid and gid in self._seen_gestures) or (now_m - self._last_gesture_at) < 0.70:
+                        continue
+                    self._last_gesture_at = now_m
+                    if gid:
+                        self._seen_gestures.add(gid)
+                        if len(self._seen_gestures) > 256:
+                            self._seen_gestures.clear()
+                    self.events.publish("history.requested", {
+                        **payload,
+                        "native_overlay": True,
+                        "detected_at": time.time(),
+                    })
+                    # Kick off fast Page-1 / Wi-Fi sync in background so newest clip appears ASAP
+                    threading.Thread(
+                        target=lambda: self.spark.post("/sync", {}, timeout=4.0),
+                        daemon=True,
+                    ).start()
+                self._stop.wait(0.05)
+            except Exception as exc:
+                log.debug("gesture watch error: %s", exc)
+                self._stop.wait(0.5)
 
     def stop(self) -> None:
         self._stop.set()
@@ -1465,6 +1573,7 @@ class PineLinkService:
             "spark_configured": self.spark.configured,
             "spark_url": self.spark.base_url,
             "pinebox_connected": pb_connected,
+            "native_history_overlay": self.native_overlay_active,
             "mode": mode,
             "standalone_live_link": self.standalone_enabled,
             "live_link_active": lease_active,
@@ -1548,6 +1657,7 @@ def make_handler(service: PineLinkService):
                     "execution_providers": service.asr.execution_providers,
                     "ms_per_audio_sec": service.asr.ms_per_audio_sec,
                     "pinebox_connected": service.pinebox_connected,
+                    "native_history_overlay": service.native_overlay_active,
                     "spark_configured": service.spark.configured,
                     "live_link_state": "delegated_to_pinebox" if service.pinebox_connected else service.lease_state,
                     "rtc_active": bool(service.rtc_lease_id) or bool(service.local_ble and service.local_ble.streaming),
@@ -1562,6 +1672,12 @@ def make_handler(service: PineLinkService):
 
             if path == "/rtc/status":
                 self._send_json(service.rtc_status())
+                return
+
+            if path == "/wifi/status":
+                q = "?query=1" if qs.get("query", ["0"])[0] in ("1", "true", "yes") else ""
+                st, data = service.spark.get("/wifi/status" + q, timeout=10.0)
+                self._send_json(data, st)
                 return
 
             if path == "/ble/status":
@@ -1597,6 +1713,8 @@ def make_handler(service: PineLinkService):
                     or sub.startswith("/entries")
                     or sub.startswith("/jobs")
                     or sub.startswith("/sessions")
+                    or sub.startswith("/wifi")
+                    or sub == "/gestures"
                 )
                 if not allowed:
                     self._send_json({"ok": False, "error": "route_not_proxied"}, 404)
@@ -1627,12 +1745,15 @@ def make_handler(service: PineLinkService):
                 return
 
             if path == "/events":
+                is_overlay = (qs.get("client", [""])[0] == "tray-overlay")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "keep-alive")
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
+                if is_overlay:
+                    service.register_overlay_client(+1)
                 sub = service.events.subscribe()
                 try:
                     hello = f"event: status\ndata: {json.dumps(service.status_payload())}\n\n".encode("utf-8")
@@ -1651,6 +1772,8 @@ def make_handler(service: PineLinkService):
                     pass
                 finally:
                     service.events.unsubscribe(sub)
+                    if is_overlay:
+                        service.register_overlay_client(-1)
                 return
 
             if path == "/history":
@@ -1666,6 +1789,21 @@ def make_handler(service: PineLinkService):
             if m:
                 st, data = service.spark.get(f"/history/{urllib.parse.quote(m.group(1))}", timeout=8.0)
                 self._send_json(data, st)
+                return
+
+            m_aud = re.fullmatch(r"/recordings/([A-Za-z0-9_-]{1,80})/audio", path)
+            if m_aud:
+                rid = m_aud.group(1)
+                st, raw_bytes, ctype = service.spark.get_bytes(f"/recordings/{urllib.parse.quote(rid)}/audio", timeout=20.0)
+                if st != 200 or not raw_bytes:
+                    self._send_json({"ok": False, "error": "audio_unavailable"}, st if st >= 400 else 404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw_bytes)
                 return
 
             if path == "/tags":
@@ -1740,6 +1878,7 @@ def make_handler(service: PineLinkService):
                         or sub.startswith("/jobs/")
                         or sub.startswith("/sessions/")
                         or sub.startswith("/devices/")
+                        or sub.startswith("/wifi/")
                     )
                     if not allowed:
                         self._send_json({"ok": False, "error": "route_not_proxied"}, 404)
@@ -1811,6 +1950,27 @@ def make_handler(service: PineLinkService):
                     self._send_json(res)
                     return
 
+                if path == "/wifi/scan":
+                    st, data = service.spark.post("/wifi/scan", {}, timeout=30.0)
+                    self._send_json(data, st)
+                    return
+
+                if path == "/wifi/join":
+                    body = self._read_json()
+                    st, data = service.spark.post("/wifi/join", body, timeout=40.0)
+                    self._send_json(data, st)
+                    return
+
+                if path == "/wifi/wake":
+                    st, data = service.spark.post("/wifi/wake", {}, timeout=30.0)
+                    self._send_json(data, st)
+                    return
+
+                if path == "/wifi/off":
+                    st, data = service.spark.post("/wifi/off", {}, timeout=15.0)
+                    self._send_json(data, st)
+                    return
+
                 if path == "/ble/scan":
                     if not service.local_ble:
                         self._send_json({"ok": False, "error": "local_ble_unavailable"}, 503)
@@ -1874,7 +2034,7 @@ def make_handler(service: PineLinkService):
                     self._send_json(data, st)
                     return
 
-                m = re.fullmatch(r"/history/((?:recording|capture):[A-Za-z0-9_-]{1,80})/(copy|insert|tags|delete)", path)
+                m = re.fullmatch(r"/history/((?:recording|capture):[A-Za-z0-9_-]{1,80})/(copy|insert|tags|delete|open-folder|play)", path)
                 if m:
                     hid, action = m.group(1), m.group(2)
                     if action == "tags":
@@ -1885,6 +2045,28 @@ def make_handler(service: PineLinkService):
                     if action == "delete":
                         st, data = service.spark.post(f"/history/{urllib.parse.quote(hid)}/delete", {}, timeout=5.0)
                         self._send_json(data, st)
+                        return
+                    if action in ("open-folder", "play"):
+                        st_h, item = service.spark.get(f"/history/{urllib.parse.quote(hid)}", timeout=8.0)
+                        rid = str((item or {}).get("recording_id") or "")
+                        if st_h != 200 or not rid:
+                            self._send_json({"ok": False, "error": "recording_audio_unavailable"}, 404)
+                            return
+                        st_a, raw_bytes, _ = service.spark.get_bytes(f"/recordings/{urllib.parse.quote(rid)}/audio", timeout=20.0)
+                        if st_a != 200 or not raw_bytes:
+                            self._send_json({"ok": False, "error": "audio_download_failed"}, 502)
+                            return
+                        dl_dir = Path.home() / "Downloads" / "PineSpeak"
+                        dl_dir.mkdir(parents=True, exist_ok=True)
+                        safe_rid = re.sub(r"[^A-Za-z0-9._-]", "_", rid)
+                        out_file = dl_dir / f"pinespeak-{safe_rid}.ogg"
+                        out_file.write_bytes(raw_bytes)
+                        if os.name == "nt":
+                            if action == "open-folder":
+                                subprocess.Popen(["explorer.exe", f"/select,{out_file}"])
+                            else:
+                                os.startfile(str(out_file))
+                        self._send_json({"ok": True, "path": str(out_file), "action": action})
                         return
                     st, item = service.spark.get(f"/history/{urllib.parse.quote(hid)}", timeout=8.0)
                     if st != 200 or not isinstance(item.get("text"), str) or not item["text"].strip():

@@ -33,20 +33,66 @@ namespace PineLinkTrayApp
         }
     }
 
+    internal static class NativeMethods
+    {
+        public const int WS_EX_TOPMOST = 0x00000008;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
+        public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const int SW_SHOWNOACTIVATE = 4;
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        public const uint SWP_SHOWWINDOW = 0x0040;
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public const int WM_NCLBUTTONDOWN = 0x00A1;
+        public const int HTCAPTION = 0x0002;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+    }
+
     internal static class PineApi
     {
         public static readonly string BaseUrl =
             (Environment.GetEnvironmentVariable("PINELINK_URL") ?? "http://127.0.0.1:8189").TrimEnd('/');
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
 
-        public static Dictionary<string, object> Get(string path, int timeoutMs = 2000)
+        public static Dictionary<string, object> Get(string path, int timeoutMs = 2500)
         {
             return Request("GET", path, null, timeoutMs);
         }
 
-        public static Dictionary<string, object> Post(string path, object body = null, int timeoutMs = 4000)
+        public static Dictionary<string, object> Post(string path, object body = null, int timeoutMs = 5000)
         {
             return Request("POST", path, body ?? new Dictionary<string, object>(), timeoutMs);
+        }
+
+        public static Dictionary<string, object> ParseJson(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            try { return Json.Deserialize<Dictionary<string, object>>(raw); }
+            catch { return null; }
         }
 
         private static Dictionary<string, object> Request(string method, string path, object body, int timeoutMs)
@@ -92,6 +138,28 @@ namespace PineLinkTrayApp
             if (d == null || !d.ContainsKey(key) || d[key] == null) return false;
             try { return Convert.ToBoolean(d[key]); } catch { return false; }
         }
+
+        public static double Num(Dictionary<string, object> d, string key, double fallback = 0.0)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return fallback;
+            try { return Convert.ToDouble(d[key]); } catch { return fallback; }
+        }
+
+        public static List<string> StrList(Dictionary<string, object> d, string key)
+        {
+            var outList = new List<string>();
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return outList;
+            var arr = d[key] as object[];
+            if (arr != null)
+            {
+                foreach (var o in arr)
+                {
+                    string s = Convert.ToString(o);
+                    if (!string.IsNullOrWhiteSpace(s)) outList.Add(s.Trim());
+                }
+            }
+            return outList;
+        }
     }
 
     internal static class PineTreeIconFactory
@@ -108,18 +176,15 @@ namespace PineLinkTrayApp
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.Clear(Color.Transparent);
 
-                // Subtle dark outline halo so the pine tree pops cleanly on both light and dark Windows taskbars
                 using (var outlinePen = new Pen(Color.FromArgb(190, 9, 20, 15), 2.4f) { LineJoin = LineJoin.Round })
                 using (var trunkBrush = new SolidBrush(trunkColor))
                 using (var darkBrush = new SolidBrush(foliageDark))
                 using (var lightBrush = new SolidBrush(foliageLight))
                 {
-                    // Trunk
                     var trunk = new RectangleF(13.2f, 23.0f, 5.6f, 7.2f);
                     g.FillRectangle(new SolidBrush(Color.FromArgb(180, 10, 18, 14)), trunk.X - 0.8f, trunk.Y - 0.5f, trunk.Width + 1.6f, trunk.Height + 1.2f);
                     g.FillRectangle(trunkBrush, trunk);
 
-                    // Three layered pine tree tiers (bottom, middle, top)
                     PointF[] bottomTier = { new PointF(16f, 11.5f), new PointF(28.2f, 24.8f), new PointF(3.8f, 24.8f) };
                     PointF[] midTier = { new PointF(16f, 6.2f), new PointF(25.8f, 18.2f), new PointF(6.2f, 18.2f) };
                     PointF[] topTier = { new PointF(16f, 1.5f), new PointF(22.8f, 11.8f), new PointF(9.2f, 11.8f) };
@@ -131,7 +196,6 @@ namespace PineLinkTrayApp
                     g.DrawPolygon(outlinePen, topTier);
                     g.FillPolygon(lightBrush, topTier);
 
-                    // Subtle left-side highlight facets for depth
                     PointF[] midHighlight = { new PointF(16f, 6.5f), new PointF(16f, 17.8f), new PointF(6.8f, 17.8f) };
                     PointF[] botHighlight = { new PointF(16f, 11.8f), new PointF(16f, 24.4f), new PointF(4.4f, 24.4f) };
                     using (var hiBrush = new SolidBrush(Color.FromArgb(85, foliageLight)))
@@ -140,7 +204,6 @@ namespace PineLinkTrayApp
                         g.FillPolygon(hiBrush, midHighlight);
                     }
 
-                    // Status dot in bottom-right corner
                     if (dotColor.HasValue)
                     {
                         using (var dotBorder = new SolidBrush(Color.FromArgb(230, 10, 20, 16)))
@@ -153,14 +216,8 @@ namespace PineLinkTrayApp
                 }
 
                 IntPtr hIcon = bmp.GetHicon();
-                try
-                {
-                    return (Icon)Icon.FromHandle(hIcon).Clone();
-                }
-                finally
-                {
-                    DestroyIcon(hIcon);
-                }
+                try { return (Icon)Icon.FromHandle(hIcon).Clone(); }
+                finally { DestroyIcon(hIcon); }
             }
         }
     }
@@ -171,10 +228,7 @@ namespace PineLinkTrayApp
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            if (e.Item.Enabled)
-                e.TextColor = Color.FromArgb(232, 245, 238);
-            else
-                e.TextColor = Color.FromArgb(142, 179, 160);
+            e.TextColor = e.Item.Enabled ? Color.FromArgb(232, 245, 238) : Color.FromArgb(142, 179, 160);
             base.OnRenderItemText(e);
         }
 
@@ -204,87 +258,209 @@ namespace PineLinkTrayApp
         }
     }
 
+    internal class SmoothFlowPanel : FlowLayoutPanel
+    {
+        public SmoothFlowPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        }
+    }
+
+    /// <summary>
+    /// 0 ms native Win32 non-activating Clipboard History macro-pad overlay.
+    /// Lives completely outside PineBox Desktop's Electron event loop so it snaps
+    /// open at the cursor monitor in &lt;5 ms without stealing text-box focus.
+    /// </summary>
     internal class PineLinkHistoryForm : Form
     {
         private readonly TextBox _searchBox;
+        private readonly Button _tagBtn;
         private readonly Button _syncBtn;
-        private readonly Button _refreshBtn;
+        private readonly Button _rtcBtn;
+        private readonly Button _closeBtn;
         private readonly Label _statusLabel;
-        private readonly FlowLayoutPanel _listPanel;
+        private readonly FlowLayoutPanel _tagBar;
+        private readonly SmoothFlowPanel _listPanel;
         private readonly System.Windows.Forms.Timer _debounce;
-        private List<Dictionary<string, object>> _items = new List<Dictionary<string, object>>();
-        private readonly Action<string> _onNotify;
 
-        public PineLinkHistoryForm(Icon icon, Action<string> onNotify)
+        private readonly Action<string> _onNotify;
+        private readonly Action _onToggleRtc;
+
+        private List<Dictionary<string, object>> _cachedItems = new List<Dictionary<string, object>>();
+        private List<string> _savedTags = new List<string>();
+        private string _activeTag = "";
+        private int _totalCount;
+        private bool _cacheLoaded;
+        private bool _rtcActive;
+        private bool _wifiUp;
+        private string _wifiSsid = "";
+        private IntPtr _lastExternalHwnd = IntPtr.Zero;
+        private bool _tookFocusForSearch;
+        private DateTime _lastShownAt = DateTime.MinValue;
+
+        public PineLinkHistoryForm(Icon icon, Action<string> onNotify, Action onToggleRtc)
         {
             _onNotify = onNotify;
-            Text = "PineLink — Transcript History";
-            Icon = icon;
-            Size = new Size(430, 540);
-            MinimumSize = new Size(340, 360);
-            StartPosition = FormStartPosition.Manual;
-            FormBorderStyle = FormBorderStyle.SizableToolWindow;
-            TopMost = true;
-            BackColor = Color.FromArgb(12, 24, 19);
-            ForeColor = Color.FromArgb(232, 244, 237);
-            Font = new Font("Segoe UI", 9.5f);
-            KeyPreview = true;
-            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Hide(); };
+            _onToggleRtc = onToggleRtc;
 
-            var topBar = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(10, 9, 10, 7), BackColor = Color.FromArgb(16, 32, 25) };
+            Text = "PineLink Clipboard History";
+            Icon = icon;
+            Size = new Size(466, 560);
+            MinimumSize = new Size(380, 380);
+            StartPosition = FormStartPosition.Manual;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            DoubleBuffered = true;
+            BackColor = Color.FromArgb(11, 22, 17);
+            ForeColor = Color.FromArgb(232, 244, 237);
+            Font = new Font("Segoe UI", 9.2f);
+            Padding = new Padding(1);
+            KeyPreview = true;
+            KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Escape)
+                {
+                    e.Handled = true;
+                    DismissOverlay();
+                }
+            };
+
+            // Outer crisp emerald border
+            Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Color.FromArgb(62, 122, 92), 1.5f))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                }
+            };
+
+            // Header bar (draggable)
+            var header = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 46,
+                Padding = new Padding(12, 9, 10, 7),
+                BackColor = Color.FromArgb(15, 31, 24)
+            };
+            header.MouseDown += DragWindowMouseDown;
+
+            var lblHeader = new Label
+            {
+                Text = "Clipboard history",
+                Dock = DockStyle.Left,
+                Width = 128,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(238, 250, 243),
+                Cursor = Cursors.SizeAll
+            };
+            lblHeader.MouseDown += DragWindowMouseDown;
+
             _searchBox = new TextBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(11, 22, 17),
+                BackColor = Color.FromArgb(10, 20, 15),
                 ForeColor = Color.FromArgb(235, 247, 240),
                 BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Segoe UI", 10f)
+                Font = new Font("Segoe UI", 9.5f)
             };
-            SetCueBanner(_searchBox, "Filter transcripts...");
+            SetCueBanner(_searchBox, "Filter entries...");
+            _searchBox.MouseDown += (s, e) =>
+            {
+                CaptureExternalForeground();
+                _tookFocusForSearch = true;
+                NativeMethods.SetForegroundWindow(Handle);
+                _searchBox.Focus();
+            };
 
-            _syncBtn = MakeBtn("Sync", 58);
+            _tagBtn = MakeBtn("+ Tag", 52, Color.FromArgb(22, 48, 36));
+            _tagBtn.Dock = DockStyle.Right;
+            _tagBtn.Click += (s, e) => AddSearchAsTag();
+
+            _syncBtn = MakeBtn("\u21BB", 30, Color.FromArgb(22, 48, 36));
             _syncBtn.Dock = DockStyle.Right;
+            _syncBtn.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             _syncBtn.Click += (s, e) => TriggerSync();
 
-            var spacer = new Panel { Dock = DockStyle.Right, Width = 6 };
-            _refreshBtn = MakeBtn("Refresh", 66);
-            _refreshBtn.Dock = DockStyle.Right;
-            _refreshBtn.Click += (s, e) => LoadHistoryAsync();
+            _closeBtn = MakeBtn("\u2715", 30, Color.FromArgb(56, 28, 30));
+            _closeBtn.Dock = DockStyle.Right;
+            _closeBtn.ForeColor = Color.FromArgb(255, 198, 198);
+            _closeBtn.FlatAppearance.BorderColor = Color.FromArgb(124, 58, 62);
+            _closeBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(92, 38, 42);
+            _closeBtn.Click += (s, e) => DismissOverlay();
 
-            var spacer2 = new Panel { Dock = DockStyle.Right, Width = 6 };
-            topBar.Controls.Add(_searchBox);
-            topBar.Controls.Add(spacer2);
-            topBar.Controls.Add(_syncBtn);
-            topBar.Controls.Add(spacer);
-            topBar.Controls.Add(_refreshBtn);
+            header.Controls.Add(_searchBox);
+            header.Controls.Add(MakeSpacer(6));
+            header.Controls.Add(_tagBtn);
+            header.Controls.Add(MakeSpacer(5));
+            header.Controls.Add(_syncBtn);
+            header.Controls.Add(MakeSpacer(5));
+            header.Controls.Add(_closeBtn);
+            header.Controls.Add(lblHeader);
+
+            // Sub-status bar with live transport badge + quick 0ms RTC toggle
+            var statusBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 28,
+                Padding = new Padding(12, 3, 10, 3),
+                BackColor = Color.FromArgb(13, 27, 21)
+            };
+            statusBar.MouseDown += DragWindowMouseDown;
 
             _statusLabel = new Label
             {
-                Dock = DockStyle.Top,
-                Height = 26,
-                Padding = new Padding(12, 4, 12, 0),
-                ForeColor = Color.FromArgb(156, 206, 180),
-                BackColor = Color.FromArgb(15, 30, 23),
-                Text = "Loading transcripts..."
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = Color.FromArgb(154, 204, 178),
+                Font = new Font("Segoe UI", 8.3f),
+                Text = "Click any card to insert immediately · Esc or \u2715 to close"
+            };
+            _statusLabel.MouseDown += DragWindowMouseDown;
+
+            _rtcBtn = MakeBtn("Live Stream", 82, Color.FromArgb(20, 44, 33));
+            _rtcBtn.Dock = DockStyle.Right;
+            _rtcBtn.Font = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+            _rtcBtn.Click += (s, e) =>
+            {
+                if (_onToggleRtc != null) _onToggleRtc();
             };
 
-            _listPanel = new FlowLayoutPanel
+            statusBar.Controls.Add(_statusLabel);
+            statusBar.Controls.Add(_rtcBtn);
+
+            // Tag pill bar (auto-hides when no tags saved)
+            _tagBar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                MaximumSize = new Size(464, 56),
+                Padding = new Padding(10, 4, 10, 4),
+                BackColor = Color.FromArgb(12, 24, 19),
+                Visible = false
+            };
+
+            // Scrollable entry list
+            _listPanel = new SmoothFlowPanel
             {
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
-                Padding = new Padding(8),
-                BackColor = Color.FromArgb(11, 22, 17)
+                Padding = new Padding(9, 7, 9, 9),
+                BackColor = Color.FromArgb(10, 20, 15)
             };
             _listPanel.SizeChanged += (s, e) => ResizeCards();
 
             Controls.Add(_listPanel);
-            Controls.Add(_statusLabel);
-            Controls.Add(topBar);
+            Controls.Add(_tagBar);
+            Controls.Add(statusBar);
+            Controls.Add(header);
 
-            _debounce = new System.Windows.Forms.Timer { Interval = 240 };
-            _debounce.Tick += (s, e) => { _debounce.Stop(); LoadHistoryAsync(); };
+            _debounce = new System.Windows.Forms.Timer { Interval = 180 };
+            _debounce.Tick += (s, e) => { _debounce.Stop(); RefreshFromApiAsync(false); };
             _searchBox.TextChanged += (s, e) => { _debounce.Stop(); _debounce.Start(); };
 
             FormClosing += (s, e) =>
@@ -292,46 +468,164 @@ namespace PineLinkTrayApp
                 if (e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
-                    Hide();
+                    DismissOverlay();
                 }
             };
         }
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= NativeMethods.WS_EX_TOPMOST | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
+                return cp;
+            }
+        }
+
+        private void DragWindowMouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                NativeMethods.ReleaseCapture();
+                NativeMethods.SendMessage(Handle, NativeMethods.WM_NCLBUTTONDOWN, new IntPtr(NativeMethods.HTCAPTION), IntPtr.Zero);
+            }
+        }
+
+        private static Panel MakeSpacer(int width)
+        {
+            return new Panel { Dock = DockStyle.Right, Width = width, BackColor = Color.Transparent };
+        }
 
         private static void SetCueBanner(TextBox tb, string text)
         {
             tb.HandleCreated += (s, e) =>
             {
-                try { SendMessage(tb.Handle, 0x1501, (IntPtr)1, text); } catch { }
+                try { NativeMethods.SendMessage(tb.Handle, 0x1501, (IntPtr)1, text); } catch { }
             };
         }
 
-        private static Button MakeBtn(string text, int width)
+        private static Button MakeBtn(string text, int width, Color bg)
         {
             var b = new Button
             {
                 Text = text,
                 Width = width,
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(26, 54, 41),
+                BackColor = bg,
                 ForeColor = Color.FromArgb(214, 245, 228),
                 Cursor = Cursors.Hand,
-                Font = new Font("Segoe UI", 8.75f, FontStyle.Bold)
+                Font = new Font("Segoe UI", 8.4f, FontStyle.Bold),
+                TabStop = false
             };
-            b.FlatAppearance.BorderColor = Color.FromArgb(62, 112, 87);
-            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(38, 78, 59);
+            b.FlatAppearance.BorderColor = Color.FromArgb(56, 102, 80);
+            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(36, 76, 56);
             return b;
+        }
+
+        private void CaptureExternalForeground()
+        {
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg != IntPtr.Zero && fg != Handle)
+            {
+                _lastExternalHwnd = fg;
+            }
+        }
+
+        public void PrewarmHandle()
+        {
+            if (!IsHandleCreated) CreateHandle();
+            RefreshFromApiAsync(true);
+        }
+
+        public void UpdateTransportState(bool rtcActive, bool wifiUp, string wifiSsid)
+        {
+            _rtcActive = rtcActive;
+            _wifiUp = wifiUp;
+            _wifiSsid = wifiSsid ?? "";
+            if (IsDisposed) return;
+            _rtcBtn.Text = rtcActive ? "\u26A1 RTC ON" : "Live Stream";
+            _rtcBtn.BackColor = rtcActive ? Color.FromArgb(28, 88, 54) : Color.FromArgb(20, 44, 33);
+            _rtcBtn.ForeColor = rtcActive ? Color.FromArgb(148, 255, 192) : Color.FromArgb(196, 232, 212);
+            UpdateStatusLine();
+        }
+
+        private void UpdateStatusLine()
+        {
+            string linkTag = _rtcActive ? "\u26A1 RTC 0ms" : (_wifiUp ? "\u26A1 5G Wi-Fi" : "BLE Fast-Sync");
+            string filterNote = string.IsNullOrEmpty(_activeTag) ? "" : (" · #" + _activeTag);
+            _statusLabel.Text = string.Format("{0} · {1} of {2}{3}", linkTag, _cachedItems.Count, _totalCount, filterNote);
+        }
+
+        public void ToggleAtCursor()
+        {
+            // Ignore accidental toggle bounce within 350ms
+            if (Visible)
+            {
+                if ((DateTime.UtcNow - _lastShownAt).TotalMilliseconds < 350) return;
+                DismissOverlay();
+                return;
+            }
+            ShowAtCursor();
+        }
+
+        public void ShowAtCursor()
+        {
+            CaptureExternalForeground();
+            _tookFocusForSearch = false;
+            _lastShownAt = DateTime.UtcNow;
+
+            Point cursor = Cursor.Position;
+            Rectangle wa = Screen.FromPoint(cursor).WorkingArea;
+            int x = cursor.X + 18;
+            int y = cursor.Y - 40;
+            if (x + Width > wa.Right - 8) x = cursor.X - Width - 18;
+            if (x < wa.Left + 8) x = wa.Left + 8;
+            if (y + Height > wa.Bottom - 8) y = wa.Bottom - Height - 8;
+            if (y < wa.Top + 8) y = wa.Top + 8;
+
+            Location = new Point(x, y);
+            ShowNoActivate();
+            // Refresh silently in background so cached items show at 0ms!
+            RefreshFromApiAsync(false);
         }
 
         public void ShowNearClock()
         {
-            var wa = Screen.PrimaryScreen.WorkingArea;
+            CaptureExternalForeground();
+            _tookFocusForSearch = false;
+            _lastShownAt = DateTime.UtcNow;
+
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             Location = new Point(Math.Max(wa.Left + 8, wa.Right - Width - 12), Math.Max(wa.Top + 8, wa.Bottom - Height - 12));
-            Show();
-            Activate();
-            LoadHistoryAsync();
+            ShowNoActivate();
+            RefreshFromApiAsync(false);
+        }
+
+        private void ShowNoActivate()
+        {
+            if (!IsHandleCreated) CreateHandle();
+            NativeMethods.ShowWindow(Handle, NativeMethods.SW_SHOWNOACTIVATE);
+            NativeMethods.SetWindowPos(
+                Handle,
+                NativeMethods.HWND_TOPMOST,
+                Left,
+                Top,
+                Width,
+                Height,
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            Visible = true;
+        }
+
+        public void DismissOverlay()
+        {
+            _tookFocusForSearch = false;
+            if (Visible) Hide();
         }
 
         private void TriggerSync()
@@ -340,18 +634,124 @@ namespace PineLinkTrayApp
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 PineApi.Post("/sync", null, 5000);
-                Thread.Sleep(1200);
-                if (!IsDisposed) BeginInvoke((Action)(() => LoadHistoryAsync()));
+                Thread.Sleep(900);
+                if (!IsDisposed) BeginInvoke((Action)(() => RefreshFromApiAsync(false)));
             });
         }
 
-        public void LoadHistoryAsync()
+        private void AddSearchAsTag()
+        {
+            string val = (_searchBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(val)) return;
+            if (!_savedTags.Exists(t => string.Equals(t, val, StringComparison.OrdinalIgnoreCase)))
+            {
+                _savedTags.Add(val);
+                var copy = new List<string>(_savedTags);
+                RenderTagBar();
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    PineApi.Post("/tags", new Dictionary<string, object> { { "tags", copy.ToArray() } }, 4000);
+                });
+            }
+            _activeTag = val;
+            _searchBox.Text = val;
+            RenderTagBar();
+            RefreshFromApiAsync(false);
+        }
+
+        private void RemoveSavedTag(string tag)
+        {
+            _savedTags.RemoveAll(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase));
+            if (string.Equals(_activeTag, tag, StringComparison.OrdinalIgnoreCase))
+            {
+                _activeTag = "";
+                _searchBox.Text = "";
+            }
+            var copy = new List<string>(_savedTags);
+            RenderTagBar();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                PineApi.Post("/tags", new Dictionary<string, object> { { "tags", copy.ToArray() } }, 4000);
+            });
+            RefreshFromApiAsync(false);
+        }
+
+        private void RenderTagBar()
+        {
+            _tagBar.SuspendLayout();
+            _tagBar.Controls.Clear();
+            if (_savedTags.Count == 0)
+            {
+                _tagBar.Visible = false;
+                _tagBar.ResumeLayout();
+                return;
+            }
+            foreach (string tag in _savedTags)
+            {
+                string captured = tag;
+                bool selected = string.Equals(_activeTag, captured, StringComparison.OrdinalIgnoreCase);
+                var pill = new FlowLayoutPanel
+                {
+                    AutoSize = true,
+                    WrapContents = false,
+                    BackColor = selected ? Color.FromArgb(36, 92, 64) : Color.FromArgb(20, 42, 32),
+                    Padding = new Padding(5, 2, 3, 2),
+                    Margin = new Padding(0, 0, 5, 3),
+                    Cursor = Cursors.Hand
+                };
+                var lbl = new Label
+                {
+                    Text = "#" + captured,
+                    AutoSize = true,
+                    ForeColor = selected ? Color.FromArgb(236, 255, 244) : Color.FromArgb(172, 224, 198),
+                    Font = new Font("Segoe UI", 8.0f, selected ? FontStyle.Bold : FontStyle.Regular),
+                    Padding = new Padding(0, 1, 2, 0),
+                    Cursor = Cursors.Hand
+                };
+                lbl.Click += (s, e) =>
+                {
+                    if (string.Equals(_activeTag, captured, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _activeTag = "";
+                        _searchBox.Text = "";
+                    }
+                    else
+                    {
+                        _activeTag = captured;
+                        _searchBox.Text = captured;
+                    }
+                    RenderTagBar();
+                    RefreshFromApiAsync(false);
+                };
+                var xBtn = new Label
+                {
+                    Text = "\u00D7",
+                    AutoSize = true,
+                    ForeColor = Color.FromArgb(176, 198, 186),
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                    Padding = new Padding(2, 0, 2, 0),
+                    Cursor = Cursors.Hand
+                };
+                xBtn.Click += (s, e) => RemoveSavedTag(captured);
+                pill.Controls.Add(lbl);
+                pill.Controls.Add(xBtn);
+                _tagBar.Controls.Add(pill);
+            }
+            _tagBar.Visible = true;
+            _tagBar.ResumeLayout();
+        }
+
+        public void RefreshFromApiAsync(bool silent)
         {
             string q = (_searchBox.Text ?? "").Trim();
-            _statusLabel.Text = string.IsNullOrEmpty(q) ? "Loading latest transcripts..." : "Searching \"" + q + "\"...";
+            if (!silent && !_cacheLoaded)
+            {
+                _statusLabel.Text = "Loading latest transcripts...";
+            }
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var res = PineApi.Get("/history?limit=30&offset=0&q=" + Uri.EscapeDataString(q), 5000);
+                var tagsRes = PineApi.Get("/tags", 3000);
                 var list = new List<Dictionary<string, object>>();
                 int total = 0;
                 if (res != null && res.ContainsKey("items"))
@@ -368,102 +768,265 @@ namespace PineLinkTrayApp
                         }
                     }
                 }
+                var tags = PineApi.StrList(tagsRes, "tags");
                 if (!IsDisposed)
                 {
-                    BeginInvoke((Action)(() => RenderItems(list, total, res != null)));
+                    try
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (tagsRes != null)
+                            {
+                                _savedTags = tags;
+                                RenderTagBar();
+                            }
+                            RenderItems(list, total, res != null);
+                        }));
+                    }
+                    catch { }
                 }
             });
         }
 
         private void ResizeCards()
         {
-            int w = Math.Max(260, _listPanel.ClientSize.Width - 22);
+            int w = Math.Max(300, _listPanel.ClientSize.Width - 22);
             foreach (Control c in _listPanel.Controls) c.Width = w;
+        }
+
+        private static string CollapseLines(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var sb = new StringBuilder(s.Length);
+            bool lastSpace = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ')
+                {
+                    if (!lastSpace)
+                    {
+                        sb.Append(' ');
+                        lastSpace = true;
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                    lastSpace = false;
+                }
+            }
+            return sb.ToString().Trim();
+        }
+
+        private static string FormatSavedTime(Dictionary<string, object> item)
+        {
+            string raw = PineApi.Str(item, "saved_at");
+            if (string.IsNullOrEmpty(raw)) return "";
+            double unix;
+            if (double.TryParse(raw, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out unix) && unix > 1000000000)
+            {
+                var dt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(unix).ToLocalTime();
+                return dt.ToString("MMM d, h:mm tt");
+            }
+            DateTime parsed;
+            if (DateTime.TryParse(raw, out parsed))
+            {
+                return parsed.ToLocalTime().ToString("MMM d, h:mm tt");
+            }
+            return "";
         }
 
         private void RenderItems(List<Dictionary<string, object>> list, int total, bool ok)
         {
-            _items = list;
+            _cachedItems = list;
+            _totalCount = total;
+            _cacheLoaded = ok;
+
             _listPanel.SuspendLayout();
             _listPanel.Controls.Clear();
             if (!ok)
             {
-                _statusLabel.Text = "PineLink service unreachable — start PineLink from the tray menu.";
+                _statusLabel.Text = "PineLink service unreachable — start PineLink from tray menu.";
                 _listPanel.ResumeLayout();
                 return;
             }
-            _statusLabel.Text = list.Count == 0
-                ? "No matching transcripts."
-                : string.Format("Showing {0} of {1} transcripts · Click Copy or Insert", list.Count, total);
+            UpdateStatusLine();
 
-            int cardWidth = Math.Max(260, _listPanel.ClientSize.Width - 22);
+            int cardWidth = Math.Max(300, _listPanel.ClientSize.Width - 22);
             foreach (var item in list)
             {
                 string id = PineApi.Str(item, "id");
                 string title = PineApi.Str(item, "title", "Saved transcript");
-                string text = PineApi.Str(item, "text").Trim();
+                string text = CollapseLines(PineApi.Str(item, "text"));
+                string source = PineApi.Str(item, "source", "clip");
                 bool ready = PineApi.Bool(item, "transcript_ready") && !string.IsNullOrEmpty(text);
+                bool audioAvail = PineApi.Bool(item, "audio_available");
+                string when = FormatSavedTime(item);
+                string sourceLabel = source == "live_link" ? "Live Link" : (source == "quick_clipboard" ? "Quick capture" : "Clip recording");
+                string metaRight = string.IsNullOrEmpty(when) ? sourceLabel : (sourceLabel + " \u00B7 " + when);
 
                 var card = new Panel
                 {
                     Width = cardWidth,
-                    BackColor = Color.FromArgb(19, 38, 29),
-                    Padding = new Padding(10, 8, 10, 8),
-                    Margin = new Padding(0, 0, 0, 7)
+                    BackColor = Color.FromArgb(18, 36, 28),
+                    Margin = new Padding(0, 0, 0, 7),
+                    Cursor = ready ? Cursors.Hand : Cursors.Default
                 };
+                Color cardBgNormal = Color.FromArgb(18, 36, 28);
+                Color cardBgHover = Color.FromArgb(24, 50, 38);
                 card.Paint += (s, e) =>
                 {
-                    using (var p = new Pen(Color.FromArgb(46, 82, 65)))
+                    using (var p = new Pen(Color.FromArgb(46, 86, 66)))
                         e.Graphics.DrawRectangle(p, 0, 0, card.Width - 1, card.Height - 1);
                 };
 
-                var lblTitle = new Label
-                {
-                    Text = title.Length > 72 ? title.Substring(0, 72) + "..." : title,
-                    ForeColor = Color.FromArgb(228, 245, 236),
-                    Font = new Font("Segoe UI", 9.2f, FontStyle.Bold),
-                    AutoSize = false,
-                    Location = new Point(10, 7),
-                    Size = new Size(cardWidth - 20, 20),
-                    AutoEllipsis = true
-                };
+                // Top-right compact icon row: [Copy] [x] [Play] [Folder]
+                int btnSize = 24;
+                int rightEdge = cardWidth - 8;
+                int btnY = 6;
 
-                string preview = ready ? (text.Length > 180 ? text.Substring(0, 180) + "..." : text) : "Transcript pending";
-                var lblBody = new Label
-                {
-                    Text = preview,
-                    ForeColor = ready ? Color.FromArgb(196, 222, 208) : Color.FromArgb(220, 198, 134),
-                    Font = new Font("Segoe UI", 8.8f),
-                    AutoSize = false,
-                    Location = new Point(10, 28),
-                    Size = new Size(cardWidth - 20, 42)
-                };
+                var btnDelete = MakeIconBtn("\u2715", Color.FromArgb(54, 26, 28), Color.FromArgb(245, 178, 178), Color.FromArgb(116, 56, 60));
+                btnDelete.Location = new Point(rightEdge - btnSize, btnY);
+                btnDelete.Click += (s, e) => DeleteEntry(id);
 
-                var btnCopy = MakeBtn("Copy", 58);
-                btnCopy.Height = 24;
-                btnCopy.Location = new Point(10, 74);
+                var btnCopy = MakeIconBtn("\u2398", Color.FromArgb(24, 52, 39), Color.FromArgb(206, 240, 222), Color.FromArgb(56, 102, 80));
+                btnCopy.Location = new Point(btnDelete.Left - btnSize - 4, btnY);
                 btnCopy.Enabled = ready;
                 btnCopy.Click += (s, e) => CopyEntry(id);
 
-                var btnInsert = MakeBtn("Insert into field", 108);
-                btnInsert.Height = 24;
-                btnInsert.Location = new Point(74, 74);
-                btnInsert.Enabled = ready;
-                btnInsert.Click += (s, e) => InsertEntry(id);
+                int titleRight = btnCopy.Left - 8;
+                if (audioAvail)
+                {
+                    var btnFolder = MakeIconBtn("\uD83D\uDCC1", Color.FromArgb(22, 46, 35), Color.FromArgb(196, 232, 212), Color.FromArgb(52, 96, 74));
+                    btnFolder.Location = new Point(btnCopy.Left - btnSize - 4, btnY);
+                    btnFolder.Click += (s, e) => OpenAudioAction(id, "open-folder");
+                    card.Controls.Add(btnFolder);
 
-                card.Height = 106;
+                    var btnPlay = MakeIconBtn("\u25B6", Color.FromArgb(22, 46, 35), Color.FromArgb(196, 232, 212), Color.FromArgb(52, 96, 74));
+                    btnPlay.Location = new Point(btnFolder.Left - btnSize - 4, btnY);
+                    btnPlay.Click += (s, e) => OpenAudioAction(id, "play");
+                    card.Controls.Add(btnPlay);
+
+                    titleRight = btnPlay.Left - 8;
+                }
+
+                var lblTitle = new Label
+                {
+                    Text = title,
+                    ForeColor = Color.FromArgb(236, 250, 242),
+                    Font = new Font("Segoe UI", 9.0f, FontStyle.Bold),
+                    AutoSize = false,
+                    AutoEllipsis = true,
+                    Location = new Point(10, 8),
+                    Size = new Size(Math.Max(110, titleRight - 10), 19),
+                    BackColor = Color.Transparent,
+                    Cursor = ready ? Cursors.Hand : Cursors.Default
+                };
+
+                // Full-width transcript body — optimal space!
+                string preview = ready ? (text.Length > 260 ? text.Substring(0, 260) + "..." : text) : "Transcript pending";
+                var bodyFont = new Font("Segoe UI", 8.8f);
+                int bodyWidth = cardWidth - 20;
+                Size measured = TextRenderer.MeasureText(
+                    preview,
+                    bodyFont,
+                    new Size(bodyWidth, 72),
+                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+                int bodyHeight = Math.Max(20, Math.Min(68, measured.Height + 3));
+
+                var lblBody = new Label
+                {
+                    Text = preview,
+                    ForeColor = ready ? Color.FromArgb(204, 230, 216) : Color.FromArgb(228, 202, 128),
+                    Font = bodyFont,
+                    AutoSize = false,
+                    AutoEllipsis = true,
+                    Location = new Point(10, 32),
+                    Size = new Size(bodyWidth, bodyHeight),
+                    BackColor = Color.Transparent,
+                    Cursor = ready ? Cursors.Hand : Cursors.Default
+                };
+
+                // Bottom single-line footer: [Insert on left] ... [Clip recording · time on right]
+                int footY = lblBody.Bottom + 5;
+                var lblInsert = new Label
+                {
+                    Text = ready ? "\u21B5 Insert into text field" : "\u23F3 Waiting for transcription",
+                    ForeColor = ready ? Color.FromArgb(132, 224, 178) : Color.FromArgb(172, 186, 176),
+                    Font = new Font("Segoe UI", 8.1f, FontStyle.Bold),
+                    AutoSize = false,
+                    Location = new Point(10, footY),
+                    Size = new Size(155, 18),
+                    BackColor = Color.Transparent,
+                    Cursor = ready ? Cursors.Hand : Cursors.Default
+                };
+
+                var lblMeta = new Label
+                {
+                    Text = metaRight,
+                    ForeColor = Color.FromArgb(132, 174, 152),
+                    Font = new Font("Segoe UI", 7.8f),
+                    AutoSize = false,
+                    TextAlign = ContentAlignment.MiddleRight,
+                    Location = new Point(166, footY),
+                    Size = new Size(Math.Max(100, cardWidth - 176), 18),
+                    BackColor = Color.Transparent,
+                    Cursor = ready ? Cursors.Hand : Cursors.Default
+                };
+
+                card.Height = footY + 23;
                 card.Controls.Add(lblTitle);
-                card.Controls.Add(lblBody);
                 card.Controls.Add(btnCopy);
-                card.Controls.Add(btnInsert);
+                card.Controls.Add(btnDelete);
+                card.Controls.Add(lblBody);
+                card.Controls.Add(lblInsert);
+                card.Controls.Add(lblMeta);
+
+                if (ready)
+                {
+                    string capturedId = id;
+                    EventHandler clickInsert = (s, e) => InsertEntry(capturedId);
+                    EventHandler enterHover = (s, e) => { card.BackColor = cardBgHover; };
+                    EventHandler leaveHover = (s, e) => { card.BackColor = cardBgNormal; };
+                    card.Click += clickInsert;
+                    lblTitle.Click += clickInsert;
+                    lblBody.Click += clickInsert;
+                    lblInsert.Click += clickInsert;
+                    lblMeta.Click += clickInsert;
+                    card.MouseEnter += enterHover;
+                    lblBody.MouseEnter += enterHover;
+                    lblInsert.MouseEnter += enterHover;
+                    card.MouseLeave += leaveHover;
+                }
+
                 _listPanel.Controls.Add(card);
             }
             _listPanel.ResumeLayout();
         }
 
+        private static Button MakeIconBtn(string glyph, Color bg, Color fg, Color border)
+        {
+            var b = new Button
+            {
+                Text = glyph,
+                Size = new Size(24, 24),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = bg,
+                ForeColor = fg,
+                Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
+                Padding = new Padding(0),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            b.FlatAppearance.BorderColor = border;
+            return b;
+        }
+
         private void CopyEntry(string id)
         {
-            _statusLabel.Text = "Copying transcript...";
+            _statusLabel.Text = "Copying formatted transcript...";
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var res = PineApi.Post("/history/" + Uri.EscapeDataString(id) + "/copy", null, 5000);
@@ -479,12 +1042,49 @@ namespace PineLinkTrayApp
             });
         }
 
-        private void InsertEntry(string id)
+        private void DeleteEntry(string id)
         {
-            Hide();
+            _statusLabel.Text = "Deleting entry...";
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                Thread.Sleep(120);
+                var res = PineApi.Post("/history/" + Uri.EscapeDataString(id) + "/delete", null, 6000);
+                if (!IsDisposed)
+                {
+                    BeginInvoke((Action)(() => RefreshFromApiAsync(false)));
+                }
+            });
+        }
+
+        private void OpenAudioAction(string id, string action)
+        {
+            _statusLabel.Text = action == "play" ? "Opening audio clip..." : "Opening recording folder...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var res = PineApi.Post("/history/" + Uri.EscapeDataString(id) + "/" + action, null, 15000);
+                bool ok = PineApi.Bool(res, "ok");
+                if (!IsDisposed)
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        _statusLabel.Text = ok ? (action == "play" ? "Playing audio clip." : "Opened clip in Explorer.") : "Audio unavailable.";
+                    }));
+                }
+            });
+        }
+
+        private void InsertEntry(string id)
+        {
+            bool restoreFocus = _tookFocusForSearch;
+            IntPtr targetHwnd = _lastExternalHwnd;
+            DismissOverlay();
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (restoreFocus && targetHwnd != IntPtr.Zero)
+                {
+                    NativeMethods.SetForegroundWindow(targetHwnd);
+                    Thread.Sleep(35);
+                }
                 var res = PineApi.Post("/history/" + Uri.EscapeDataString(id) + "/insert", null, 6000);
                 bool ok = PineApi.Bool(res, "ok");
                 if (!ok) PineApi.Post("/history/" + Uri.EscapeDataString(id) + "/copy", null, 4000);
@@ -493,7 +1093,190 @@ namespace PineLinkTrayApp
                     BeginInvoke((Action)(() =>
                     {
                         if (_onNotify != null)
-                            _onNotify(ok ? "Inserted transcript into active text field." : "Copied to clipboard (focus a text field to insert).");
+                            _onNotify(ok ? "Inserted transcript into active text field." : "Copied to clipboard (click a text field to paste).");
+                    }));
+                }
+            });
+        }
+    }
+
+    internal class WifiSetupForm : Form
+    {
+        private readonly ComboBox _ssidBox;
+        private readonly TextBox _passBox;
+        private readonly Button _scanBtn;
+        private readonly Button _joinBtn;
+        private readonly Label _status;
+        private readonly Action<string> _onNotify;
+
+        public WifiSetupForm(Icon icon, Action<string> onNotify)
+        {
+            _onNotify = onNotify;
+            Text = "Clip 5 GHz Wi-Fi Fast Sync Setup";
+            Icon = icon;
+            Size = new Size(410, 245);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = true;
+            BackColor = Color.FromArgb(13, 25, 20);
+            ForeColor = Color.FromArgb(232, 244, 237);
+            Font = new Font("Segoe UI", 9.2f);
+
+            var lblInfo = new Label
+            {
+                Text = "Join Clip B1FB to your 5 GHz Wi-Fi router so clips sync over LAN UDP in <0.5s (password is stored only on the Clip).",
+                Location = new Point(14, 12),
+                Size = new Size(370, 36),
+                ForeColor = Color.FromArgb(166, 212, 188)
+            };
+
+            var lblSsid = new Label { Text = "5 GHz Wi-Fi Network (SSID):", Location = new Point(14, 56), AutoSize = true };
+            _ssidBox = new ComboBox
+            {
+                Location = new Point(14, 76),
+                Size = new Size(280, 26),
+                BackColor = Color.FromArgb(10, 20, 15),
+                ForeColor = Color.FromArgb(235, 247, 240)
+            };
+
+            _scanBtn = new Button
+            {
+                Text = "Scan",
+                Location = new Point(302, 75),
+                Size = new Size(80, 26),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(26, 56, 42),
+                ForeColor = Color.FromArgb(220, 246, 232)
+            };
+            _scanBtn.Click += (s, e) => ScanNetworksAsync();
+
+            var lblPass = new Label { Text = "Wi-Fi Password (WPA2-Personal):", Location = new Point(14, 110), AutoSize = true };
+            _passBox = new TextBox
+            {
+                Location = new Point(14, 130),
+                Size = new Size(368, 25),
+                UseSystemPasswordChar = true,
+                BackColor = Color.FromArgb(10, 20, 15),
+                ForeColor = Color.FromArgb(235, 247, 240),
+                BorderStyle = BorderStyle.FixedSingle
+            };
+
+            _status = new Label
+            {
+                Location = new Point(14, 162),
+                Size = new Size(265, 34),
+                ForeColor = Color.FromArgb(156, 214, 184),
+                Text = "Click Scan to list Clip's 5 GHz networks..."
+            };
+
+            _joinBtn = new Button
+            {
+                Text = "Connect 5G",
+                Location = new Point(286, 164),
+                Size = new Size(96, 30),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(30, 86, 56),
+                ForeColor = Color.FromArgb(232, 255, 242),
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+            };
+            _joinBtn.Click += (s, e) => JoinAsync();
+
+            Controls.Add(lblInfo);
+            Controls.Add(lblSsid);
+            Controls.Add(_ssidBox);
+            Controls.Add(_scanBtn);
+            Controls.Add(lblPass);
+            Controls.Add(_passBox);
+            Controls.Add(_status);
+            Controls.Add(_joinBtn);
+
+            Shown += (s, e) => ScanNetworksAsync();
+        }
+
+        private void ScanNetworksAsync()
+        {
+            _scanBtn.Enabled = false;
+            _status.Text = "Scanning nearby Wi-Fi on Clip (takes ~4s)...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var res = PineApi.Post("/wifi/scan", null, 30000);
+                var nets = new List<string>();
+                if (res != null && res.ContainsKey("networks"))
+                {
+                    var arr = res["networks"] as object[];
+                    if (arr != null)
+                    {
+                        foreach (var o in arr)
+                        {
+                            var d = o as Dictionary<string, object>;
+                            if (d == null) continue;
+                            string ssid = PineApi.Str(d, "ssid");
+                            if (string.IsNullOrEmpty(ssid)) continue;
+                            if (!PineApi.Bool(d, "joinable")) continue;
+                            if (!nets.Contains(ssid)) nets.Add(ssid);
+                        }
+                    }
+                }
+                if (!IsDisposed)
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        _scanBtn.Enabled = true;
+                        _ssidBox.Items.Clear();
+                        foreach (var n in nets) _ssidBox.Items.Add(n);
+                        if (nets.Count > 0 && string.IsNullOrEmpty(_ssidBox.Text)) _ssidBox.SelectedIndex = 0;
+                        _status.Text = nets.Count > 0
+                            ? string.Format("Found {0} joinable networks (5 GHz listed first).", nets.Count)
+                            : ("Scan returned no networks: " + PineApi.Str(res, "error", "type SSID manually"));
+                    }));
+                }
+            });
+        }
+
+        private void JoinAsync()
+        {
+            string ssid = (_ssidBox.Text ?? "").Trim();
+            string pass = _passBox.Text ?? "";
+            if (string.IsNullOrEmpty(ssid))
+            {
+                _status.Text = "Enter or select a Wi-Fi SSID first.";
+                return;
+            }
+            _joinBtn.Enabled = false;
+            _status.Text = "Joining Clip to " + ssid + " (takes ~5-10s)...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var res = PineApi.Post("/wifi/join", new Dictionary<string, object>
+                {
+                    { "ssid", ssid },
+                    { "password", pass },
+                    { "auto", true }
+                }, 40000);
+                bool ok = PineApi.Bool(res, "ok");
+                string ip = PineApi.Str(res, "sta_ip");
+                bool verified = PineApi.Bool(res, "udp_verified");
+                double pingMs = PineApi.Num(res, "udp_ping_ms", -1);
+                string err = PineApi.Str(res, "error", "Could not join network");
+                if (!IsDisposed)
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        _joinBtn.Enabled = true;
+                        if (ok)
+                        {
+                            string msg = verified
+                                ? string.Format("5 GHz Wi-Fi LIVE at {0} ({1:0.0} ms UDP)!", ip, pingMs)
+                                : ("Joined " + ssid + " (" + ip + ")");
+                            _status.Text = msg;
+                            if (_onNotify != null) _onNotify(msg);
+                            Close();
+                        }
+                        else
+                        {
+                            _status.Text = "Failed: " + err;
+                        }
                     }));
                 }
             });
@@ -505,6 +1288,7 @@ namespace PineLinkTrayApp
         private readonly NotifyIcon _tray;
         private readonly ContextMenuStrip _menu;
         private readonly ToolStripMenuItem _statusHeader;
+        private readonly ToolStripMenuItem _wifiItem;
         private readonly ToolStripMenuItem _rtcItem;
         private readonly ToolStripMenuItem _walkupItem;
         private readonly ToolStripMenuItem _liveLinkItem;
@@ -519,6 +1303,8 @@ namespace PineLinkTrayApp
         private readonly Icon _iconWarming;
         private readonly Icon _iconOffline;
         private PineLinkHistoryForm _historyForm;
+        private readonly Thread _sseThread;
+        private volatile bool _exiting;
 
         private bool _running;
         private bool _ready;
@@ -526,7 +1312,11 @@ namespace PineLinkTrayApp
         private string _model = "";
         private string _liveLinkState = "idle";
         private bool _rtcActive;
-        private bool _autoWalkup = true;
+        private bool _autoWalkup;
+        private bool _wifiUp;
+        private bool _wifiConfigured;
+        private string _wifiSsid = "";
+        private string _wifiIp = "";
         private bool _pollBusy;
 
         public PineLinkTrayContext()
@@ -549,12 +1339,13 @@ namespace PineLinkTrayApp
 
             _menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false };
             _statusHeader = new ToolStripMenuItem("PineLink · Checking...") { Enabled = false, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-            _rtcItem = new ToolStripMenuItem("Start Real-Time Stream (0ms BLE)", null, (s, e) => ToggleRtcStream()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-            _walkupItem = new ToolStripMenuItem("Walk-Up Auto-Dictation: ON", null, (s, e) => ToggleAutoWalkup());
+            _wifiItem = new ToolStripMenuItem("5 GHz Wi-Fi Fast Sync: Setup...", null, (s, e) => OnWifiMenuClick()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            _rtcItem = new ToolStripMenuItem("Start Real-Time Stream (0ms BLE)", null, (s, e) => ToggleRtcStream());
+            _walkupItem = new ToolStripMenuItem("Walk-Up Auto-Dictation: OFF", null, (s, e) => ToggleAutoWalkup());
             _liveLinkItem = new ToolStripMenuItem("Live Link: Checking...", null, (s, e) => ToggleLiveLink());
 
             _historyMenu = new ToolStripMenuItem("Transcript History");
-            _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Open History Window...", null, (s, e) => OpenHistoryWindow()));
+            _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Open History Overlay...", null, (s, e) => OpenHistoryWindow()));
             _historyMenu.DropDownItems.Add(new ToolStripSeparator());
             _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Loading recent transcripts...") { Enabled = false });
             _historyMenu.DropDownOpening += (s, e) => RefreshHistorySubmenuAsync();
@@ -570,6 +1361,7 @@ namespace PineLinkTrayApp
             manageMenu.DropDownItems.Add(_restartItem);
             manageMenu.DropDownItems.Add(_stopItem);
             manageMenu.DropDownItems.Add(new ToolStripSeparator());
+            manageMenu.DropDownItems.Add(new ToolStripMenuItem("Configure Clip 5 GHz Wi-Fi...", null, (s, e) => OpenWifiSetupDialog()));
             manageMenu.DropDownItems.Add(new ToolStripMenuItem("Open Status JSON in Browser", null, (s, e) => OpenUrl(PineApi.BaseUrl + "/status")));
             manageMenu.DropDownItems.Add(new ToolStripMenuItem("Open PineLink Log", null, (s, e) => OpenLog()));
             manageMenu.DropDownItems.Add(new ToolStripMenuItem("Open PineLink Folder", null, (s, e) => OpenInstallDir()));
@@ -579,6 +1371,7 @@ namespace PineLinkTrayApp
             var stopAndExit = new ToolStripMenuItem("Stop Service && Exit", null, (s, e) => ExitTray(true));
 
             _menu.Items.Add(_statusHeader);
+            _menu.Items.Add(_wifiItem);
             _menu.Items.Add(_rtcItem);
             _menu.Items.Add(_walkupItem);
             _menu.Items.Add(_liveLinkItem);
@@ -605,10 +1398,98 @@ namespace PineLinkTrayApp
                 if (e.Button == MouseButtons.Left) OpenHistoryWindow();
             };
 
+            // Pre-create & pre-warm the 0ms native Clipboard History overlay
+            _historyForm = new PineLinkHistoryForm(_iconReady, ShowTip, ToggleRtcStream);
+            _historyForm.PrewarmHandle();
+
+            // Persistent SSE connection to PineLink for <5ms double-tap overlay triggers
+            _sseThread = new Thread(RunSseLoop) { IsBackground = true, Name = "PineLinkTraySSE" };
+            _sseThread.Start();
+
             _pollTimer = new System.Windows.Forms.Timer { Interval = 4000 };
             _pollTimer.Tick += (s, e) => PollHealthAsync();
             _pollTimer.Start();
             PollHealthAsync();
+        }
+
+        private void RunSseLoop()
+        {
+            while (!_exiting)
+            {
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(PineApi.BaseUrl + "/events?client=tray-overlay");
+                    req.Method = "GET";
+                    req.Timeout = 10000;
+                    req.ReadWriteTimeout = 30000;
+                    req.Accept = "text/event-stream";
+                    req.Proxy = null;
+
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string currentEvent = "";
+                        var dataBuf = new StringBuilder();
+                        string line;
+                        while (!_exiting && (line = sr.ReadLine()) != null)
+                        {
+                            if (line.Length == 0)
+                            {
+                                if (!string.IsNullOrEmpty(currentEvent))
+                                {
+                                    DispatchSseEvent(currentEvent, dataBuf.ToString());
+                                }
+                                currentEvent = "";
+                                dataBuf.Length = 0;
+                            }
+                            else if (line.StartsWith("event:"))
+                            {
+                                currentEvent = line.Substring(6).Trim();
+                            }
+                            else if (line.StartsWith("data:"))
+                            {
+                                if (dataBuf.Length > 0) dataBuf.Append('\n');
+                                dataBuf.Append(line.Substring(5).Trim());
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Service restarting or unavailable; retry quickly
+                }
+                if (!_exiting) Thread.Sleep(1200);
+            }
+        }
+
+        private void DispatchSseEvent(string eventName, string rawData)
+        {
+            if (_exiting || _historyForm == null || _historyForm.IsDisposed) return;
+            try
+            {
+                if (eventName == "history.requested")
+                {
+                    _historyForm.BeginInvoke((Action)(() =>
+                    {
+                        if (!_historyForm.IsDisposed) _historyForm.ToggleAtCursor();
+                    }));
+                }
+                else if (eventName == "recording.started")
+                {
+                    _historyForm.BeginInvoke((Action)(() =>
+                    {
+                        if (!_historyForm.IsDisposed && _historyForm.Visible) _historyForm.DismissOverlay();
+                    }));
+                }
+                else if (eventName == "transcript.final" || eventName == "local_asr.transcribed")
+                {
+                    _historyForm.BeginInvoke((Action)(() =>
+                    {
+                        if (!_historyForm.IsDisposed) _historyForm.RefreshFromApiAsync(true);
+                    }));
+                }
+            }
+            catch { }
         }
 
         private void ShowTip(string message)
@@ -625,26 +1506,66 @@ namespace PineLinkTrayApp
         private void OpenHistoryWindow()
         {
             if (_historyForm == null || _historyForm.IsDisposed)
-                _historyForm = new PineLinkHistoryForm(_iconReady, ShowTip);
+                _historyForm = new PineLinkHistoryForm(_iconReady, ShowTip, ToggleRtcStream);
             _historyForm.ShowNearClock();
+        }
+
+        private void OpenWifiSetupDialog()
+        {
+            using (var dlg = new WifiSetupForm(_iconReady, ShowTip))
+            {
+                dlg.ShowDialog();
+            }
+            PollHealthAsync();
+        }
+
+        private void OnWifiMenuClick()
+        {
+            if (!_wifiConfigured)
+            {
+                OpenWifiSetupDialog();
+                return;
+            }
+            if (!_wifiUp)
+            {
+                ShowTip("Waking Clip 5 GHz Wi-Fi (" + _wifiSsid + ")...");
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    var res = PineApi.Post("/wifi/wake", null, 25000);
+                    bool ok = PineApi.Bool(res, "ok") && PineApi.Bool(res, "sta_up");
+                    string ip = PineApi.Str(res, "sta_ip");
+                    if (_menu.IsHandleCreated)
+                        _menu.BeginInvoke((Action)(() => ShowTip(ok ? ("5 GHz Wi-Fi ready at " + ip) : "Could not wake Clip Wi-Fi (check battery/range).")));
+                    PollHealthAsync();
+                });
+            }
+            else
+            {
+                OpenWifiSetupDialog();
+            }
         }
 
         private void PollHealthAsync()
         {
-            if (_pollBusy) return;
+            if (_pollBusy || _exiting) return;
             _pollBusy = true;
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var health = PineApi.Get("/health", 1500);
+                var wifi = (health != null && PineApi.Bool(health, "ok")) ? PineApi.Get("/wifi/status", 1500) : null;
                 try
                 {
-                    if (_menu != null && !_menu.IsDisposed)
+                    if (_historyForm != null && !_historyForm.IsDisposed && _historyForm.IsHandleCreated)
                     {
-                        var ctrl = _menu;
-                        if (ctrl.IsHandleCreated)
-                            ctrl.BeginInvoke((Action)(() => ApplyHealth(health)));
-                        else
-                            ApplyHealth(health);
+                        _historyForm.BeginInvoke((Action)(() => ApplyHealth(health, wifi)));
+                    }
+                    else if (_menu != null && !_menu.IsDisposed && _menu.IsHandleCreated)
+                    {
+                        _menu.BeginInvoke((Action)(() => ApplyHealth(health, wifi)));
+                    }
+                    else
+                    {
+                        ApplyHealth(health, wifi);
                     }
                 }
                 catch { }
@@ -652,7 +1573,7 @@ namespace PineLinkTrayApp
             });
         }
 
-        private void ApplyHealth(Dictionary<string, object> health)
+        private void ApplyHealth(Dictionary<string, object> health, Dictionary<string, object> wifi)
         {
             _running = health != null && PineApi.Bool(health, "ok") && PineApi.Str(health, "service") == "pineLink";
             _ready = _running && PineApi.Bool(health, "ready");
@@ -661,18 +1582,35 @@ namespace PineLinkTrayApp
             _model = _running ? PineApi.Str(health, "model") : "";
             _liveLinkState = _running ? PineApi.Str(health, "live_link_state", "idle") : "stopped";
             _rtcActive = _running && PineApi.Bool(health, "rtc_active");
-            _autoWalkup = !_running || !health.ContainsKey("auto_walkup_rtc") || PineApi.Bool(health, "auto_walkup_rtc");
+            _autoWalkup = _running && health.ContainsKey("auto_walkup_rtc") && PineApi.Bool(health, "auto_walkup_rtc");
             string rtcState = _running ? PineApi.Str(health, "rtc_state", "idle") : "stopped";
+
+            _wifiConfigured = wifi != null && PineApi.Bool(wifi, "router_configured");
+            _wifiUp = wifi != null && PineApi.Bool(wifi, "sta_up");
+            _wifiSsid = wifi != null ? PineApi.Str(wifi, "ssid") : "";
+            _wifiIp = wifi != null ? PineApi.Str(wifi, "sta_ip") : "";
+
+            _wifiItem.Enabled = _running;
+            if (!_running)
+                _wifiItem.Text = "5 GHz Wi-Fi Fast Sync: Service offline";
+            else if (_wifiUp)
+                _wifiItem.Text = "5 GHz Wi-Fi Sync: LIVE (" + _wifiSsid + " · " + _wifiIp + ")";
+            else if (_wifiConfigured)
+                _wifiItem.Text = "5 GHz Wi-Fi Sync: Ready (" + _wifiSsid + ") · Click to wake";
+            else
+                _wifiItem.Text = "Setup Clip 5 GHz Wi-Fi Fast Sync (<0.5s)...";
+
             _rtcItem.Enabled = _running;
             _rtcItem.Text = !_running
                 ? "Real-Time Stream: Service offline"
-                : (_rtcActive
-                    ? "Stop Real-Time Stream (" + rtcState + ")"
-                    : "Start Real-Time Stream (0ms BLE)");
+                : (_rtcActive ? "Stop Real-Time Stream (" + rtcState + ")" : "Start Real-Time Stream (0ms BLE)");
             _walkupItem.Enabled = _running;
             _walkupItem.Text = "Walk-Up Auto-Dictation: " + (_autoWalkup ? "ON (click to disable)" : "OFF (click to enable)");
 
-            string shortModel = string.IsNullOrEmpty(_model) ? "Spark fallback" : _model.Replace("handy/", "");
+            if (_historyForm != null && !_historyForm.IsDisposed)
+                _historyForm.UpdateTransportState(_rtcActive, _wifiUp, _wifiSsid);
+
+            string shortModel = string.IsNullOrEmpty(_model) ? "Spark GPU" : _model.Replace("handy/", "");
             if (!_running)
             {
                 _tray.Icon = _iconOffline;
@@ -684,7 +1622,7 @@ namespace PineLinkTrayApp
             else if (_ready)
             {
                 _tray.Icon = _iconReady;
-                SetTrayText("PineLink — Running · " + shortModel);
+                SetTrayText("PineLink — Running · 0ms Overlay" + (_wifiUp ? " · 5G Wi-Fi" : ""));
                 _statusHeader.Text = "PineLink · Running (" + shortModel + ")";
                 _liveLinkItem.Enabled = true;
                 _liveLinkItem.Text = _pineboxConnected
@@ -696,8 +1634,8 @@ namespace PineLinkTrayApp
             else
             {
                 _tray.Icon = _iconWarming;
-                SetTrayText(loading ? "PineLink — Warming Parakeet V3..." : "PineLink — Running (Spark fallback)");
-                _statusHeader.Text = loading ? "PineLink · Warming Parakeet V3..." : "PineLink · Running (Spark)";
+                SetTrayText(loading ? "PineLink — Warming Parakeet V3..." : "PineLink — Running (Spark GPU)");
+                _statusHeader.Text = loading ? "PineLink · Warming Parakeet V3..." : "PineLink · Running (Spark GPU)";
                 _liveLinkItem.Enabled = true;
                 _liveLinkItem.Text = _pineboxConnected ? "Live Link: Active via PineBox" : "Live Link: " + _liveLinkState;
             }
@@ -735,7 +1673,7 @@ namespace PineLinkTrayApp
         private void PopulateHistorySubmenu(List<Dictionary<string, object>> items, bool ok)
         {
             _historyMenu.DropDownItems.Clear();
-            _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Open Full History Window...", null, (s, e) => OpenHistoryWindow())
+            _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Open Clipboard History Overlay...", null, (s, e) => OpenHistoryWindow())
             {
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold)
             });
@@ -967,6 +1905,7 @@ namespace PineLinkTrayApp
 
         private void ExitTray(bool stopServiceFirst)
         {
+            _exiting = true;
             _pollTimer.Stop();
             _tray.Visible = false;
             _tray.Dispose();

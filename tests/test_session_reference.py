@@ -141,6 +141,7 @@ def test_transcription_event_is_annotated_and_raw_text_preserved(tmp_path):
 def test_schema_three_migration_preserves_existing_recording(tmp_path):
     path = tmp_path / "legacy.sqlite3"
     old_schema = SCHEMA.replace(",\n session_reference_override TEXT", "").replace(
+        "PRAGMA user_version=7", "PRAGMA user_version=3").replace(
         "PRAGMA user_version=6", "PRAGMA user_version=3")
     with sqlite3.connect(path) as db:
         db.executescript(old_schema)
@@ -152,7 +153,7 @@ def test_schema_three_migration_preserves_existing_recording(tmp_path):
     assert store.get("old")["session_reference"]["label"] == "Legacy"
     assert store.get("old")["machine_text"] == "Session Legacy. Words."
     with store.connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
 
 
 def test_api_scopes_limits_and_reset(tmp_path):

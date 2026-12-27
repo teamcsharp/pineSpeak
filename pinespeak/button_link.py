@@ -75,6 +75,60 @@ class ButtonLink:
         self.last_snapshot, self.last_snapshot_at = data, time.time()
         return data
 
+    async def gestures(self, after=0):
+        """Lightweight read-only double-tap gesture feed for native desktop overlays.
+
+        Never touches or competes with an active button-link lease, and reuses a
+        very fresh snapshot when ButtonLink.poll() is already polling at 30ms.
+        """
+        after = max(0, int(after or 0))
+        snap = self.last_snapshot
+        if (snap is None or (time.time() - self.last_snapshot_at) > 0.04
+                or (after > 0 and snap.get("cursor", 0) < after)):
+            snap = await self.journal(after)
+        boot_id = str(snap.get("boot_id") or "")
+        cursor = int(snap.get("cursor") or 0)
+        connected = snap.get("connected") is True
+        state = str(snap.get("state") or "unknown")
+        now = time.time()
+        items = []
+        last_at = -1.0
+        for ev in snap.get("events") or []:
+            ev_cursor = ev.get("cursor")
+            if not isinstance(ev_cursor, int) or ev_cursor <= after:
+                continue
+            if ev.get("type") != "button.double_tap":
+                continue
+            at = ev.get("observed_at")
+            if (ev.get("connected") is not True or ev.get("source") != "device"
+                    or ev.get("state") != "IDLE"
+                    or isinstance(at, bool) or not isinstance(at, (int, float))
+                    or not math.isfinite(at)):
+                continue
+            if not (0 <= now - at <= self.HISTORY_GESTURE_SECONDS):
+                continue
+            if last_at >= 0 and abs(at - last_at) < 0.55:
+                continue
+            last_at = at
+            items.append({
+                "id": ev_cursor,
+                "event": "history.requested",
+                "payload": {
+                    "requested_at": at,
+                    "source": "device_double_tap",
+                    "gesture_id": f"{boot_id}:{ev_cursor}",
+                },
+            })
+        return {
+            "ok": True,
+            "boot_id": boot_id,
+            "cursor": cursor,
+            "connected": connected,
+            "state": state,
+            "server_time": now,
+            "items": items,
+        }
+
     async def capabilities(self):
         self.expire()
         try:

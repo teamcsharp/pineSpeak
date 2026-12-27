@@ -50,6 +50,7 @@ function createLocalAsr({
   let model = null;
   let msPerAudioSec = 250;
   let delegatedToPineLink = false;
+  let nativeHistoryOverlay = false;
   let pineLinkFailures = 0;
   let pineLinkTimer = null;
   let proc = null;
@@ -95,6 +96,7 @@ function createLocalAsr({
       if (res.status === 200 && res.data && res.data.ok === true && res.data.service === 'pineLink') {
         const wasDelegated = delegatedToPineLink;
         delegatedToPineLink = true;
+        nativeHistoryOverlay = Boolean(res.data.native_history_overlay);
         pineLinkFailures = 0;
         available = true;
         ready = Boolean(res.data.asr_ready);
@@ -130,6 +132,7 @@ function createLocalAsr({
         pineLinkFailures++;
         if (pineLinkFailures >= 3) {
           delegatedToPineLink = false;
+          nativeHistoryOverlay = false;
           ready = false;
           trace('local_asr_pinelink_lost', {});
           probeAndStartEmbedded();
@@ -331,8 +334,13 @@ function createLocalAsr({
       model,
       ms_per_audio_sec: msPerAudioSec,
       delegated_to_pinelink: delegatedToPineLink,
+      native_history_overlay: delegatedToPineLink && nativeHistoryOverlay,
       pinelink_url: pineLinkUrl,
     };
+  }
+
+  function hasNativeOverlay() {
+    return delegatedToPineLink && nativeHistoryOverlay;
   }
 
   async function checkNow() {
@@ -342,7 +350,7 @@ function createLocalAsr({
     return status();
   }
 
-  return { start, stop, status, register, checkNow };
+  return { start, stop, status, register, checkNow, hasNativeOverlay };
 }
 
 module.exports = { createLocalAsr };
