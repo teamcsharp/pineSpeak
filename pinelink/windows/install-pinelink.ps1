@@ -52,6 +52,11 @@ Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_cli.py") (Join-Path $InstallD
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink.cmd") (Join-Path $InstallDir "pinelink.cmd")
 Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-local-asr.py") (Join-Path $InstallDir "pinespeak-local-asr.py")
 Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-live-input.cs") (Join-Path $InstallDir "pinespeak-live-input.cs")
+Copy-Item -Force $MyInvocation.MyCommand.Path (Join-Path $InstallDir "install-pinelink.ps1")
+$TrayCsSrc = @((Join-Path $ScriptDir "PineLinkTray.cs"), (Join-Path $PineLinkSrc "windows\PineLinkTray.cs")) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($TrayCsSrc) {
+  Copy-Item -Force $TrayCsSrc (Join-Path $InstallDir "PineLinkTray.cs")
+}
 Set-Content -Path (Join-Path $InstallDir "python_path.txt") -Value $PythonExe -Encoding ASCII
 
 # Initialize local Handy Parakeet V3 runtime dependencies if a Handy model is present
@@ -99,7 +104,26 @@ if ($parts -notcontains $InstallDir) {
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -like "*pinelink_service.py*" } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-Process PineLinkTray -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 400
+
+# Compile native Windows Pine Tree tray icon (PineLinkTray.exe) using built-in .NET csc.exe
+$TrayExe = Join-Path $InstallDir "PineLinkTray.exe"
+$TrayCs = Join-Path $InstallDir "PineLinkTray.cs"
+if (Test-Path $TrayCs) {
+  $fw = @("Framework64", "Framework") | ForEach-Object { Join-Path $env:WINDIR "Microsoft.NET\$_\v4.0.30319" } | Where-Object { Test-Path (Join-Path $_ "csc.exe") } | Select-Object -First 1
+  if ($fw) {
+    Write-Host "Compiling PineLinkTray.exe ..."
+    & (Join-Path $fw "csc.exe") /nologo /target:winexe /optimize+ "/out:$TrayExe" `
+      "/reference:$(Join-Path $fw 'System.Windows.Forms.dll')" `
+      "/reference:$(Join-Path $fw 'System.Drawing.dll')" `
+      "/reference:$(Join-Path $fw 'System.Web.Extensions.dll')" `
+      $TrayCs
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning "Could not compile PineLinkTray.exe (exit $LASTEXITCODE)"
+    }
+  }
+}
 
 if ($SystemService) {
   $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -146,6 +170,31 @@ if ($SystemService) {
 
   Start-ScheduledTask -TaskName $TaskName
   Write-Host "Registered and started Windows background service task '$TaskName'."
+}
+
+# Register & start the Pine Tree system tray icon by the Windows clock
+if (Test-Path $TrayExe) {
+  $TrayTaskName = "PineLinkTray"
+  $TrayAction = New-ScheduledTaskAction -Execute $TrayExe -WorkingDirectory $InstallDir
+  $TrayTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+  $TraySettings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -RestartCount 10 `
+    -RestartInterval (New-TimeSpan -Minutes 1) `
+    -MultipleInstances IgnoreNew
+  $TrayPrincipal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+  Register-ScheduledTask `
+    -TaskName $TrayTaskName `
+    -Action $TrayAction `
+    -Trigger $TrayTrigger `
+    -Settings $TraySettings `
+    -Principal $TrayPrincipal `
+    -Description "PineLink pine-tree system tray icon for status, service management, and transcript history." `
+    -Force | Out-Null
+  Start-ScheduledTask -TaskName $TrayTaskName
+  Write-Host "Started PineLink pine-tree tray icon by the clock."
 }
 
 # Wait for HTTP endpoint to come online and initialize local Parakeet model

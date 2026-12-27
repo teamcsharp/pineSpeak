@@ -1279,10 +1279,21 @@ def main() -> int:
 
     log.info("Starting %s v%s on http://%s:%d (spark=%s)", SERVICE_NAME, SERVICE_VERSION, host, port, cfg.get("spark_url") or "<unconfigured>")
     service.start_background_workers()
+    # Ensure the Pine Tree system tray companion is running in Session 1 if installed.
+    if os.name == "nt" and os.environ.get("PINELINK_NO_TRAY") != "1":
+        tray_exe = script_dir / "PineLinkTray.exe"
+        if tray_exe.is_file():
+            try:
+                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                subprocess.Popen([str(tray_exe)], cwd=str(script_dir), creationflags=flags)
+            except Exception as exc:
+                log.debug("Could not launch PineLinkTray.exe: %s", exc)
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass
+    except Exception:
+        log.exception("PineLink HTTP server crashed")
     finally:
         log.info("Stopping %s", SERVICE_NAME)
         service.stop()
