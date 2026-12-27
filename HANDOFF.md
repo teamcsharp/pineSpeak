@@ -1,0 +1,266 @@
+# PineSpeak & PineLink — Full Project Handoff
+
+> **Snapshot date:** 2026-12-27  
+> **Repository:** `https://github.com/teamcsharp/pineSpeak` (`main`)  
+> **Previous handoff:** [docs/ENGINEERING_HANDOFF_2026-12-26.md](docs/ENGINEERING_HANDOFF_2026-12-26.md) (historical context & separate GBox video notes)
+
+This document is the complete operational and architectural guide to the **PineSpeak / PineLink / PinePendant (ReSpeaker Clip) / Pine Box Desktop** dictation stack so the next engineer or AI system can hit the ground running without repeating hardware, networking, or Windows deployment discoveries.
+
+---
+
+## 1. What This Project Is
+
+The user wears a **ReSpeaker Clip pendant** (`Clip B1FB`) day-to-day across multiple rooms and Windows PCs, using it as a rapid hands-free dictation device and voice "macro pad":
+
+1. **Press & hold the Clip button (or pause to auto-stop)** → Speak → Audio syncs to **Spark** (`lilspark`, `10.89.1.246`) → Transcribed via Spark's GPU (`whisper.cpp` CUDA `large-v3-turbo`) or raced against local Windows **Handy Parakeet V3** ONNX (`PineLink`) → Automatically formatted as clean dialogue and inserted into the active Windows text field (or clipboard fallback) on whichever PC the user walked up to.
+2. **Double-tap the Clip button while idle** → Instantly toggles Pine Box Desktop's **`Clipboard history`** popup attached directly above the **`PINESPEAK / LIVE LINK`** activity pill on the active Windows PC (with search, auto-tagging bubbles, click-to-insert, copy, audio playback, reveal-in-Explorer, and delete).
+3. **Walk out of range & return home** → Offline recordings stored on Clip SD/flash are automatically detected, synced (using BLE for small single clips or auto-on/auto-off 5 GHz Wi-Fi UDP burst for large clips / multi-clip backlogs), transcribed, and surfaced in History & Library.
+4. **3D Latency Profiler** → Live Three.js HTC-styled flowchart & stage-by-stage timing tables at `http://127.0.0.1:8189/profiler` tracking every millisecond from Clip button release → sync → OGG import → ASR → event delivery → Win32 focus probe → Ctrl+V paste.
+5. **Cross-app & Agent Access** → Versioned REST API + Streamable HTTP & stdio **MCP Server** (`49+` tools) + owner-bound agent draft inboxes + standalone `pinelink` Windows CLI/HTTP/SSE service.
+
+---
+
+## 2. System Architecture & Data Flow
+
+```mermaid
+flowchart TB
+    subgraph Hardware["Wearable Hardware"]
+        Clip["ReSpeaker Clip B1FB (nRF5340, fw v1.0.0)<br/>BLE MAC F9:6B:1C:0B:81:12<br/>5 GHz Wi-Fi: TacoNet (saved in flash, OFF in IDLE)"]
+    end
+
+    subgraph Spark["Spark Server — lilspark (ARM64 Linux, 10.89.1.246)"]
+        RC["respeaker.service (:5000)<br/>Sole BLE owner (LE 1M, MTU 510)<br/>+ UDP 0.0.0.0:8089 5 GHz Wi-Fi Bridge<br/>+ pinespeak_button_events.py + pinespeak_rtc.py"]
+        WH["whisper.service (127.0.0.1:8178)<br/>whisper.cpp CUDA<br/>ggml-large-v3-turbo.bin"]
+        PS["pinespeak.service (0.0.0.0:8179)<br/>FastAPI + Worker + ButtonLink + LiveLink<br/>+ MCP Server (/mcp) + SQLite WAL (v7)"]
+        SA["spark-agent / PineBox Server (:8096)<br/>Docker container mounting /home/ehm_eckx/pinevoice-stack/spark-agent<br/>pinebox_pinespeak.py bridge"]
+    end
+
+    subgraph Windows["Each Windows PC (e.g. Desktop / Living Room PC)"]
+        PL["PineLink Service (127.0.0.1:8189)<br/>Scheduled Task: PineLink (pythonw.exe)<br/>Always-warm Handy Parakeet V3 ONNX<br/>+ 3D Profiler UI (/profiler)<br/>+ 1-Click PC-to-Clip 5G Wi-Fi Auto-Link<br/>+ Win32 fallback dictation when PineBox closed"]
+        TRAY["PineLinkTray.exe (Session 1)<br/>Native C# WinForms pine-tree icon by clock<br/>Manual-only menu/history (NEVER hijacks double-tap)"]
+        PB["Pine Box Desktop (Electron, Session 1)<br/>Scheduled Task: PineBoxDesktopLaunch<br/>Owns PINESPEAK / LIVE LINK pill +<br/>attached Clipboard history popup + Sidebar/Manager<br/>+ Compiled C# live-input daemon (UIA + Ctrl+V)"]
+    end
+
+    Clip <-->|"BLE LE 1M (commands, audio, button events)"| RC
+    Clip -.->|"5 GHz LAN UDP :8089 (auto-off burst for >=120KB or >=2 queued)"| RC
+    RC <-->|"HTTP loopback :5000"| PS
+    PS <-->|"HTTP loopback :8178"| WH
+    PS <-->|"Direct fast-path :8179 (Bearer token)"| PL
+    PS <-->|"Direct fast-path :8179 (or via :8096 bridge)"| PB
+    PS <-->|"Authenticated bridge"| SA
+    PL <-->|"Local HTTP + SSE /events"| TRAY
+    PL <-->|"Local HTTP :8189 (delegated ASR & events)"| PB
+```
+
+### Hosts, Services, Ports & Paths
+
+| Component | Host | Address / Port | Runtime Location / Launcher |
+|---|---|---|---|
+| **ReSpeaker Clip Control** | Spark (`10.89.1.246`) | `http://127.0.0.1:5000` + UDP `0.0.0.0:8089` | `respeaker.service` → `/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/tests/tools/clip-web.py` |
+| **Whisper.cpp CUDA ASR** | Spark (`10.89.1.246`) | `http://127.0.0.1:8178` | `whisper.service` → `/home/ehm_eckx/services/whisper.cpp/build/bin/whisper-server` (`ggml-large-v3-turbo.bin`) |
+| **PineSpeak Core Service** | Spark (`10.89.1.246`) | `http://10.89.1.246:8179` (UI, REST, `/mcp`, `/healthz`) | `pinespeak.service` → `/home/ehm_eckx/pineSpeak/.venv/bin/pinespeak serve --host 0.0.0.0 --port 8179` |
+| **PineSpeak SQLite DB** | Spark (`10.89.1.246`) | Local filesystem only (**never open via SMB**) | `/home/ehm_eckx/pineSpeak/data/pinespeak.sqlite3` (WAL, schema `user_version = 7`) |
+| **PineBox / Spark-Agent** | Spark (`10.89.1.246`) | `http://10.89.1.246:8096` | Docker container `spark-agent`, mounts `/home/ehm_eckx/pinevoice-stack/spark-agent` |
+| **PineLink Windows Service** | Windows PC | `http://127.0.0.1:8189` (`/health`, `/status`, `/profiler`, `/events`) | Scheduled Task `PineLink` → `%LOCALAPPDATA%\PineLink\pinelink_service.py` |
+| **PineLink Tray Icon** | Windows PC (Session 1) | Connects to `http://127.0.0.1:8189/events` | Spawned by `PineLink` → `%LOCALAPPDATA%\PineLink\PineLinkTray.exe` |
+| **Pine Box Desktop** | Windows PC (Session 1) | Electron desktop app | Scheduled Task `PineBoxDesktopLaunch` → `%LOCALAPPDATA%\PineBoxDesktop\runner\node_modules\electron\dist\electron.exe .` |
+
+---
+
+## 3. Repository Layout & File Map
+
+Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack lives in this repo (`https://github.com/teamcsharp/pineSpeak`):
+
+### Core Spark Service (`pinespeak/`)
+| File | Responsibility |
+|---|---|
+| `pinespeak/api.py` | FastAPI app (`BASE = /api/v1/pinespeak`), scoped auth, recordings, history, tags, button-link, live-link, `/gestures`, `/wifi/*`, `/local-asr/*`, `/profiler/*`, destinations/inboxes, mounted MCP HTTP app |
+| `pinespeak/worker.py` | Single background scheduler: Clip presence monitor, paginated discovery, sync jobs (BLE + auto-off 5 GHz Wi-Fi burst), OGG validation/import, Whisper CUDA / Local ASR parallel race orchestration |
+| `pinespeak/button_link.py` | Physical button lease manager, gesture stream (`/gestures`), passive `history-wake/poll`, multi-PC active-PC `claim`, auto-rearm, silence pause-to-stop |
+| `pinespeak/live_link.py` | Real-time RTC (`AT+RTC`) streaming capture lease manager (mutually exclusive with physical recording) |
+| `pinespeak/store.py` | SQLite WAL store (`user_version = 7`): `recordings`, `sessions`, `jobs`, `revisions`, `events`, `audit`, `destinations`, `deliveries`, `library_metadata`, `dictation_traces`, saved tag rules + auto-tagging |
+| `pinespeak/adapters.py` | HTTP clients for `respeaker.service` (`:5000`) and `whisper.service` (`:8178`) |
+| `pinespeak/media.py` | Raw Opus → canonical OGG validation, duration/digest fingerprinting, transcript adoption |
+| `pinespeak/away.py` | Tracks confirmed disconnect/reconnect epochs and labels `While away` recordings |
+| `pinespeak/extraction.py` | "Copy latest words" wait-for-newest-recording sync+transcribe pipeline |
+| `pinespeak/auth.py` | Scoped Bearer token middleware (`read`, `write`, `device`) reading `runtime/clients.json` |
+| `pinespeak/mcp_server.py` | Official MCP SDK server (Streamable HTTP `/mcp` + stdio `pinespeak mcp`, 49+ tools) |
+| `pinespeak/service_control.py` | `pinespeak_up`, `pinespeak_down`, `pinespeak_status`, `pinespeak_restart` CLI logic |
+| `pinespeak/static/index.html` | Browser management UI at `http://10.89.1.246:8179/` |
+
+### Windows Standalone Service (`pinelink/`)
+| File | Responsibility |
+|---|---|
+| `pinelink/pinelink_service.py` | Local Windows HTTP/SSE daemon (`127.0.0.1:8189`): always-warm Handy Parakeet V3 ONNX worker, direct Spark `:8179` fast-path, `GetLastInputInfo` walk-up PC detection, fallback Win32 dictation when PineBox is closed, `GET /wifi/pc-network` & `POST /wifi/auto-join` (in-memory Windows Wi-Fi key read via `netsh wlan`), `/profiler` API |
+| `pinelink/profiler.html` | Interactive **3D Three.js HTC-style Latency Profiler** UI (`http://127.0.0.1:8189/profiler`) with live flow graph, bottleneck highlighting, Wi-Fi 5G 1-click setup panel, and per-dictation telemetry tables |
+| `pinelink/windows/PineLinkTray.cs` | Native C# 5.0 (.NET Framework 4.x `csc.exe`) pine-tree tray icon & manual History/Wi-Fi/Profiler menu (`PineLinkTray.exe`). Connects to `/events` (NOT `?client=tray-overlay`), keeping `native_history_overlay: false` |
+| `pinelink/windows/install-pinelink.ps1` | Idempotent Windows installer: copies files to `%LOCALAPPDATA%\PineLink`, compiles `PineLinkTray.exe`, configures `config.json` (`utf-8-sig`), registers `PineLink` Scheduled Task (plus optional `-SystemService` SCM host) |
+| `pinelink/local_ble.py` | Experimental local Windows BLE bridge helpers (note: Clip hardware supports only 1 BLE bond at a time; Spark owns the active bond) |
+| `pinelink/pinelink_cli.py` & `pinelink.cmd` | Command-line client (`pinelink status`, `history`, `sync`, `transcribe`, `watch`) |
+
+### Desktop, Bridge & ReSpeaker Clip Integrations (`integrations/`)
+| File | Responsibility |
+|---|---|
+| `integrations/pinespeak-live-link.cjs` | Pine Box Desktop (Electron main process) Live Link controller, compiled `pinespeak-live-input.cs` persistent Win32 daemon (`--daemon` stdin/stdout JSON), `formatDialogue()` clean prose formatter, direct Spark/PineLink fast-path, `onHistory` toggling the attached `Clipboard history` widget |
+| `integrations/pinespeak-activity.html` & `pinespeak-activity-preload.cjs` | The frameless Electron **`PINESPEAK / LIVE LINK`** activity pill and the attached **`Clipboard history`** popup (search bar, `+ Tag` bubbles, right-click tag menu, compact card layout, click-to-insert, copy, play audio, open in Explorer, delete, sync/reload, reliable X dismissal) |
+| `integrations/pinespeak-live-input.cs` | C# 5.0 Win32 helper compiled on-demand by Electron into `%APPDATA%\...\pinespeak-native\live-input-<hash>.exe`: UIAutomation focus probe, `CF_UNICODETEXT` clipboard write + verification, single fast `Ctrl+V` `SendInput` |
+| `integrations/pinespeak-local-asr.cjs` & `integrations/pinespeak-local-asr.py` | Local Handy Parakeet V3 ONNX subprocess runner (low process priority, synthetic 220/660 Hz speech benchmark so CPU never falsely beats Spark GPU) |
+| `integrations/pinespeak-pip.js`, `pinespeak-manager*`, `pinespeak-library.cjs`, `pinespeak-menu.cjs` | Pine Box Desktop sidebar (full-height left side), detached Manager window, PiP mic menu with 1-click PineLink install button, hover-to-activate/sync |
+| `integrations/pinebox_pinespeak.py` | Server-side PineBox (`spark-agent`) authenticated FastAPI bridge |
+| `integrations/pinespeak_button_events.py` | Live mirror of Spark's `/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/tests/tools/pinespeak_button_events.py` (`0.55 s` hardware double-tap debounce, strict `IDLE` button event journal) |
+| `integrations/pinespeak_wifi_bridge.py` | Live mirror of Spark's `/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/tests/tools/pinespeak_wifi_bridge.py` (`0.0.0.0:8089` UDP `0x40` listener, CRC32-verified UDP session downloader, `/api/wifi/*`) |
+| `integrations/clip_rtc_owner.py` | Live mirror of `pinespeak_rtc.py` (exclusive RTC audio stream owner in `clip-web.py`) |
+| `integrations/respeaker_clip_sdk.patch` & `respeaker_clip_firmware.patch` | Exact `git diff` patches against upstream `Seeed-Studio/reSpeaker_Clip` capturing BLE Fast-Sync (`transfer.py`), serialized commands (`client.py`), `/api/wifi/*` + button events (`clip-web.py`), and custom idle double-tap firmware (`ble.c`, `button.c`, `clip_event.c`) |
+
+---
+
+## 4. Hardware Realities & Hard-Won Constraints (Do Not Violate!)
+
+### A. ReSpeaker Clip (`Clip B1FB`, MAC `F9:6B:1C:0B:81:12`, Firmware `v1.0.0`)
+1. **Single BLE Bond Only (`CONFIG_BT_MAX_PAIRED=1`, `CONFIG_BT_MAX_CONN=1`):** The Clip can only bond and connect to **one** Bluetooth host at a time. Spark (`lilspark`) is the sole BLE owner via `respeaker.service`. Never open a second BLE connection from another daemon or PC while Spark holds the bond.
+2. **Do NOT Force `LE 2M` PHY on Spark:** Tested live via `hcitool cmd 0x08 0x0032` — at `-74` to `-84 dBm` through household walls, `LE 2M` drops the BLE link immediately (`Not connected`). Keep `LE 1M` PHY (510-byte MTU).
+3. **Wi-Fi vs Recording Hardware RAM Sharing (`button.c:174-203`):**
+   - The nRF5340 shares RAM between Wi-Fi and recording. Whenever Clip is in `WIFI_SYNC` (Wi-Fi ON), **physical recording is blocked by firmware** (`"Cannot Record / WiFi Is On"`) and **idle double-tap (`button.double_click`) is only emitted in `CLIP_STATE_IDLE`**.
+   - **Therefore, Clip MUST stay in `IDLE` (Wi-Fi OFF, `AT+UDP=auto,0`) during everyday use!**
+4. **How Hybrid Bluetooth + 5 GHz Wi-Fi Actually Works Today:**
+   - **Short everyday dictations:** Stay in `IDLE` over BLE 100% of the time so hold-to-record and double-tap ALWAYS respond immediately. BLE Fast-Sync skips `AT+LIST=<sid>` when `start_file` is unset or `"0001.opus"`, saving ~1.0–1.5 s per clip.
+   - **Large clips (`>= 120 KB`) or multi-clip backlogs (`>= 2` queued syncs, e.g. returning home):** `pinespeak/worker.py` automatically wakes Clip's saved 5 GHz router network (`TacoNet` → `10.89.1.192:8089`), transfers over LAN UDP (`0x01`/`0x10`/`0x11`/`0x12` with per-frame + full-file CRC32), and **immediately turns Wi-Fi OFF (`AT+WIFI=off`) in `finally:`** once no queued syncs remain.
+   - **Why Wi-Fi isn't used for short 2–10 s clips:** Clip's Wi-Fi STA handshake takes ~12–18 s from cold OFF (`IDLE` → `WIFI_SYNC`), whereas transferring a 10–25 KB clip over BLE takes ~3–7 s. So BLE is genuinely faster for short clips, while auto-off 5 GHz Wi-Fi burst is vastly faster for large clips & backlogs.
+   - **1-Click PC-to-Clip 5 GHz Auto-Link:** `POST http://127.0.0.1:8189/wifi/auto-join` reads the PC's currently connected Wi-Fi SSID and saved WPA2 key in memory via `netsh wlan show profile name="..." key=clear`, forwards it to Spark's `/api/v1/pinespeak/wifi/join`, saves it on Clip flash, and never persists, logs, or returns the password.
+
+### B. User UI & Double-Tap Contract
+- **Hardware double-tap MUST open ONLY Pine Box Desktop's original `Clipboard history` popup attached directly above the `PINESPEAK / LIVE LINK` activity pill (`pinespeak-activity.html`).**
+- **Do NOT re-enable `PineLinkTray.exe`'s automatic double-tap WinForms popup** (`?client=tray-overlay`). `GET http://127.0.0.1:8189/health` must report `"native_history_overlay": false`. The tray's own window is strictly manual (left-click the pine tree icon by the clock).
+- **`auto_walkup_rtc` defaults to `false` (opt-in)** in `pinelink_service.py` so PineLink does not steal the Clip lease or fight PineBox for double-tap history.
+- **Formatting inserted text:** `formatDialogue()` in `pinespeak-live-link.cjs` cleans stray mid-sentence newlines/gaps, fixes capitalization, spacing around punctuation, and standalone `I`/`I'm`/`I've`/`I'll`/`I'd`.
+- **Never leave Pine Box Desktop closed:** After any edit or restart on Windows, verify `electron.exe` is running in **Session 1** with `MainWindowHandle != 0`.
+
+### C. Local Parakeet V3 vs Spark GPU Whisper Racing
+- Spark GPU (`whisper.cpp` CUDA `ggml-large-v3-turbo.bin`) transcribes a 2–24 s clip in **~0.3–1.5 s** (`~35–65 ms` per audio second).
+- Local Windows Handy Parakeet V3 ONNX (`%APPDATA%\com.pais.handy\models\parakeet-tdt-0.6b-v3-int8`) on `CPUExecutionProvider` benchmarks at **~583 ms/audio-sec** (measured using a realistic synthetic 220/660 Hz tone in `pinespeak-local-asr.py`, replacing an earlier `np.zeros` silence warmup that falsely reported `0.1 ms/s`).
+- Spark's `LocalAsrCoordinator` gates parallel racing using measured `ms_per_audio_sec`: CPU-only PCs defer immediately to Spark GPU (`large-v3-turbo`), while any PC with GPU ONNX acceleration (CUDA/DirectML) wins locally automatically.
+
+---
+
+## 5. Measured Latency Baseline & High-Impact Next Optimizations
+
+From live `dictation_traces` (SQLite schema v7, 145 active recordings / 151 traces on 2026-12-27):
+
+| Stage | Short Clip (3–4 s, ~15–22 KB) | Medium Clip (23–24 s, ~92–97 KB raw Opus) | Notes |
+|---|---|---|---|
+| **BLE Transfer (`LE 1M`)** | `4.2 – 7.0 s` | `22 – 36 s` | **#1 bottleneck** (~2.5–4 KB/s through walls on `LE 1M`) |
+| **OGG Import & Validation** | `0.17 – 0.41 s` | `0.39 – 0.48 s` | Fast, local on Spark |
+| **Spark GPU ASR (`large-v3-turbo`)** | `0.31 – 0.51 s` | `0.94 – 1.48 s` | Already sub-second for short clips! |
+| **Event Delivery (Spark → PC)** | `~0.02 – 0.06 s` | `~0.02 – 0.05 s` | Direct `:8179` fast-path + 50 ms polling |
+| **Win32 Probe + Ctrl+V Paste** | `0.13 – 0.31 s` | `0.13 – 0.18 s` | Persistent compiled C# daemon (`live-input.exe --daemon`) |
+
+### Top 4 Concrete Optimization Leads for the Next Maintainer
+
+1. **Fix the Fresh Long-Clip 5 GHz Wi-Fi Burst Blind Spot (`pinespeak/worker.py:534-548`):**
+   - Right now `worker.py` checks `sess_size >= 120000 or queued_syncs >= 2`.
+   - **Bug found in traces `199285` (24.1 s) & `198628` (23.0 s):** When `recording_stopped` immediately enqueues an urgent `sync` job before `AT+LIST` runs, `sess_row` does not exist yet in SQLite (`sess_size == 0`)! So even a 45–120 s fresh recording stays on BLE instead of bursting 5 GHz Wi-Fi.
+   - **Fix:** Also check `recording_duration = recording_stopped_at - recording_started_at` from `dictation_traces` (e.g. `>= 22.0 s`, where ~14 s Wi-Fi wake + 0.2 s UDP beats 30+ s BLE transfer!).
+2. **Deduplicate Back-to-Back Sync Jobs & Protect `sync_started_at` (`pinespeak/worker.py`):**
+   - Live logs for `199285` & `198628` showed `POST /api/sync/<sid>` firing **twice** 3 seconds apart; the second call returned in ~135–183 ms (already synced on disk) and overwrote `sync_started_at` in `dictation_traces`, making the 3D Profiler look like a 36 s wait + 183 ms sync instead of a 36 s BLE sync!
+   - **Fix:** Ensure `trace_upsert` preserves the earliest `sync_started_at` (`COALESCE(sync_started_at, ?)`) and skip queuing a duplicate sync when the session is already synced/importing.
+3. **True Sub-Second (`< 1 s`) Everyday Dictation Paths:**
+   - Because `LE 1M` BLE file transfer caps at ~3 KB/s through walls and Wi-Fi STA cold-join takes ~12–18 s, the only two ways to break the ~3–7 s barrier on short clips are:
+     - **(a) Live Audio Streaming During Speech (`AT+RTC`):** Audio arrives continuously while you speak, so transfer latency after releasing the button drops to `~0 ms` (only ~0.4 s ASR + 0.15 s paste!). `pinespeak/live_link.py`, `integrations/clip_rtc_owner.py`, and `pinelink/pinelink_service.py` already have RTC scaffolding (`auto_walkup_rtc`), which needs UX alignment with physical button press + double-tap coexistence.
+     - **(b) Lower Clip Opus Bitrate (`32 kbps` → `16 kbps`):** Halves file size (`4 KB/s` → `2 KB/s`) with negligible speech-recognition loss, immediately cutting BLE sync time in half! (Check `AT+BIT` / `bitrate` in firmware `applications/clip/src/`.)
+4. **Windows GPU ONNX Acceleration (`onnxruntime-directml`):**
+   - Installing `onnxruntime-directml` in `%LOCALAPPDATA%\PineLink\vendor` lets Handy Parakeet V3 run on Windows GPUs (`~30–60 ms/audio-sec`) instead of `CPUExecutionProvider` (`583 ms/audio-sec`).
+
+---
+
+## 6. Key API Endpoints
+
+### Spark PineSpeak (`http://10.89.1.246:8179`)
+*All `/api/v1/pinespeak/*` routes require `Authorization: Bearer <token>` from `runtime/clients/*.token`.*
+
+- **Discovery & Health:** `GET /healthz`, `GET /.well-known/pinespeak.json`, `GET /openapi.json`, `GET /api/v1/pinespeak/status`
+- **Library & History:** `GET /api/v1/pinespeak/history`, `GET /api/v1/pinespeak/history/{id}`, `POST /api/v1/pinespeak/history/{id}/delete`, `POST /api/v1/pinespeak/history/{id}/tags`, `GET/POST /api/v1/pinespeak/tags`, `GET /api/v1/pinespeak/recordings/{id}/content`, `PATCH /api/v1/pinespeak/recordings/{id}`
+- **Sync & Jobs:** `POST /api/v1/pinespeak/sync`, `POST /api/v1/pinespeak/jobs/transcribe`, `GET /api/v1/pinespeak/jobs`
+- **Physical Button Link & Multi-PC Routing:** `GET /api/v1/pinespeak/button-link`, `GET /api/v1/pinespeak/gestures?after=N`, `POST /api/v1/pinespeak/button-link/start`, `POST /api/v1/pinespeak/button-link/{id}/heartbeat`, `POST /api/v1/pinespeak/button-link/{id}/stop`, `GET /api/v1/pinespeak/button-link/{id}/events`, `POST /api/v1/pinespeak/button-link/claim`, `POST /api/v1/pinespeak/button-link/history-wake/poll`
+- **5 GHz Wi-Fi Bridge Proxy:** `GET /api/v1/pinespeak/wifi/status`, `POST /api/v1/pinespeak/wifi/scan`, `POST /api/v1/pinespeak/wifi/join`, `POST /api/v1/pinespeak/wifi/wake`, `POST /api/v1/pinespeak/wifi/off`
+- **Local ASR Coordinator:** `POST /api/v1/pinespeak/local-asr/register`, `/poll`, `/submit`
+- **3D Profiler Telemetry:** `GET /api/v1/pinespeak/profiler/traces?limit=40`, `POST /api/v1/pinespeak/profiler/delivery`
+- **MCP Streamable HTTP:** `POST/GET /mcp`
+
+### Windows PineLink Service (`http://127.0.0.1:8189`, localhost-only)
+- `GET /health`, `GET /status`, `GET /models`, `GET /events` (SSE), `GET /profiler` (3D UI), `GET /profiler/traces`
+- `POST /transcribe`, `GET /history`, `POST /history/{id}/{copy|insert|tags|delete}`, `POST /sync`, `POST /insert`, `POST /clipboard`
+- `POST /live-link/{enable|disable|claim}`
+- `GET /wifi/status`, `GET /wifi/pc-network` (non-secret SSID list), `POST /wifi/auto-join`, `POST /wifi/scan`, `POST /wifi/join`, `POST /wifi/wake`, `POST /wifi/off`
+
+---
+
+## 7. Operational Runbook & Deployment Gotchas
+
+### Spark Service Commands
+```bash
+# Status & lifecycle (never casually pass --force during active recording)
+ssh ehm_eckx@10.89.1.246 pinespeak_status --json
+ssh ehm_eckx@10.89.1.246 pinespeak_restart
+ssh ehm_eckx@10.89.1.246 sudo systemctl restart respeaker.service
+
+# Live logs
+ssh ehm_eckx@10.89.1.246 "journalctl -u pinespeak.service -u respeaker.service -n 80 --no-pager"
+
+# Quick Clip status & Wi-Fi state
+ssh ehm_eckx@10.89.1.246 "curl -s http://127.0.0.1:5000/api/status; echo; curl -s http://127.0.0.1:5000/api/wifi/status; echo"
+```
+
+### Running the Test Suites (on Spark)
+```bash
+cd /home/ehm_eckx/pineSpeak
+.venv/bin/python -m pytest -q
+node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pinespeak-manager.test.cjs
+```
+*(Always invoke `.venv/bin/python -m pytest` rather than bare `.venv/bin/pytest` so the repository root is on `sys.path` for `from integrations...` tests.)*
+
+### Deploying PineSpeak Desktop / PineLink Updates on Windows (CRITICAL GOTCHAS!)
+
+1. **Avoid SMB `Copy-Item` stalls (`\\10.89.1.246`):** Windows SMB copies from `\\10.89.1.246` occasionally stall for 1–4 minutes (and can also stall Electron's main loop). Use fast SSH `scp -q -o BatchMode=yes ehm_eckx@10.89.1.246:...` instead.
+2. **4 PineBox Desktop Sync Mirrors** (when modifying `integrations/pinespeak-*.{cjs,html,js,cs,py}`):
+   - Local Windows runner: `%LOCALAPPDATA%\PineBoxDesktop\runner\desktop\`
+   - Local Windows build cache: `%LOCALAPPDATA%\PineBoxDesktop\build\desktop\`
+   - Spark canonical PineStack: `/home/ehm_eckx/PineStack/desktop/` *(Caution: `PineStack` has unrelated uncommitted changes in other subsystems — only copy the specific PineSpeak files you edited, never reset or overwrite `PineStack`!)*
+   - Spark deployed container tree: `/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/`
+3. **Detached Session 1 Launches on Windows:** Processes started directly via `Start-Process` inside an automated shell/job object can be killed when the command exits. Always restart via Windows Task Scheduler:
+   ```powershell
+   # Restart PineLink (automatically spawns fresh PineLinkTray.exe in Session 1)
+   schtasks /run /tn PineLink
+
+   # Reload Pine Box Desktop cleanly in Session 1
+   Get-Process -Name 'electron' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Stop-Process -Force
+   Start-Sleep -Seconds 2
+   Start-ScheduledTask -TaskName 'PineBoxDesktopLaunch'
+   ```
+   Then verify:
+   - `Invoke-RestMethod http://127.0.0.1:8189/health` → `ok: true`, `ready: true`, `native_history_overlay: false`, `pinebox_connected: true`
+   - `Get-Process PineLinkTray` → running in `SessionId: 1`
+   - `Get-Process electron | Where-Object { $_.MainWindowHandle -ne 0 }` → `MainWindowTitle: "Pine Box"`, `SessionId: 1`
+4. **Recompiling `PineLinkTray.exe` (C# 5.0 / .NET Framework 4.x):**
+   - `PineLinkTray.cs` and `pinespeak-live-input.cs` are compiled with Windows' built-in `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` (C# 5.0). **Do not use C# 6+ syntax** (`$"..."`, `?.`, `nameof`, expression-bodied members).
+   - Stop `PineLinkTray` before recompiling `%LOCALAPPDATA%\PineLink\PineLinkTray.exe`.
+5. **Windows PowerShell 5.1:** No `&&` or `||`; use `;` and `$LASTEXITCODE`. When reading `%LOCALAPPDATA%\PineLink\config.json` in Python, always use `encoding="utf-8-sig"` to tolerate PowerShell's UTF-8 BOM.
+
+---
+
+## 8. Security & Secrets Rules
+
+- **Never commit or print secrets:** `runtime/`, `data/`, `*.token`, `clients.json`, `clip-wifi.json`, and Windows `%LOCALAPPDATA%\PineLink\config.json` are excluded from git and hold private tokens/local config.
+- **Wi-Fi passwords:** Never stored in `pineSpeak` or `PineLink` config files or logs; stored only on the Clip's own flash via `AT+WSTA`.
+- **Untrusted speech output:** Transcripts are treated strictly as untrusted text — never executed as shell/agent commands and never auto-submitted with `Enter`.
+
+---
+
+## 9. Recent Milestone History (Dec 27, 2026)
+
+- `23b28d0` / `7848cf1` / `62f4638` — Built standalone `PineLink` Windows background service, 1-click install button in PineBox menu, and native Windows pine-tree tray icon (`PineLinkTray.exe`).
+- `60ee3fc` — Added **3D Three.js HTC-style Latency Profiler** (`/profiler`) and SQLite schema v7 `dictation_traces` analytics.
+- `bb73701` / `8e5b5d3` / `5abe7aa` — Added RTC streaming scaffolding, dialogue formatting (`formatDialogue()`), compact Clipboard History card layout, and 70× faster `Ctrl+V` native insertion.
+- `ce97ce6` / `5f5a826` / `eb289ab` / `314f780` / `dfe3296` — Routed fast-path directly to Spark `:8179`, debounced double-tap, isolated local ONNX ASR with realistic Spark-vs-local gating, anchored History popup to cursor monitor with forced top Z-order.
+- `46da8e8` / `e18c9c0` / `92d6887` / `9f514ae` — Added 5 GHz Wi-Fi UDP sync bridge (`0.0.0.0:8089`), BLE Fast-Sync, 1-click PC-to-Clip 5 GHz Wi-Fi auto-link, and locked default Clip state to `IDLE` (Wi-Fi OFF) with auto-off 5 GHz Wi-Fi burst for large clips/backlogs.
+- `0aa8f2c` / `2e05066` — Fixed `transfer.py` `fast_fresh` (`start_file == "0001.opus"`), fixed local ASR silence warmup benchmark (`583.6 ms/s` realistic CPU score), and added I/O-safe poll yield before paste timeout.
+- `cc071b1` — Disabled `PineLinkTray.exe` automatic double-tap popup and restored Pine Box Desktop's original attached **`Clipboard history`** popup above the **`PINESPEAK / LIVE LINK`** pill.

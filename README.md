@@ -1,5 +1,7 @@
 # PineSpeak
 
+> **New maintainer or AI system? Start with [HANDOFF.md](HANDOFF.md)** — full architecture, Spark + Windows PineLink + ReSpeaker Clip hardware constraints, latency telemetry, deployment mirrors, and operational runbook (updated 2026-12-27).
+
 For the microphone menu's **Copy latest words** action and adjacent **Capture history** icon, see [Copy latest Clip words](docs/LATEST_WORDS.md). The retrieval action waits for the newest stored Clip recording to sync and transcribe, then copies locally; **Record to clipboard** remains a separate new-capture action.
 
 Record while the Clip is out of range and let Spark collect the audio and transcripts when it returns. See [Offline recordings](docs/OFFLINE_RECORDINGS.md); Live Link and an open PineBox window are not required for background library sync.

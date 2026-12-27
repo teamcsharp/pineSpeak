@@ -116,6 +116,8 @@ def test_pre_arm_gesture_never_replayed(tmp_path):
             result = await link.start("pinebox", "history-test-computer")
             await link.poll(link.current)
             assert not requests(link, result["id"])
+            # Advance past the 0.55s hardware switch-bounce debounce window for the next real tap.
+            owner._last_double_tap_at -= 1.0
             device.event_callback(RAW)
             await link.poll(link.current)
             assert requests(link, result["id"])[0]["payload"]["gesture_id"].endswith(":2")
@@ -123,6 +125,19 @@ def test_pre_arm_gesture_never_replayed(tmp_path):
             await link.close()
             await live.close()
     asyncio.run(scenario())
+
+
+def test_hardware_double_tap_bounce_within_debounce_window_is_suppressed():
+    now = [1000.0]
+    owner, device = observer_fixture()
+    owner.clock = lambda: now[0]
+    device.event_callback(RAW)
+    now[0] += 0.20  # Hardware button bounce within 0.55s window
+    device.event_callback(RAW)
+    assert len(owner.snapshot()["events"]) == 1
+    now[0] += 0.40  # Total 0.60s elapsed -> distinct user double-tap
+    device.event_callback(RAW)
+    assert len(owner.snapshot()["events"]) == 2
 
 
 @pytest.mark.parametrize("age", [5.01, -1])

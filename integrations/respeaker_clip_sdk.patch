@@ -1,0 +1,590 @@
+diff --git a/applications/clip/tests/clip/client.py b/applications/clip/tests/clip/client.py
+index 91d778b..4fc8593 100644
+--- a/applications/clip/tests/clip/client.py
++++ b/applications/clip/tests/clip/client.py
+@@ -113,6 +113,40 @@ class ClipDevice:
+         self._audio_vis_callback = None  # Callback for audio visualization data
+         self._audio_vis_data = bytearray()  # Buffer for audio vis data
+ 
++    async def _pinespeak_connection_target(self):
++        # pinespeak: adopt exact connected BlueZ cache, never another Clip.
++        # An already-connected peripheral may not advertise after owner restart.
++        import re
++        import sys
++        if sys.platform != "linux" or not isinstance(self.address, str) or not re.fullmatch(
++                r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}", self.address):
++            return self.address
++        try:
++            from bleak.backends.device import BLEDevice
++            from bleak.backends.bluezdbus.manager import get_global_bluez_manager
++            manager = await get_global_bluez_manager()
++            adapter = manager.get_default_adapter()
++            path = adapter + "/dev_" + self.address.upper().replace(":", "_")
++            props = manager._properties.get(path, {}).get("org.bluez.Device1", {})
++            if (str(props.get("Address", "")).upper() == self.address.upper()
++                    and props.get("Connected") is True
++                    and props.get("ServicesResolved") is True):
++                details = dict(props)
++                details.setdefault("Adapter", adapter)
++                details.setdefault("Alias", details.get("Name", self.address))
++                return BLEDevice(self.address, details.get("Name"), {"path": path, "props": details})
++        except Exception as exc:
++            if self._debug:
++                print("[connect] cached device unavailable; using discovery:", type(exc).__name__)
++        return self.address
++
++    def _pinespeak_button_disconnected(self, client):
++        # pinespeak: observe existing connection lifetime; no replacement client.
++        if client is self.client:
++            observer = getattr(self, "_pinespeak_button_journal", None)
++            if observer:
++                observer.connection(self, False)
++
+     async def connect(self, timeout: float = CONNECT_TIMEOUT, sync_time: bool = True, lazy_device_name: bool = False) -> None:
+         """Connect to the device.
+ 
+@@ -147,7 +181,8 @@ class ClipDevice:
+             self.address = device.address
+             self._device_name = device.name
+ 
+-        self.client = BleakClient(self.address, timeout=timeout)
++        self.client = BleakClient(await self._pinespeak_connection_target(), timeout=timeout,
++                                  disconnected_callback=self._pinespeak_button_disconnected)
+ 
+         try:
+             await self.client.connect()
+@@ -168,6 +203,9 @@ class ClipDevice:
+ 
+             await asyncio.sleep(0.2)
+             self._connected = True
++            observer = getattr(self, "_pinespeak_button_journal", None)
++            if observer:
++                observer.connection(self, True)
+             if self._debug:
+                 print(f"[connect] Connection complete, _connected={self._connected}, client.is_connected={self.client.is_connected}")
+ 
+@@ -221,6 +259,9 @@ class ClipDevice:
+         into the next connection.
+         """
+         self._connected = False
++        observer = getattr(self, "_pinespeak_button_journal", None)
++        if observer:
++            observer.connection(self, False)
+         if self.client is None:
+             return
+         try:
+@@ -251,11 +292,57 @@ class ClipDevice:
+         """Get the device name (if discovered)."""
+         return self._device_name
+ 
+-    async def send_command(
++    # pinespeak: serialize commands; notifications remain independent.
++    async def send_command(self, command: str, timeout: float = COMMAND_TIMEOUT,
++                           expect: Optional[tuple] = None) -> dict:
++        if not hasattr(self, "_pinespeak_command_lock"):
++            self._pinespeak_command_lock = asyncio.Lock()
++        async with self._pinespeak_command_lock:
++            # pinespeak: RTC command ownership; readers may inspect status.
++            if (getattr(self, "_pinespeak_rtc_active", False)
++                    and getattr(self, "_pinespeak_rtc_command_task", None) is not asyncio.current_task()
++                    and command.strip().upper() not in ("AT+GSTAT", "AT+VERSION")):
++                raise RuntimeError("Live link owns the device; stop it before another operation")
++            # pinespeak: observe commands for button-origin exclusions, never issue one.
++            observer = getattr(self, "_pinespeak_button_journal", None)
++            ticket = observer.command_started(self, command) if observer else None
++            try:
++                result = await self._send_command_unlocked(command, timeout=timeout, expect=expect)
++            except BaseException:
++                if observer:
++                    observer.command_finished(self, ticket, failed=True)
++                raise
++            if observer:
++                observer.command_finished(self, ticket, result)
++            return result
++
++    async def _pinespeak_stop_physical(self, boot_id, epoch, sid, silence_seconds, lease_id, not_after):
++        # pinespeak: guarded physical silence stop; use the existing command owner.
++        if not hasattr(self, "_pinespeak_command_lock"):
++            self._pinespeak_command_lock = asyncio.Lock()
++        async with self._pinespeak_command_lock:
++            observer = getattr(self, "_pinespeak_button_journal", None)
++            if observer is None:
++                raise ValueError("Physical recording observation is unavailable")
++            def guard():
++                observer.validate_silence_stop(self, boot_id, epoch, sid, silence_seconds, lease_id, not_after)
++            guard()
++            ticket = observer.command_started(self, "AT+STOP")
++            try:
++                result = await self._send_command_unlocked("AT+STOP", timeout=5, pinespeak_guard=guard)
++            except BaseException:
++                observer.command_finished(self, ticket, failed=True)
++                raise
++            observer.command_finished(self, ticket, result)
++            observer.confirm_silence_stop(self, boot_id, epoch, sid, result)
++            return result
++
++    async def _send_command_unlocked(
+         self,
+         command: str,
+         timeout: float = COMMAND_TIMEOUT,
+         expect: Optional[tuple] = None,
++        pinespeak_guard=None,
+     ) -> dict:
+         """
+         Send an AT command and wait for its response.
+@@ -309,6 +396,8 @@ class ClipDevice:
+         # Send command
+         if self._debug:
+             print(f"[send_command] Sending: {command}")
++        if pinespeak_guard is not None:
++            pinespeak_guard()
+         await self.client.write_gatt_char(CMD_RECV_UUID, encoded)
+ 
+         deadline = asyncio.get_event_loop().time() + timeout
+@@ -607,6 +696,12 @@ class ClipDevice:
+             return
+ 
+         frame_type = data[0]
++        # pinespeak: RTC notification tap; the existing owner keeps the BLE link.
++        if frame_type in (0x13, 0x14, 0x15):
++            callback = getattr(self, "_pinespeak_rtc_feed", None)
++            if callback and self._loop:
++                self._loop.call_soon_threadsafe(callback, bytes(data))
++            return
+ 
+         if frame_type == FRAME_FILE_START:
+             # FILE_START: type(1) + fn_len(1) + filename(N) + file_size(4)
+@@ -685,6 +780,11 @@ class ClipDevice:
+         if self._debug:
+             print(f"[Audio Vis] Received {len(data)} bytes: {data[:13]}")
+ 
++        # pinespeak: physical energy observation; no added BLE subscription.
++        observer = getattr(self, "_pinespeak_button_journal", None)
++        if observer:
++            observer.audio_vis(self, bytes(data))
++
+         if self._audio_vis_callback and self._loop:
+             # Schedule the async callback as a task in the event loop
+             try:
+diff --git a/applications/clip/tests/clip/transfer.py b/applications/clip/tests/clip/transfer.py
+index 5fc498c..773687e 100644
+--- a/applications/clip/tests/clip/transfer.py
++++ b/applications/clip/tests/clip/transfer.py
+@@ -19,7 +19,7 @@ from .utils import error_message
+ 
+ # TRANSFER_DONE is sent once; after the last expected file, wait this long
+ # for it before declaring the transfer complete without it.
+-LOST_DONE_QUIET_S = 5.0
++LOST_DONE_QUIET_S = 0.6
+ 
+ 
+ class FileTransfer:
+@@ -56,6 +56,7 @@ class FileTransfer:
+         timeout: float = 300.0,
+         start_file: Optional[str] = None,
+         session_info: Optional[Any] = None,
++        skip_session_info: bool = False,
+     ) -> Dict[str, Any]:
+         """
+         Download all files from a recording session.
+@@ -82,8 +83,8 @@ class FileTransfer:
+         self.device._transfer_complete = False
+         self._canceled = False
+ 
+-        # Get session info with audio format details (if not provided)
+-        if session_info is None:
++        # Get session info with audio format details (if not provided and not fast-skipped)
++        if session_info is None and not skip_session_info:
+             try:
+                 session_info = await self.commands.get_session_info(session_id)
+             except Exception:
+@@ -114,8 +115,8 @@ class FileTransfer:
+         if not response.get("ok"):
+             raise TransferError(error_message(response, "Failed to start download"))
+ 
+-        # Wait for download to start
+-        await asyncio.sleep(0.5)
++        # Wait briefly for download burst to begin
++        await asyncio.sleep(0.02)
+ 
+         # Optionally stop recording
+         if stop_recording:
+@@ -127,11 +128,30 @@ class FileTransfer:
+         # How many files this download should deliver: the session total,
+         # minus the ones a start_file skips. Unknown (None) when the session
+         # could not be read from the card.
++        dl_data = response.get("data") if isinstance(response.get("data"), dict) else {}
+         expected_files = None
+         if session_info and session_info.files:
+             expected_files = session_info.files
+             if start_file and start_file[:4].isdigit():
+                 expected_files = max(0, session_info.files - (int(start_file[:4]) - 1))
++        elif isinstance(dl_data.get("total") or dl_data.get("files"), int):
++            expected_files = int(dl_data.get("total") or dl_data.get("files"))
++            if start_file and start_file[:4].isdigit():
++                expected_files = max(0, expected_files - (int(start_file[:4]) - 1))
++
++        expected_size = (
++            session_info.size
++            if (session_info and (not start_file or start_file == "0001.opus") and getattr(session_info, "size", None))
++            else (
++                int(dl_data.get("bytes") or dl_data.get("size"))
++                if (
++                    (not start_file or start_file == "0001.opus")
++                    and isinstance(dl_data.get("bytes") or dl_data.get("size"), int)
++                    and (dl_data.get("bytes") or dl_data.get("size")) > 0
++                )
++                else None
++            )
++        )
+ 
+         # Wait for files
+         result = await self._wait_for_session_files(
+@@ -141,6 +161,8 @@ class FileTransfer:
+             continuous,
+             timeout,
+             expected_files,
++            expected_size=expected_size,
++            session_info=session_info,
+         )
+ 
+         # Merge files (use all local chunk files to handle resume correctly)
+@@ -157,6 +179,19 @@ class FileTransfer:
+             result["channels"] = session_info.channels
+             result["sample_rate"] = session_info.sample_rate
+             result["audio_mode"] = session_info.mode
++        elif skip_session_info:
++            sjson_path = output_dir / "session.json"
++            if not sjson_path.exists():
++                sjson_path.write_text(json.dumps({
++                    "session_id": session_id,
++                    "mode": "normal",
++                    "channels": 1,
++                    "sample_rate": 16000,
++                }, indent=2))
++            result["session_json"] = str(sjson_path)
++            result["channels"] = 1
++            result["sample_rate"] = 16000
++            result["audio_mode"] = "normal"
+ 
+         return result
+ 
+@@ -168,6 +203,8 @@ class FileTransfer:
+         continuous: bool,
+         timeout: float,
+         expected_files: Optional[int] = None,
++        expected_size: Optional[int] = None,
++        session_info: Optional[Any] = None,
+     ) -> Dict[str, Any]:
+         """Wait for all session files to be received.
+ 
+@@ -182,10 +219,11 @@ class FileTransfer:
+         # (segment duration can be up to 300 seconds when not syncing)
+         no_file_timeout = 120.0 if continuous else 300.0
+ 
++        # pinespeak: compare full chunks before skipping; equal size is insufficient.
+         files_received = []
+ 
+         while time.time() - start_time < timeout:
+-            await asyncio.sleep(0.5)
++            await asyncio.sleep(0.025)
+ 
+             # Check for cancellation
+             if self._canceled:
+@@ -200,7 +238,7 @@ class FileTransfer:
+                     # Skip if already exists with same size
+                     if file_path.exists():
+                         existing_size = file_path.stat().st_size
+-                        if existing_size == len(data):
++                        if existing_size == len(data) and file_path.read_bytes() == data:
+                             files_received.append({
+                                 "name": filename,
+                                 "path": str(file_path),
+@@ -227,6 +265,10 @@ class FileTransfer:
+                         total_size = sum(f["size"] for f in files_received)
+                         progress_callback(filename, len(files_received), total_size)
+ 
++            # pinespeak: stop waiting when the existing link drops; flush buffers below.
++            if not self.device.is_connected:
++                break
++
+             # Check if transfer is complete (check device flag, not FileTransfer flag)
+             if self.device._transfer_complete:
+                 # Before breaking, check one more time for any pending files
+@@ -238,7 +280,7 @@ class FileTransfer:
+                         # Skip if already exists with same size
+                         if file_path.exists():
+                             existing_size = file_path.stat().st_size
+-                            if existing_size == len(data):
++                            if existing_size == len(data) and file_path.read_bytes() == data:
+                                 files_received.append({
+                                     "name": filename,
+                                     "path": str(file_path),
+@@ -271,7 +313,12 @@ class FileTransfer:
+                 if expected_files is not None and len(files_received) >= expected_files:
+                     if complete_since is None:
+                         complete_since = time.time()
+-                    elif time.time() - complete_since > LOST_DONE_QUIET_S:
++                    size_matched = (
++                        expected_size is not None
++                        and sum(f["size"] for f in files_received) == expected_size
++                    )
++                    quiet_limit = 0.2 if size_matched else LOST_DONE_QUIET_S
++                    if time.time() - complete_since > quiet_limit:
+                         logging.getLogger(__name__).info(
+                             "TRANSFER_DONE not received; all %d expected files are in",
+                             expected_files)
+@@ -291,7 +338,7 @@ class FileTransfer:
+                 # Skip if already exists with same size
+                 if file_path.exists():
+                     existing_size = file_path.stat().st_size
+-                    if existing_size == len(data):
++                    if existing_size == len(data) and file_path.read_bytes() == data:
+                         files_received.append({
+                             "name": filename,
+                             "path": str(file_path),
+@@ -307,14 +354,16 @@ class FileTransfer:
+                     "size": len(data),
+                 })
+ 
+-        # Fetch bookmarks after all files are downloaded and save as JSON
++        # Fetch bookmarks only when session_info reports bookmarks (skips a full BLE round-trip when 0)
+         bookmarks = []
+         bookmarks_path = output_dir / "bookmarks.json"
+-        try:
+-            bookmarks = await self.commands.get_bookmarks(session_id)
+-        except Exception as e:
+-            # Don't fail sync if bookmarks fetch fails
+-            pass
++        known_bookmarks = getattr(session_info, "bookmarks", None) if session_info is not None else None
++        if known_bookmarks is None or known_bookmarks > 0:
++            try:
++                bookmarks = await self.commands.get_bookmarks(session_id)
++            except Exception as e:
++                # Don't fail sync if bookmarks fetch fails
++                pass
+ 
+         # Always create bookmarks.json (empty if no bookmarks)
+         # Simplified format: only offset in seconds
+@@ -410,9 +459,16 @@ class SessionSync(FileTransfer):
+         # chunk, and as one it padded the "already_synced" result.
+         existing_files = self._chunk_files(output_dir)
+ 
+-        # Get session info from device (includes synced_files count)
+-        # Use provided session_info if available to avoid redundant AT+LIST call
+-        if session_info is None:
++        # Fast-path: for brand-new fresh downloads (including start_file="0001.opus"
++        # from PineSpeak's resume helper), skip the 1-2s AT+LIST=<sid> BLE round-trip —
++        # AT+DOWNLOAD=<sid> already returns total & bytes!
++        fast_fresh = (
++            not existing_files
++            and (not start_file or start_file == "0001.opus")
++            and not continuous
++            and session_info is None
++        )
++        if session_info is None and not fast_fresh:
+             try:
+                 session_info = await self.commands.get_session_info(session_id)
+             except Exception:
+@@ -436,7 +492,8 @@ class SessionSync(FileTransfer):
+         # The device's synced count alone is not enough: a session synced
+         # once and since removed from this disk is not here, so it is
+         # downloaded again below instead of being deleted as already synced.
+-        if (not force and not continuous and total_files > 0
++        # pinespeak: explicit local resume overrides device synced count.
++        if (not force and not continuous and start_file is None and total_files > 0
+                 and synced_files >= total_files
+                 and len(existing_files) >= total_files):
+             merged_path = output_dir / f"{session_id}.opus"
+@@ -503,6 +560,7 @@ class SessionSync(FileTransfer):
+             start_file=start_file,
+             timeout=86400.0 if continuous else 300.0,  # 24 hours for continuous, 5 min otherwise
+             session_info=session_info,
++            skip_session_info=fast_fresh,
+         )
+         result["status"] = "synced"
+ 
+@@ -512,11 +570,16 @@ class SessionSync(FileTransfer):
+         # in the directory are counted, not only this run's files: a resume
+         # starts in the middle of the session.
+         on_disk = len(self._chunk_files(output_dir))
+-        result["complete"] = total_files > 0 and on_disk >= total_files
+-        if not continuous and total_files > 0 and on_disk < total_files:
++        # pinespeak: completion requires this requested segment, not stale local files.
++        first_required = int(start_file[:4]) if start_file else 1
++        required_names = {f"{number:04d}.opus" for number in range(first_required, total_files + 1)}
++        received_names = {item["name"] for item in result.get("files", [])}
++        result["complete"] = (total_files > 0 and on_disk >= total_files
++                              and required_names.issubset(received_names))
++        if not continuous and total_files > 0 and not result["complete"]:
+             result["status"] = "incomplete"
+-            logger.warning("%s: %d of %d file(s) on the disk, kept on the device",
+-                           session_id, on_disk, total_files)
++            logger.warning("%s: received %d of %d requested file(s); kept on the device",
++                           session_id, len(received_names & required_names), len(required_names))
+ 
+         # Delete from device if requested, and only for a whole session
+         # Note: In continuous mode, recording is still active so we should not delete
+diff --git a/applications/clip/tests/tools/clip-web.py b/applications/clip/tests/tools/clip-web.py
+index 0b59369..e519466 100644
+--- a/applications/clip/tests/tools/clip-web.py
++++ b/applications/clip/tests/tools/clip-web.py
+@@ -23,8 +23,8 @@ from clip import ClipDevice, ClipCommands, SessionSync
+ from clip.codec import convert_to_ogg_opus
+ from clip.utils import format_bytes, format_duration
+ 
+-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+-from fastapi.responses import HTMLResponse, FileResponse
++from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
++from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+ from fastapi.staticfiles import StaticFiles
+ from pydantic import BaseModel
+ 
+@@ -46,21 +46,41 @@ def _get_commands():
+     return None
+ 
+ 
++_device_lock = asyncio.Lock()
++
++
+ async def get_device():
++    async with _device_lock:
++        return await _get_device_unlocked()
++
++
++async def _get_device_unlocked():
+     """Get or create device connection."""
+     global _device
+ 
+     if _device is not None:
++        _pinespeak_button_events.attach(_device)
+         if isinstance(_device, ClipDevice) and _device.is_connected:
+-            return _device
++            # A timed-out command can leave a connected but unusable link.
++            if getattr(_device, "_unsynced", False):
++                await _device.disconnect()
++            else:
++                return _device
+ 
+     if _transport == "wifi":
+         from clip.wifi import WiFiDevice
+         _device = WiFiDevice(_host, _port)
++        _pinespeak_button_events.attach(_device)
+         await _device.connect()
+     else:
+-        _device = ClipDevice()
+-        await _device.connect(sync_time=False)
++        if not isinstance(_device, ClipDevice):
++            _device = ClipDevice(address="F9:6B:1C:0B:81:12", debug=True)
++
++        _pinespeak_button_events.attach(_device)
++        await _device.connect(
++            timeout=14.0,
++            sync_time=False
++        )
+ 
+     # Set up audio visualization forwarding (BLE only)
+     if isinstance(_device, ClipDevice) and not hasattr(_device, '_vis_callback_set'):
+@@ -104,6 +124,19 @@ class RecordStartRequest(BaseModel):
+ 
+ app = FastAPI(title="Clip Control")
+ 
++
++@app.exception_handler(Exception)
++async def handle_api_error(request, exc):
++    return JSONResponse(
++        status_code=500,
++        content={
++            "ok": False,
++            "error": str(exc),
++            "error_type": type(exc).__name__
++        }
++    )
++
++
+ static_dir = Path(__file__).parent / "static"
+ 
+ 
+@@ -138,10 +171,10 @@ async def api_version():
+ 
+ 
+ @app.get("/api/sessions")
+-async def api_sessions():
++# pinespeak: pagination; preserve firmware-reported total and page size.
++async def api_sessions(page: int = Query(1, ge=1), per_page: int = Query(12, ge=1, le=15)):
+     device = await get_device()
+-    resp = await device.send_command("AT+LIST")
+-    return resp
++    return await device.send_command(f"AT+LIST?{page}&{per_page}")
+ 
+ 
+ @app.post("/api/record/start")
+@@ -300,12 +333,30 @@ async def api_sync_session(session_id: str, req: SyncRequest = None):
+                 pass
+ 
+     try:
+-        result = await sync.sync(
+-            session_id, session_dir,
+-            delete_after=req.delete_after,
+-            start_file=req.start_file,
+-            progress_callback=ws_progress,
+-        )
++        result = None
++        if _pinespeak_wifi_bridge.is_sta_reachable():
++            try:
++                result = await _pinespeak_wifi_bridge.download_session_udp(
++                    session_id,
++                    session_dir,
++                    start_file=req.start_file,
++                    progress_callback=ws_progress,
++                )
++            except Exception as udp_exc:
++                print(f"[wifi-bridge] UDP sync fallback to BLE for {session_id}: {udp_exc}")
++                result = None
++        if result is None:
++            import time as _t
++            _t0 = _t.perf_counter()
++            result = await sync.sync(
++                session_id, session_dir,
++                delete_after=req.delete_after,
++                start_file=req.start_file,
++                progress_callback=ws_progress,
++            )
++            _elapsed_ms = (_t.perf_counter() - _t0) * 1000.0
++            result.setdefault("transport", "ble")
++            _pinespeak_wifi_bridge.note_ble_sync(_elapsed_ms)
+ 
+         # Convert to OGG
+         if result.get("file_count", 0) > 0:
+@@ -485,5 +536,31 @@ def main():
+     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+ 
+ 
++# pinespeak: same-owner RTC adapter; installation never activates capture.
++from pinespeak_rtc import install as _install_pinespeak_rtc
++_pinespeak_rtc = _install_pinespeak_rtc(
++    app, get_device,
++    lambda: bool(_sync_progress_info.get("active") or (_sync_task and not _sync_task.done())))
++
++# pinespeak: disconnect only the existing owned device; never connect at shutdown.
++@app.on_event("shutdown")
++async def _pinespeak_disconnect_owned_clip():
++    global _device
++    async with _device_lock:
++        existing = _device
++        if existing is not None:
++            try:
++                await asyncio.wait_for(existing.disconnect(), 10)
++            finally:
++                _device = None
++
++# pinespeak: read-only physical recording journal; never connect to observe.
++from pinespeak_button_events import install as _install_pinespeak_button_events
++_pinespeak_button_events = _install_pinespeak_button_events(app, lambda: _device)
++
++# pinespeak: 5 GHz Wi-Fi Router Mode + LAN UDP fast sync bridge.
++from pinespeak_wifi_bridge import install as _install_pinespeak_wifi_bridge
++_pinespeak_wifi_bridge = _install_pinespeak_wifi_bridge(app, get_device)
++
+ if __name__ == "__main__":
+     main()

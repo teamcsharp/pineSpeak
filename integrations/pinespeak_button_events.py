@@ -40,6 +40,7 @@ class ButtonEvents:
         self.audio_activity = None
         self.revoked_leases = {}
         self.history_gesture_supported = False
+        self._last_double_tap_at = 0.0
 
     @staticmethod
     def session(value):
@@ -67,6 +68,7 @@ class ButtonEvents:
             self.connected = connected
             self.connection_epoch += 1
             self.history_gesture_supported = False
+            self._last_double_tap_at = 0.0
             # Never carry a recording identity or command intent across links.
             self.active = None
             self.audio_activity = None
@@ -142,7 +144,10 @@ class ButtonEvents:
                 if (event.get("status") == "double_click" and self.state == "IDLE"
                         and not getattr(device, "_pinespeak_rtc_active", False)):
                     self.history_gesture_supported = True
-                    self.append("button.double_tap", None, "device", state="IDLE")
+                    now_dt = self.clock()
+                    if (now_dt - self._last_double_tap_at) >= 0.55:
+                        self._last_double_tap_at = now_dt
+                        self.append("button.double_tap", None, "device", state="IDLE")
                 return
             if event.get("event") not in ("state", "state_change"):
                 return
