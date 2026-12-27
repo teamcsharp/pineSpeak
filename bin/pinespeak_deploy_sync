@@ -119,6 +119,15 @@ deploy_changed() {
     fi
   fi
 
+  # 2b. Mirror Home Assistant spark_agent_conversation component files if updated
+  local ha_comp="/home/ehm_eckx/pinevoice-stack/home-assistant/custom_components/spark_agent_conversation"
+  if [[ -d "$ha_comp" ]] && echo "$changed" | grep -q '^integrations/ha_spark_agent_conversation/'; then
+    for hf in "$REPO"/integrations/ha_spark_agent_conversation/*.py; do
+      [[ -f "$hf" ]] && cp -f "$hf" "$ha_comp/$(basename "$hf")"
+    done
+    log "Synced Home Assistant spark_agent_conversation component files"
+  fi
+
   # 3. Restart pinespeak.service cleanly if backend code changed
   if echo "$changed" | grep -qE '^(pinespeak/|pyproject\.toml|requirements\.lock|services/pinespeak\.service)'; then
     try_restart_pinespeak

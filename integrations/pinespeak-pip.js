@@ -716,7 +716,7 @@
       const content = node('div', 'pinespeak-capture-content');
       const title = String(item.title || 'Saved transcript');
       const heading = node('h3', 'pinespeak-capture-title', title); heading.title = title;
-      const source = {clip: 'Clip recording', live_link: 'Live Link', quick_clipboard: 'Voice clipboard'}[item.source] || 'Saved capture';
+      const source = {clip: 'Clip recording', live_link: 'Live Link', quick_clipboard: 'Voice clipboard', nabu: 'Nabu dictation'}[item.source] || 'Saved capture';
       const time = typeof item.saved_at === 'number' ? item.saved_at * 1000 : item.saved_at;
       const date = time ? new Date(time) : null;
       const saved = date && Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : '';

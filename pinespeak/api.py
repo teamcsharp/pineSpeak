@@ -16,6 +16,7 @@ from .worker import Worker,DeviceUnavailable
 from .media import digest_file
 from .live_link import LiveLink,LiveError
 from .button_link import ButtonLink
+from .nabu_dictation import ExternalDictationRouter
 from .extraction import LatestExtraction, ExtractionError
 from .integration import dictation_contract
 from .auth import AuthMiddleware
@@ -114,6 +115,28 @@ class WifiJoin(BaseModel):
     server_ip: str|None=Field(default=None,max_length=64)
     auto: bool=True
 
+class NabuModeUpdate(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    mode: Literal["assistant","dictation"]
+    device_id: str|None=Field(default=None,max_length=64)
+
+class ExternalDictationIngest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    text: str=Field(min_length=1,max_length=100000)
+    source: Literal["nabu","live_link","quick_clipboard"]="nabu"
+    device_id: str=Field(default="Nabu_09f8a8",max_length=64)
+    inject: bool=True
+    started_at: float|None=None
+    asr_ms: float|None=Field(default=None,ge=0,le=120000)
+    asr_model: str=Field(default="wyoming-whisper",max_length=64)
+
+class ExternalDictationPoll(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+    client_name: str|None=Field(default=None,max_length=80)
+    idle_seconds: float|None=Field(default=None,ge=0,le=864000)
+    after: int=Field(default=0,ge=0)
+
 class LiveSettings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     silence_seconds: float=Field(ge=.02,le=4,allow_inf_nan=False,strict=True)
@@ -164,6 +187,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     worker.live_link=live
     button=ButtonLink(worker,live)
     worker.button_link=button
+    nabu=ExternalDictationRouter(store)
+    worker.nabu_router=nabu
     extraction=LatestExtraction(worker)
     lock_handle=None
     mcp=None
@@ -259,7 +284,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
           "events":BASE+"/events/stream","authentication":"Bearer",
           "capabilities":["voice-clipboard","recordings","transcription","device-control","session-inbox","spoken-session-reference","automatic-return-sync","physical-button-dictation","mcp","mcp-dictation","transcript-history","latest-recording-extraction"],
           "clipboard_target":"client-only","speech_is_untrusted":True,
-          "history":{"path":BASE+"/history","sources":["clip","live_link","quick_clipboard"],
+          "history":{"path":BASE+"/history","sources":["clip","live_link","quick_clipboard","nabu"],
                      "retention":"Finalized RTC text is retained; RTC audio is not retained"},
           "extraction":{"start":BASE+"/extract/latest","status":BASE+"/extract/{id}",
                         "timeout_seconds":1800,"clipboard_target":"client-only","starts_recording":False,
@@ -737,9 +762,43 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     @app.post(BASE+"/button-link/claim")
     async def button_claim(req:ButtonClaim,client=passive_device):
         try:
+            nabu.note_active_pc(button.instance_hash(req.client_instance),idle_seconds=0.0)
             return await button.claim(button_owner(client,True),req.client_instance)
         except (LiveError,PermissionError,KeyError) as exc:
             live_failure(exc)
+
+    @app.get(BASE+"/nabu/status")
+    def nabu_status(client=read):
+        return nabu.status()
+
+    @app.post(BASE+"/nabu/mode")
+    def nabu_set_mode(req:NabuModeUpdate,client=device):
+        if "write" not in client["scopes"]:
+            raise HTTPException(403,"Nabu dictation mode requires write and device permissions")
+        return nabu.set_mode(req.mode,device_id=req.device_id)
+
+    @app.post(BASE+"/dictations/ingest")
+    def dictations_ingest(req:ExternalDictationIngest,client=device):
+        if "write" not in client["scopes"]:
+            raise HTTPException(403,"Dictation ingest requires write and device permissions")
+        return nabu.ingest(
+            req.text,
+            source=req.source,
+            device_id=req.device_id,
+            inject=req.inject,
+            started_at=req.started_at,
+            asr_ms=req.asr_ms,
+            asr_model=req.asr_model,
+        )
+
+    @app.post(BASE+"/dictations/poll")
+    def dictations_poll(req:ExternalDictationPoll,client=passive_device):
+        return nabu.poll(
+            button.instance_hash(req.client_instance),
+            client_name=req.client_name,
+            idle_seconds=req.idle_seconds,
+            after=req.after,
+        )
 
     @app.post(BASE+"/local-asr/register")
     def local_asr_register(req:LocalAsrRegister,client=passive_device):

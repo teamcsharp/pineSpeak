@@ -879,7 +879,7 @@ namespace PineLinkTrayApp
                 bool ready = PineApi.Bool(item, "transcript_ready") && !string.IsNullOrEmpty(text);
                 bool audioAvail = PineApi.Bool(item, "audio_available");
                 string when = FormatSavedTime(item);
-                string sourceLabel = source == "live_link" ? "Live Link" : (source == "quick_clipboard" ? "Quick capture" : "Clip recording");
+                string sourceLabel = source == "nabu" ? "Nabu dictation" : (source == "live_link" ? "Live Link" : (source == "quick_clipboard" ? "Quick capture" : "Clip recording"));
                 string metaRight = string.IsNullOrEmpty(when) ? sourceLabel : (sourceLabel + " \u00B7 " + when);
 
                 var card = new Panel

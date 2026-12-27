@@ -941,6 +941,11 @@ class PineLinkService:
         self._last_gesture_at: float = 0.0
         self._last_gesture_sync_at: float = 0.0
 
+        # Nabu Voice PE triple-press dictation mode & active-PC delivery loop
+        self.nabu_mode: str = "assistant"
+        self._ext_dictation_cursor: int = 0
+        self._seen_ext_ids: set[str] = set()
+
         self._threads: list[threading.Thread] = []
 
     def _init_local_ble(self):
@@ -1154,10 +1159,126 @@ class PineLinkService:
             ("pinelink-standalone-link", self._standalone_live_link_loop),
             ("pinelink-walkup-rtc", self._walkup_rtc_loop),
             ("pinelink-gesture-watch", self._gesture_watch_loop),
+            ("pinelink-external-dictation", self._external_dictation_loop),
         ):
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
             self._threads.append(t)
+
+    def _external_dictation_loop(self) -> None:
+        """24/7 Nabu Voice PE dictation receiver & active-PC text-box injector.
+
+        Runs independently of PineBox Desktop and the Clip BLE pendant: whenever
+        the user triple-presses the desk Nabu into dictation mode and speaks,
+        Spark saves it to unified history and routes it to the active PC running
+        PineLink for instantaneous formatted injection into the focused text box.
+        """
+        self._stop.wait(1.5)
+        while not self._stop.is_set():
+            if not self.spark.configured:
+                self._stop.wait(2.0)
+                continue
+            try:
+                idle = self.win32.idle_seconds()
+                st, res = self.spark.post(
+                    "/dictations/poll",
+                    {
+                        "client_instance": self.effective_client_instance,
+                        "client_name": socket.gethostname(),
+                        "idle_seconds": round(float(idle), 2) if idle is not None else None,
+                        "after": self._ext_dictation_cursor,
+                    },
+                    timeout=3.5,
+                )
+                if st != 200 or not isinstance(res, dict) or res.get("ok") is not True:
+                    self._stop.wait(1.0)
+                    continue
+
+                new_mode = str(res.get("nabu_mode") or "assistant")
+                if new_mode != self.nabu_mode:
+                    self.nabu_mode = new_mode
+                    self.events.publish(
+                        "nabu.mode",
+                        {"mode": new_mode, "dictation_active": new_mode == "dictation", "at": time.time()},
+                    )
+
+                next_cur = int(res.get("next_cursor") or 0)
+                if next_cur > self._ext_dictation_cursor:
+                    self._ext_dictation_cursor = next_cur
+
+                srv_time = res.get("server_time")
+                for item in res.get("items") or []:
+                    cid = str(item.get("capture_id") or item.get("session_id") or "")
+                    if cid and cid in self._seen_ext_ids:
+                        continue
+                    if cid:
+                        self._seen_ext_ids.add(cid)
+                        if len(self._seen_ext_ids) > 256:
+                            self._seen_ext_ids = set(list(self._seen_ext_ids)[-128:])
+                    raw_text = str(item.get("text") or "")
+                    text = format_dialogue(raw_text) or raw_text.strip()
+                    if not text:
+                        continue
+
+                    now_local = time.time()
+                    offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
+                    recv_srv = now_local + offset
+                    fg_title = (self.win32.foreground_info().get("title") or "")[:120]
+                    t_probe0 = time.perf_counter()
+                    probe = self.win32.probe_paste_target()
+                    probe_ms = round((time.perf_counter() - t_probe0) * 1000.0, 1)
+                    paste_ms = 0.0
+                    delivery = "nabu_clipboard"
+                    if probe.get("ok") and probe.get("editable") and probe.get("target"):
+                        t_paste0 = time.perf_counter()
+                        pres = self.win32._helper_request(
+                            {"op": "paste", "target": probe["target"], "text": text + " "},
+                            timeout=8.0,
+                        )
+                        paste_ms = round((time.perf_counter() - t_paste0) * 1000.0, 1)
+                        if pres.get("ok"):
+                            delivery = "nabu_inserted"
+                        else:
+                            self.win32.set_clipboard(text)
+                            delivery = "nabu_clipboard_fallback"
+                    else:
+                        self.win32.set_clipboard(text)
+
+                    delivered_srv = time.time() + offset
+                    sid = str(item.get("session_id") or cid)
+                    if sid:
+                        self.spark.post(
+                            "/profiler/delivery",
+                            {
+                                "session_id": sid,
+                                "client_received_at": recv_srv,
+                                "delivered_at": delivered_srv,
+                                "probe_ms": probe_ms,
+                                "paste_ms": paste_ms,
+                                "delivery_mode": delivery,
+                                "client_name": "PineLink-Nabu@" + socket.gethostname(),
+                                "target_app": fg_title or None,
+                            },
+                            timeout=3.0,
+                        )
+                    self.last_transcript = {
+                        "at": time.time(),
+                        "session_id": sid,
+                        "capture_id": cid,
+                        "history_id": item.get("history_id"),
+                        "source": item.get("source") or "nabu",
+                        "text": text,
+                        "delivery": delivery,
+                        "probe_ms": probe_ms,
+                        "paste_ms": paste_ms,
+                    }
+                    self.events.publish("transcript.final", self.last_transcript)
+                    self.events.publish("profiler.update", {"session_id": sid, "delivery": delivery})
+
+                self._stop.wait(0.10 if self.nabu_mode == "dictation" else 0.60)
+            except Exception as exc:
+                log.debug("External dictation poll error: %s", exc)
+                self._stop.wait(1.0)
 
     def _gesture_watch_loop(self) -> None:
         """Ultra-fast (<40ms) independent hardware double-tap watcher for the native Win32 overlay.
@@ -1786,6 +1907,8 @@ class PineLinkService:
             "rtc_state": rtc_state,
             "rtc_silence_seconds": self.rtc_silence,
             "auto_walkup_rtc": self.auto_walkup_rtc,
+            "nabu_mode": self.nabu_mode,
+            "nabu_dictation_active": self.nabu_mode == "dictation",
             "local_ble": self.local_ble.status() if self.local_ble else {"available": False},
             "idle_seconds": self.win32.idle_seconds(),
             "local_asr": self.asr.snapshot(),
@@ -1869,6 +1992,8 @@ def make_handler(service: PineLinkService):
                     "rtc_error": service.rtc_error,
                     "rtc_silence_seconds": service.rtc_silence,
                     "auto_walkup_rtc": service.auto_walkup_rtc,
+                    "nabu_mode": service.nabu_mode,
+                    "nabu_dictation_active": service.nabu_mode == "dictation",
                     "local_ble_available": bool(service.local_ble and service.local_ble.available),
                     "local_ble_connected": bool(service.local_ble and service.local_ble.connected),
                 })
@@ -1876,6 +2001,13 @@ def make_handler(service: PineLinkService):
 
             if path == "/rtc/status":
                 self._send_json(service.rtc_status())
+                return
+
+            if path == "/nabu/status":
+                st, data = service.spark.get("/nabu/status", timeout=5.0)
+                if st == 200 and isinstance(data, dict):
+                    service.nabu_mode = str(data.get("mode") or service.nabu_mode)
+                self._send_json(data, st)
                 return
 
             if path == "/wifi/status":
@@ -1922,6 +2054,7 @@ def make_handler(service: PineLinkService):
                     or sub.startswith("/jobs")
                     or sub.startswith("/sessions")
                     or sub.startswith("/wifi")
+                    or sub.startswith("/nabu")
                     or sub == "/gestures"
                 )
                 if not allowed:
@@ -2087,6 +2220,8 @@ def make_handler(service: PineLinkService):
                         or sub.startswith("/sessions/")
                         or sub.startswith("/devices/")
                         or sub.startswith("/wifi/")
+                        or sub.startswith("/nabu/")
+                        or sub.startswith("/dictations/")
                     )
                     if not allowed:
                         self._send_json({"ok": False, "error": "route_not_proxied"}, 404)

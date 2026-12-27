@@ -1,0 +1,306 @@
+"""Nabu Voice PE / external dictation mode state, ingest, and active-PC routing."""
+from __future__ import annotations
+
+import math
+import threading
+import time
+import uuid
+from collections import deque
+from typing import Any
+
+
+class ExternalDictationRouter:
+    """Routes Nabu (and other external voice box) dictations into history and the active PC.
+
+    - Persists Nabu dictation mode ("assistant" | "dictation") in SQLite library_metadata.
+    - Tracks recently active PineLink PCs by idle_seconds and explicit claims.
+    - Atomically hands each fresh dictation to exactly ONE active PC for instant text-box
+      injection (never double-pasting across multiple computers).
+    """
+
+    TTL_SECONDS = 20.0
+    MAX_QUEUE = 64
+    PC_STALE_SECONDS = 15.0
+    FALLBACK_AGE_SECONDS = 1.5
+
+    def __init__(self, store) -> None:
+        self.store = store
+        self._lock = threading.Lock()
+        self.mode = "assistant"
+        self.device_id = "Nabu_09f8a8"
+        self.mode_updated_at = 0.0
+        self.dictation_count = 0
+        self.last_dictation_at: float | None = None
+        self.cursor = 0
+        self.queue: deque[dict[str, Any]] = deque(maxlen=self.MAX_QUEUE)
+        self.active_pc_hash: str | None = None
+        self.active_pc_name: str | None = None
+        self.active_pc_at: float = 0.0
+        self.seen_pcs: dict[str, dict[str, Any]] = {}
+        self._load_persisted_mode()
+
+    def _load_persisted_mode(self) -> None:
+        try:
+            with self.store.connection() as db:
+                row = db.execute(
+                    "SELECT value FROM library_metadata WHERE key='nabu_dictation_mode'"
+                ).fetchone()
+            if row and row["value"] in ("assistant", "dictation"):
+                self.mode = str(row["value"])
+        except Exception:
+            pass
+
+    def _persist_mode(self, mode: str) -> None:
+        try:
+            with self.store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "INSERT INTO library_metadata(key,value) VALUES('nabu_dictation_mode',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (mode,),
+                )
+                self.store.event(
+                    db,
+                    "nabu.mode_changed",
+                    {"mode": mode, "device_id": self.device_id},
+                )
+        except Exception:
+            pass
+
+    def set_mode(self, mode: str, device_id: str | None = None) -> dict[str, Any]:
+        clean_mode = "dictation" if str(mode or "").strip().lower() == "dictation" else "assistant"
+        now = time.time()
+        with self._lock:
+            self.mode = clean_mode
+            if device_id and isinstance(device_id, str) and device_id.strip():
+                self.device_id = device_id.strip()[:64]
+            self.mode_updated_at = now
+        self._persist_mode(clean_mode)
+        return self.status()
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "ok": True,
+                "mode": self.mode,
+                "dictation_active": self.mode == "dictation",
+                "device_id": self.device_id,
+                "updated_at": self.mode_updated_at or None,
+                "dictation_count": self.dictation_count,
+                "last_dictation_at": self.last_dictation_at,
+                "active_pc_name": self.active_pc_name,
+                "active_pc_at": self.active_pc_at or None,
+            }
+
+    def note_active_pc(
+        self,
+        client_hash: str,
+        client_name: str | None = None,
+        idle_seconds: float | None = None,
+    ) -> None:
+        if not client_hash:
+            return
+        now = time.time()
+        valid_idle = (
+            float(idle_seconds)
+            if isinstance(idle_seconds, (int, float))
+            and not isinstance(idle_seconds, bool)
+            and math.isfinite(idle_seconds)
+            and idle_seconds >= 0
+            else None
+        )
+        with self._lock:
+            self._prune_pcs_locked(now)
+            prev = self.seen_pcs.get(client_hash) or {}
+            name = (client_name or prev.get("name") or "")[:80] or None
+            self.seen_pcs[client_hash] = {
+                "name": name,
+                "last_seen": now,
+                "idle_seconds": valid_idle,
+            }
+            if valid_idle is not None and valid_idle <= 3.0:
+                self.active_pc_hash = client_hash
+                self.active_pc_name = name or self.active_pc_name
+                self.active_pc_at = now
+            elif self.active_pc_hash is None:
+                self.active_pc_hash = client_hash
+                self.active_pc_name = name
+                self.active_pc_at = now
+            elif self.active_pc_hash == client_hash and name:
+                self.active_pc_name = name
+
+    def _prune_pcs_locked(self, now: float) -> None:
+        stale = [k for k, v in self.seen_pcs.items() if (now - float(v.get("last_seen") or 0.0)) > 60.0]
+        for k in stale:
+            self.seen_pcs.pop(k, None)
+
+    def _best_pc_locked(self, now: float) -> str | None:
+        fresh = [
+            (k, v)
+            for k, v in self.seen_pcs.items()
+            if (now - float(v.get("last_seen") or 0.0)) <= self.PC_STALE_SECONDS
+        ]
+        if not fresh:
+            return None
+        # Prefer the PC with the lowest reported idle time; break ties by most recent poll.
+        fresh.sort(
+            key=lambda kv: (
+                kv[1]["idle_seconds"] if kv[1].get("idle_seconds") is not None else 999999.0,
+                -float(kv[1].get("last_seen") or 0.0),
+            )
+        )
+        return fresh[0][0]
+
+    def ingest(
+        self,
+        text: str,
+        *,
+        source: str = "nabu",
+        device_id: str = "Nabu_09f8a8",
+        inject: bool = True,
+        started_at: float | None = None,
+        asr_ms: float | None = None,
+        asr_model: str = "wyoming-whisper",
+    ) -> dict[str, Any]:
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            return {"ok": False, "skipped": True, "reason": "empty_text"}
+        if len(cleaned) > 100000:
+            cleaned = cleaned[:100000]
+        clean_source = source if source in ("nabu", "live_link", "quick_clipboard") else "nabu"
+        clean_dev = (str(device_id or "Nabu_09f8a8").strip()[:64]) or "Nabu_09f8a8"
+        now = time.time()
+        start_ts = (
+            float(started_at)
+            if isinstance(started_at, (int, float)) and math.isfinite(started_at) and started_at > 0
+            else now
+        )
+        capture_id = f"{clean_source}_{uuid.uuid4().hex[:12]}"
+        history_entry = self.store.save_capture(
+            capture_id,
+            clean_source,
+            [(capture_id, cleaned)],
+            complete=True,
+            started_at=start_ts,
+        )
+        history_id = history_entry["id"] if isinstance(history_entry, dict) else f"capture:{capture_id}"
+        asr_dur_s = (float(asr_ms) / 1000.0) if isinstance(asr_ms, (int, float)) and asr_ms >= 0 else None
+        asr_start = (now - asr_dur_s) if asr_dur_s is not None else start_ts
+        if hasattr(self.store, "trace_upsert"):
+            self.store.trace_upsert(
+                capture_id,
+                recording_id=None,
+                device_id=clean_dev,
+                recording_started_at=start_ts,
+                recording_stopped_at=asr_start,
+                sync_queued_at=asr_start,
+                sync_started_at=asr_start,
+                sync_completed_at=asr_start,
+                import_completed_at=asr_start,
+                asr_queued_at=asr_start,
+                asr_started_at=asr_start,
+                asr_completed_at=now,
+                asr_winner=str(asr_model or "wyoming-whisper")[:64],
+                asr_spark_ms=round(float(asr_ms), 1) if asr_dur_s is not None else None,
+                asr_chars=len(cleaned),
+                transcript_preview=cleaned[:140],
+                final_emitted_at=now,
+                status="delivering" if inject else "delivered",
+            )
+
+        with self._lock:
+            self.dictation_count += 1
+            self.last_dictation_at = now
+            item_id = None
+            target_pc = self.active_pc_name
+            if inject:
+                self.cursor += 1
+                item_id = self.cursor
+                self.queue.append(
+                    {
+                        "id": item_id,
+                        "capture_id": capture_id,
+                        "history_id": history_id,
+                        "session_id": capture_id,
+                        "source": clean_source,
+                        "device_id": clean_dev,
+                        "text": cleaned,
+                        "created_at": now,
+                        "expires_at": now + self.TTL_SECONDS,
+                        "claimed_by": None,
+                    }
+                )
+        return {
+            "ok": True,
+            "id": item_id,
+            "capture_id": capture_id,
+            "history_id": history_id,
+            "session_id": capture_id,
+            "source": clean_source,
+            "device_id": clean_dev,
+            "text": cleaned,
+            "inject": bool(inject),
+            "target_pc": target_pc,
+        }
+
+    def poll(
+        self,
+        client_hash: str,
+        *,
+        client_name: str | None = None,
+        idle_seconds: float | None = None,
+        after: int = 0,
+    ) -> dict[str, Any]:
+        now = time.time()
+        after_id = max(0, int(after or 0))
+        self.note_active_pc(client_hash, client_name=client_name, idle_seconds=idle_seconds)
+        claimed: list[dict[str, Any]] = []
+        with self._lock:
+            self._prune_pcs_locked(now)
+            # Determine if this PC is the primary active PC right now
+            active_alive = (
+                self.active_pc_hash is not None
+                and self.active_pc_hash in self.seen_pcs
+                and (now - float(self.seen_pcs[self.active_pc_hash].get("last_seen") or 0.0)) <= self.PC_STALE_SECONDS
+            )
+            best_pc = self._best_pc_locked(now)
+            is_primary = (
+                self.active_pc_hash == client_hash
+                or (not active_alive and (best_pc is None or best_pc == client_hash))
+            )
+            for item in self.queue:
+                if item["id"] <= after_id:
+                    continue
+                if item["claimed_by"] is not None:
+                    continue
+                if now > item["expires_at"]:
+                    continue
+                age = now - item["created_at"]
+                can_claim = is_primary or (
+                    age >= self.FALLBACK_AGE_SECONDS and (best_pc is None or best_pc == client_hash)
+                )
+                if not can_claim:
+                    continue
+                item["claimed_by"] = client_hash
+                claimed.append(
+                    {
+                        "id": item["id"],
+                        "capture_id": item["capture_id"],
+                        "history_id": item["history_id"],
+                        "session_id": item["session_id"],
+                        "source": item["source"],
+                        "device_id": item["device_id"],
+                        "text": item["text"],
+                        "created_at": item["created_at"],
+                    }
+                )
+            return {
+                "ok": True,
+                "nabu_mode": self.mode,
+                "dictation_active": self.mode == "dictation",
+                "active_pc": is_primary,
+                "active_pc_name": self.active_pc_name,
+                "next_cursor": self.cursor,
+                "server_time": now,
+                "items": claimed,
+            }

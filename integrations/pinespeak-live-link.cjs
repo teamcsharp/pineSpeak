@@ -1506,7 +1506,7 @@ function install(options){
         if(!item||typeof item.id!=='string'||!/^(recording|capture):[A-Za-z0-9_-]{1,80}$/.test(item.id))
           throw Error('PineSpeak returned an invalid history entry.');
         return {id:item.id,kind:item.kind==='capture'?'capture':'recording',
-          source:['clip','live_link','quick_clipboard'].includes(item.source)?item.source:'clip',
+          source:['clip','live_link','quick_clipboard','nabu'].includes(item.source)?item.source:'clip',
           title:String(item.title||'Saved transcript').slice(0,300),text:String(item.text||'').slice(0,4000),
           saved_at:typeof item.saved_at==='string'||typeof item.saved_at==='number'?item.saved_at:null,
           recording_id:typeof item.recording_id==='string'?item.recording_id:null,
