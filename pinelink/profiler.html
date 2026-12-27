@@ -231,6 +231,7 @@
       <option value="1.2">Pause 1.2s</option>
       <option value="1.5">Pause 1.5s</option>
     </select>
+    <button class="btn" id="btn-walkup" title="Automatically activate Real-Time Stream when you walk up to this computer">Auto Walk-Up: ON</button>
     <button class="btn" id="btn-rtc" style="border-color:#34d399;background:linear-gradient(180deg,#1a4b39,#0f2e23);">Start Real-Time Stream (0ms BLE)</button>
     <button class="btn" id="btn-mode-selected">Selected Dictation</button>
     <button class="btn" id="btn-mode-avg">Aggregate Averages</button>
@@ -1331,6 +1332,25 @@
   }
 
   let rtcActive = false;
+  let autoWalkup = true;
+  function renderWalkupButton(enabled) {
+    autoWalkup = Boolean(enabled);
+    const btn = document.getElementById("btn-walkup");
+    if (!btn) return;
+    btn.textContent = autoWalkup ? "Auto Walk-Up: ON" : "Auto Walk-Up: OFF";
+    btn.classList.toggle("active", autoWalkup);
+  }
+  async function toggleWalkup() {
+    try {
+      const r = await fetch("/rtc/auto", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !autoWalkup }),
+      });
+      const d = await r.json();
+      if (r.ok) renderWalkupButton(d.auto_walkup_rtc);
+    } catch { }
+  }
   function renderRtcButton(active, rtcState, errText) {
     rtcActive = Boolean(active);
     const btn = document.getElementById("btn-rtc");
@@ -1389,6 +1409,7 @@
         pill.textContent = "Local ASR: Spark GPU fallback";
       }
       renderRtcButton(h.rtc_active, h.rtc_state, h.rtc_error);
+      if (typeof h.auto_walkup_rtc === "boolean") renderWalkupButton(h.auto_walkup_rtc);
     } catch { }
   }
 
@@ -1413,6 +1434,7 @@
         try {
           const d = JSON.parse(e.data || "{}");
           renderRtcButton(d.active, d.state, d.error);
+          if (typeof d.auto_walkup_rtc === "boolean") renderWalkupButton(d.auto_walkup_rtc);
         } catch { }
       });
     } catch { }
@@ -1439,6 +1461,7 @@
     });
   });
 
+  document.getElementById("btn-walkup").addEventListener("click", () => toggleWalkup());
   document.getElementById("btn-rtc").addEventListener("click", () => toggleRtc());
   document.getElementById("btn-mode-selected").addEventListener("click", () => {
     state.viewMode = "selected"; syncModeButtons(); renderAll();

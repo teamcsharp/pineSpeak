@@ -23,7 +23,17 @@ public static class PineSpeakLiveInput {
     }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+    static string WindowTitle(IntPtr hWnd) {
+        if (hWnd==IntPtr.Zero) return "";
+        try {
+            var sb=new System.Text.StringBuilder(160);
+            int n=GetWindowText(hWnd, sb, sb.Capacity);
+            return n>0 ? sb.ToString().Trim() : "";
+        } catch { return ""; }
+    }
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
@@ -279,14 +289,14 @@ public static class PineSpeakLiveInput {
             IntPtr win; string pasteTarget, pasteReason, pasteCode; double px, py;
             if (PasteFocus(out win,out pasteTarget,out px,out py,out pasteReason,out pasteCode)!="")
                 return No(pasteReason,pasteCode);
-            return new {ok=true, editable=true, target=pasteTarget, point=new {x=px,y=py}};
+            return new {ok=true, editable=true, target=pasteTarget, app=WindowTitle(win), point=new {x=px,y=py}};
         }
         if (op=="paste") return Paste(command.ContainsKey("target")?Convert.ToString(command["target"]):"",
             command.ContainsKey("text")?Convert.ToString(command["text"]):"");
         IntPtr window; string reason, code; AutomationElement element=Focus(out window,out reason,out code);
         if (element==null) return No(reason,code);
         string target=Key(element,window);
-        if (op=="probe") { var rect=element.Current.BoundingRectangle; return new {ok=true, editable=true, target=target, point=new {x=rect.X+rect.Width/2,y=rect.Y+rect.Height/2}}; }
+        if (op=="probe") { var rect=element.Current.BoundingRectangle; return new {ok=true, editable=true, target=target, app=WindowTitle(window), point=new {x=rect.X+rect.Width/2,y=rect.Y+rect.Height/2}}; }
         if (op!="insert") return No("Unknown native operation.");
         string expected=command.ContainsKey("target") ? Convert.ToString(command["target"]) : "";
         string text=command.ContainsKey("text") ? Convert.ToString(command["text"]) : "";

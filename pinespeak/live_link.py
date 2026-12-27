@@ -163,7 +163,16 @@ class LiveLink:
             raise LiveError("Silence delay must be between 0.02 and 4 seconds")
         async with self.start_lock:
             if self.active:
-                raise LiveError("Another Live link is active; stop it first")
+                if preempt_button and self.current:
+                    old_live=self.current
+                    await self.request_stop(old_live,"transferred")
+                    if old_live.get("task") and not old_live["task"].done():
+                        try:
+                            await asyncio.wait_for(asyncio.shield(old_live["task"]),timeout=6.0)
+                        except Exception:
+                            pass
+                if self.active:
+                    raise LiveError("Another Live link is active; stop it first")
             btn=getattr(self.worker,"button_link",None)
             if btn and btn.active:
                 if preempt_button and btn.current:

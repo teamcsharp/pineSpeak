@@ -69,6 +69,8 @@ def load_config() -> dict[str, Any]:
         "pinespeak_url": os.environ.get("PINELINK_PINESPEAK_URL", "").strip().rstrip("/"),
         "pinespeak_token": os.environ.get("PINELINK_PINESPEAK_TOKEN", "").strip(),
         "standalone_live_link": os.environ.get("PINELINK_STANDALONE_LIVE_LINK", "1") != "0",
+        "auto_walkup_rtc": os.environ.get("PINELINK_AUTO_WALKUP_RTC", "1") != "0",
+        "rtc_idle_pause_seconds": float(os.environ.get("PINELINK_RTC_IDLE_PAUSE", "45")),
         "silence_seconds": 1.5,
         "local_asr_enabled": os.environ.get("PINELINK_LOCAL_ASR", "1") != "0",
         "local_asr_url": os.environ.get("PINELINK_LOCAL_ASR_URL", "").strip().rstrip("/"),
@@ -83,6 +85,7 @@ def load_config() -> dict[str, Any]:
                 for key in (
                     "host", "port", "spark_url", "api_key", "api_prefix",
                     "pinespeak_url", "pinespeak_token", "standalone_live_link",
+                    "auto_walkup_rtc", "rtc_idle_pause_seconds", "rtc_silence_seconds",
                     "silence_seconds", "local_asr_enabled", "local_asr_url",
                 ):
                     if key in saved and saved[key] not in (None, ""):
@@ -692,10 +695,71 @@ class PineLinkService:
         self.rtc_error: str | None = None
         self.rtc_cursor: int = 0
         self.rtc_silence: float = float(config.get("rtc_silence_seconds", 0.9))
+        self.auto_walkup_rtc: bool = bool(config.get("auto_walkup_rtc", True))
+        self.rtc_idle_pause_seconds: float = max(15.0, float(config.get("rtc_idle_pause_seconds", 45.0)))
+        self._rtc_auto_started: bool = False
+        self._rtc_manual_pause_until: float = 0.0
+        self._rtc_retry_after: float = 0.0
         self._rtc_stop_ev = threading.Event()
         self._rtc_thread: threading.Thread | None = None
 
+        # Optional Direct Local PC Bluetooth LE bridge
+        self.local_ble = self._init_local_ble()
+
         self._threads: list[threading.Thread] = []
+
+    def _init_local_ble(self):
+        try:
+            import importlib.util
+            mod_path = self.script_dir / "local_ble.py"
+            if mod_path.is_file():
+                spec = importlib.util.spec_from_file_location("pinelink_local_ble", str(mod_path))
+                if spec and spec.loader:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    return mod.LocalBleBridge(on_phrase=self._on_local_ble_phrase)
+        except Exception as exc:
+            log.debug("LocalBleBridge unavailable: %s", exc)
+        return None
+
+    def _on_local_ble_phrase(self, phrase: dict[str, Any]) -> None:
+        """Handle a speech phrase streamed directly over local Windows PC BLE."""
+        wav = phrase.get("wav_bytes")
+        if not wav:
+            return
+        seg_id = str(phrase.get("segment_id") or "")
+        out = self.asr.transcribe_bytes(wav)
+        if not out.get("ok"):
+            return
+        text = str(out.get("text") or "").strip()
+        if not text:
+            return
+        fg_title = (self.win32.foreground_info().get("title") or "")[:120]
+        t0 = time.perf_counter()
+        probe = self.win32.probe_paste_target()
+        probe_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        paste_ms = 0.0
+        delivery = "local_ble_clipboard"
+        if probe.get("ok") and probe.get("editable") and probe.get("target"):
+            tp = time.perf_counter()
+            res = self.win32._helper_request({"op": "paste", "target": probe["target"], "text": text + " "}, timeout=8.0)
+            paste_ms = round((time.perf_counter() - tp) * 1000.0, 1)
+            if res.get("ok"):
+                delivery = "local_ble_inserted"
+            else:
+                self.win32.set_clipboard(text)
+        else:
+            self.win32.set_clipboard(text)
+        self.last_transcript = {
+            "at": time.time(),
+            "session_id": seg_id,
+            "text": text,
+            "delivery": delivery,
+            "probe_ms": probe_ms,
+            "paste_ms": paste_ms,
+        }
+        self.events.publish("transcript.final", self.last_transcript)
+        self.events.publish("profiler.update", {"session_id": seg_id, "delivery": delivery})
 
     @property
     def effective_client_instance(self) -> str:
@@ -737,6 +801,7 @@ class PineLinkService:
         for name, target in (
             ("pinelink-asr-loader", self._asr_loader_and_worker),
             ("pinelink-standalone-link", self._standalone_live_link_loop),
+            ("pinelink-walkup-rtc", self._walkup_rtc_loop),
         ):
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
@@ -753,6 +818,11 @@ class PineLinkService:
             self.rtc_lease_id = None
             self.rtc_state = "idle"
         self._rtc_stop_ev.set()
+        if self.local_ble is not None:
+            try:
+                self.local_ble.disconnect()
+            except Exception:
+                pass
         if rtc_lease and self.spark.configured:
             try:
                 self.spark.post(f"/live-link/{rtc_lease}/stop", {}, timeout=3.0)
@@ -1009,18 +1079,94 @@ class PineLinkService:
 
     # -- Real-Time RTC Stream (0ms Post-Speech BLE Wait) -------------------
 
+    def set_auto_walkup_rtc(self, enabled: bool) -> dict[str, Any]:
+        val = bool(enabled)
+        with self._state_lock:
+            self.auto_walkup_rtc = val
+            self._rtc_manual_pause_until = 0.0
+            self._rtc_retry_after = 0.0
+        # Persist preference to %APPDATA%\PineLink\config.json
+        try:
+            cfg_file = pinelink_data_dir() / "config.json"
+            saved = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.is_file() else {}
+            if not isinstance(saved, dict):
+                saved = {}
+            saved["auto_walkup_rtc"] = val
+            cfg_file.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+        if not val and self._rtc_auto_started and self.rtc_lease_id:
+            self.stop_rtc_stream(manual=False)
+        self.events.publish("rtc.state", self.rtc_status())
+        return self.rtc_status()
+
+    def _walkup_rtc_loop(self) -> None:
+        """Automatically engage 0ms-BLE Real-Time Stream when walking up to this PC."""
+        was_away = True
+        self._stop.wait(3.0)
+        while not self._stop.is_set():
+            try:
+                idle = self.win32.idle_seconds()
+                if idle is None:
+                    self._stop.wait(1.0)
+                    continue
+                if idle >= self.rtc_idle_pause_seconds:
+                    was_away = True
+                    # Walked away from this computer -> release RTC to save Clip battery
+                    # and let ButtonLink handle outdoor/walking recordings cleanly.
+                    with self._state_lock:
+                        auto_active = bool(self.rtc_lease_id and self._rtc_auto_started)
+                    if auto_active:
+                        log.info("Walk-away idle (%.1fs); releasing auto Real-Time Stream", idle)
+                        self.stop_rtc_stream(manual=False)
+                    self._stop.wait(1.0)
+                    continue
+
+                if idle <= 1.5 and self.auto_walkup_rtc and self.spark.configured:
+                    now = time.time()
+                    with self._state_lock:
+                        already_streaming = bool(self.rtc_lease_id) or (self.local_ble is not None and self.local_ble.streaming)
+                        paused_manually = (not was_away) and (now < self._rtc_manual_pause_until)
+                        in_backoff = now < self._rtc_retry_after
+                    if not already_streaming and not paused_manually and not in_backoff:
+                        # Check if Clip is online & IDLE on Spark before claiming RTC
+                        st, dev = self.spark.get("/devices", timeout=2.5)
+                        items = (dev.get("items") or []) if (st == 200 and isinstance(dev, dict)) else []
+                        clip = items[0] if items else {}
+                        clip_connected = bool(clip.get("connected"))
+                        clip_state = str((clip.get("status") or {}).get("state") or "").upper()
+                        if clip_connected and clip_state == "IDLE":
+                            log.info("Walk-up detected on this PC (idle=%.1fs); engaging 0ms-BLE Real-Time Stream", idle)
+                            res = self.start_rtc_stream(auto_started=True)
+                            if res.get("ok"):
+                                was_away = False
+                            else:
+                                with self._state_lock:
+                                    self._rtc_retry_after = time.time() + 8.0
+                        else:
+                            with self._state_lock:
+                                self._rtc_retry_after = time.time() + 4.0
+                    elif already_streaming:
+                        was_away = False
+            except Exception as exc:
+                log.debug("Walk-up RTC loop check skipped: %s", exc)
+            self._stop.wait(0.6)
+
     def rtc_status(self) -> dict[str, Any]:
         with self._state_lock:
+            local_ble_on = bool(self.local_ble and self.local_ble.streaming)
             return {
                 "ok": True,
-                "active": bool(self.rtc_lease_id),
+                "active": bool(self.rtc_lease_id) or local_ble_on,
+                "transport": "local_pc_ble" if local_ble_on else ("spark_ble_rtc" if self.rtc_lease_id else "idle"),
                 "lease_id": self.rtc_lease_id,
-                "state": self.rtc_state,
+                "state": "streaming_local_ble" if local_ble_on else self.rtc_state,
                 "silence_seconds": self.rtc_silence,
+                "auto_walkup_rtc": self.auto_walkup_rtc,
                 "error": self.rtc_error,
             }
 
-    def start_rtc_stream(self, silence_seconds: float | None = None) -> dict[str, Any]:
+    def start_rtc_stream(self, silence_seconds: float | None = None, auto_started: bool = False) -> dict[str, Any]:
         if not self.spark.configured:
             return {"ok": False, "error": "spark_unconfigured"}
         sil = self.rtc_silence
@@ -1035,7 +1181,10 @@ class PineLinkService:
             self.lease_state = "rtc_streaming"
             self.rtc_state = "starting"
             self.rtc_error = None
-        self.events.publish("rtc.state", {"active": False, "state": "starting"})
+            self._rtc_auto_started = auto_started
+            if not auto_started:
+                self._rtc_manual_pause_until = 0.0
+        self.events.publish("rtc.state", {"active": False, "state": "starting", "auto_walkup_rtc": self.auto_walkup_rtc})
         if yield_lease:
             self.spark.post(f"/button-link/{yield_lease}/stop", {"keep_wanted": True}, timeout=3.0)
 
@@ -1049,7 +1198,7 @@ class PineLinkService:
             with self._state_lock:
                 self.rtc_state = "error"
                 self.rtc_error = err
-            self.events.publish("rtc.state", {"active": False, "state": "error", "error": err})
+            self.events.publish("rtc.state", {"active": False, "state": "error", "error": err, "auto_walkup_rtc": self.auto_walkup_rtc})
             return {"ok": False, "error": err, "status": st}
 
         lease_id = str(res["id"])
@@ -1062,19 +1211,22 @@ class PineLinkService:
         t = threading.Thread(target=self._rtc_stream_loop, args=(lease_id,), name="pinelink-rtc-stream", daemon=True)
         self._rtc_thread = t
         t.start()
-        self.events.publish("rtc.state", {"active": True, "state": "listening", "lease_id": lease_id})
+        self.events.publish("rtc.state", self.rtc_status())
         return self.rtc_status()
 
-    def stop_rtc_stream(self) -> dict[str, Any]:
+    def stop_rtc_stream(self, manual: bool = True) -> dict[str, Any]:
         with self._state_lock:
             lease_id = self.rtc_lease_id
             self.rtc_lease_id = None
             self.rtc_state = "idle"
             self.rtc_error = None
+            self._rtc_auto_started = False
+            if manual:
+                self._rtc_manual_pause_until = time.time() + 180.0
         self._rtc_stop_ev.set()
         if lease_id and self.spark.configured:
             self.spark.post(f"/live-link/{lease_id}/stop", {}, timeout=10.0)
-        self.events.publish("rtc.state", {"active": False, "state": "idle"})
+        self.events.publish("rtc.state", self.rtc_status())
         return self.rtc_status()
 
     def _rtc_stream_loop(self, lease_id: str) -> None:
@@ -1202,6 +1354,8 @@ class PineLinkService:
             "rtc_active": rtc_active,
             "rtc_state": rtc_state,
             "rtc_silence_seconds": self.rtc_silence,
+            "auto_walkup_rtc": self.auto_walkup_rtc,
+            "local_ble": self.local_ble.status() if self.local_ble else {"available": False},
             "idle_seconds": self.win32.idle_seconds(),
             "local_asr": self.asr.snapshot(),
             "last_transcript": self.last_transcript,
@@ -1275,15 +1429,22 @@ def make_handler(service: PineLinkService):
                     "pinebox_connected": service.pinebox_connected,
                     "spark_configured": service.spark.configured,
                     "live_link_state": "delegated_to_pinebox" if service.pinebox_connected else service.lease_state,
-                    "rtc_active": bool(service.rtc_lease_id),
-                    "rtc_state": service.rtc_state,
+                    "rtc_active": bool(service.rtc_lease_id) or bool(service.local_ble and service.local_ble.streaming),
+                    "rtc_state": "streaming_local_ble" if (service.local_ble and service.local_ble.streaming) else service.rtc_state,
                     "rtc_error": service.rtc_error,
                     "rtc_silence_seconds": service.rtc_silence,
+                    "auto_walkup_rtc": service.auto_walkup_rtc,
+                    "local_ble_available": bool(service.local_ble and service.local_ble.available),
+                    "local_ble_connected": bool(service.local_ble and service.local_ble.connected),
                 })
                 return
 
             if path == "/rtc/status":
                 self._send_json(service.rtc_status())
+                return
+
+            if path == "/ble/status":
+                self._send_json({"ok": True, **(service.local_ble.status() if service.local_ble else {"available": False})})
                 return
 
             if path == "/status":
@@ -1455,8 +1616,39 @@ def make_handler(service: PineLinkService):
                     return
 
                 if path == "/rtc/stop":
-                    res = service.stop_rtc_stream()
+                    res = service.stop_rtc_stream(manual=True)
                     self._send_json(res)
+                    return
+
+                if path == "/rtc/auto":
+                    body = self._read_json()
+                    res = service.set_auto_walkup_rtc(bool(body.get("enabled", True)))
+                    self._send_json(res)
+                    return
+
+                if path == "/ble/scan":
+                    if not service.local_ble:
+                        self._send_json({"ok": False, "error": "local_ble_unavailable"}, 503)
+                        return
+                    self._send_json(service.local_ble.scan())
+                    return
+
+                if path == "/ble/connect":
+                    if not service.local_ble:
+                        self._send_json({"ok": False, "error": "local_ble_unavailable"}, 503)
+                        return
+                    body = self._read_json()
+                    self._send_json(service.local_ble.start_direct_rtc(
+                        address=body.get("address"),
+                        silence_seconds=float(body.get("silence_seconds") or service.rtc_silence),
+                    ))
+                    return
+
+                if path == "/ble/disconnect":
+                    if not service.local_ble:
+                        self._send_json({"ok": False, "error": "local_ble_unavailable"}, 503)
+                        return
+                    self._send_json(service.local_ble.disconnect())
                     return
 
                 if path == "/live-link/claim":

@@ -522,6 +522,7 @@ class LiveLink {
         this.buttonReceipt('finished','No words detected','Recording saved in History. Try again.');continue;
       }
       let deliveryTarget=(saved.target&&this.clock()-saved.seenAt<1500)?saved.target:null;
+      let targetApp=saved.targetApp||null;
       let probeMs=0,pasteMs=0;
       if(!deliveryTarget&&this.native?.universalButtonPaste===true&&typeof this.native.paste==='function'&&
         this.nativeReady&&!this.uiBlocked&&!saved.recovered&&text.length<=10000){
@@ -529,7 +530,10 @@ class LiveLink {
         const liveProbe=await this.native.probe({paste:true}).catch(()=>null);
         probeMs=Math.max(0,this.clock()-tProbe);
         if(turn!==this.epoch||!this.enabled)return;
-        if(liveProbe?.ok&&liveProbe.editable&&typeof liveProbe.target==='string'&&liveProbe.target)deliveryTarget=liveProbe.target;
+        if(liveProbe?.ok&&liveProbe.editable&&typeof liveProbe.target==='string'&&liveProbe.target){
+          deliveryTarget=liveProbe.target;
+          if(typeof liveProbe.app==='string'&&liveProbe.app)targetApp=liveProbe.app.slice(0,120);
+        }
       }
       const reportDelivery=mode=>{
         if(this.native?.universalButtonPaste!==true)return;
@@ -542,11 +546,13 @@ class LiveLink {
           probe_ms:Math.round(probeMs*10)/10,
           paste_ms:Math.round(pasteMs*10)/10,
           delivery_mode:mode,
-          client_name:'PineBox@'+os.hostname()
+          client_name:'PineBox@'+os.hostname(),
+          target_app:targetApp||undefined
         }).catch(()=>{});
       };
       if(!deliveryTarget||this.uiBlocked||text.length>10000){this.copyButtonTranscript(original,saved.order,saved.recovered?'recovered_capture':'missing_target');reportDelivery('clipboard');continue;}
-      const usePaste=deliveryTarget.startsWith('hwnd:')&&typeof this.native.paste==='function';
+      // On real Windows desktop, atomic Ctrl+V paste (~15ms) is ~70x faster than char-by-char SendInput (~1,044ms).
+      const usePaste=(deliveryTarget.startsWith('hwnd:')||this.native?.universalButtonPaste===true)&&typeof this.native.paste==='function';
       const tPaste=this.clock();
       const result=await (usePaste?this.native.paste(deliveryTarget,text+' '):this.native.insert(deliveryTarget,text+' ')).catch(()=>({ok:false}));
       pasteMs=Math.max(0,this.clock()-tPaste);
@@ -784,7 +790,7 @@ class LiveLink {
             this.buttonFocus.since<=requestedAt-age-(this.clock()-requestedAt)&&!this.uiBlocked;
           const universalPin=!strictPin&&this.native?.universalButtonPaste===true&&!!focusAfter?.target&&!this.uiBlocked&&Number.isFinite(age)&&age>=0&&age<3000;
           const pin=strictPin||universalPin;
-          this.targets.set(sid,{target:pin?focusAfter.target:null,at:this.clock(),seenAt:this.clock(),recording:true,order:id});
+          this.targets.set(sid,{target:pin?focusAfter.target:null,targetApp:pin&&typeof focusAfter.app==='string'?focusAfter.app.slice(0,120):null,at:this.clock(),seenAt:this.clock(),recording:true,order:id});
           this.captureGeneration++;
           this.trace('recording_observed',{event_id:id,has_target:!!pin});
           while(this.targets.size>128)this.targets.delete(this.targets.keys().next().value);
@@ -953,7 +959,7 @@ class LiveLink {
               if(liveProbe?.ok&&liveProbe.editable&&typeof liveProbe.target==='string'&&liveProbe.target)liveTarget=liveProbe.target;
             }
             if(!liveTarget||this.uiBlocked){this.hold(text,'A phrase was held because its original text field is unavailable. Held words expire after 30 seconds.');continue;}
-            const usePaste=liveTarget.startsWith('hwnd:')&&typeof this.native.paste==='function';
+            const usePaste=(liveTarget.startsWith('hwnd:')||this.native?.universalButtonPaste===true)&&typeof this.native.paste==='function';
             const tIns=this.clock();
             const inserted=await (usePaste?this.native.paste(liveTarget,text+' '):this.native.insert(liveTarget,text+' ')).catch(()=>({ok:false,reason:'Native insertion was uncertain; this phrase will not be retried.'}));
             pasteMs=Math.max(0,this.clock()-tIns);

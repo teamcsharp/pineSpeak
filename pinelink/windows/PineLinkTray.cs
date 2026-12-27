@@ -506,6 +506,7 @@ namespace PineLinkTrayApp
         private readonly ContextMenuStrip _menu;
         private readonly ToolStripMenuItem _statusHeader;
         private readonly ToolStripMenuItem _rtcItem;
+        private readonly ToolStripMenuItem _walkupItem;
         private readonly ToolStripMenuItem _liveLinkItem;
         private readonly ToolStripMenuItem _historyMenu;
         private readonly ToolStripMenuItem _syncItem;
@@ -525,6 +526,7 @@ namespace PineLinkTrayApp
         private string _model = "";
         private string _liveLinkState = "idle";
         private bool _rtcActive;
+        private bool _autoWalkup = true;
         private bool _pollBusy;
 
         public PineLinkTrayContext()
@@ -548,6 +550,7 @@ namespace PineLinkTrayApp
             _menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false };
             _statusHeader = new ToolStripMenuItem("PineLink · Checking...") { Enabled = false, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
             _rtcItem = new ToolStripMenuItem("Start Real-Time Stream (0ms BLE)", null, (s, e) => ToggleRtcStream()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            _walkupItem = new ToolStripMenuItem("Walk-Up Auto-Dictation: ON", null, (s, e) => ToggleAutoWalkup());
             _liveLinkItem = new ToolStripMenuItem("Live Link: Checking...", null, (s, e) => ToggleLiveLink());
 
             _historyMenu = new ToolStripMenuItem("Transcript History");
@@ -577,6 +580,7 @@ namespace PineLinkTrayApp
 
             _menu.Items.Add(_statusHeader);
             _menu.Items.Add(_rtcItem);
+            _menu.Items.Add(_walkupItem);
             _menu.Items.Add(_liveLinkItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_historyMenu);
@@ -657,6 +661,7 @@ namespace PineLinkTrayApp
             _model = _running ? PineApi.Str(health, "model") : "";
             _liveLinkState = _running ? PineApi.Str(health, "live_link_state", "idle") : "stopped";
             _rtcActive = _running && PineApi.Bool(health, "rtc_active");
+            _autoWalkup = !_running || !health.ContainsKey("auto_walkup_rtc") || PineApi.Bool(health, "auto_walkup_rtc");
             string rtcState = _running ? PineApi.Str(health, "rtc_state", "idle") : "stopped";
             _rtcItem.Enabled = _running;
             _rtcItem.Text = !_running
@@ -664,6 +669,8 @@ namespace PineLinkTrayApp
                 : (_rtcActive
                     ? "Stop Real-Time Stream (" + rtcState + ")"
                     : "Start Real-Time Stream (0ms BLE)");
+            _walkupItem.Enabled = _running;
+            _walkupItem.Text = "Walk-Up Auto-Dictation: " + (_autoWalkup ? "ON (click to disable)" : "OFF (click to enable)");
 
             string shortModel = string.IsNullOrEmpty(_model) ? "Spark fallback" : _model.Replace("handy/", "");
             if (!_running)
@@ -766,6 +773,18 @@ namespace PineLinkTrayApp
                 };
                 _historyMenu.DropDownItems.Add(mi);
             }
+        }
+
+        private void ToggleAutoWalkup()
+        {
+            bool next = !_autoWalkup;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                PineApi.Post("/rtc/auto", new Dictionary<string, object> { { "enabled", next } }, 5000);
+                if (_menu.IsHandleCreated) _menu.BeginInvoke((Action)(() => ShowTip(next ? "Walk-Up Auto-Dictation ENABLED." : "Walk-Up Auto-Dictation disabled.")));
+                Thread.Sleep(250);
+                PollHealthAsync();
+            });
         }
 
         private void ToggleRtcStream()

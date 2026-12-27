@@ -50,6 +50,10 @@ Write-Host "Installing PineLink to $InstallDir ..."
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_service.py") (Join-Path $InstallDir "pinelink_service.py")
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_cli.py") (Join-Path $InstallDir "pinelink_cli.py")
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink.cmd") (Join-Path $InstallDir "pinelink.cmd")
+$LocalBleSrc = Join-Path $PineLinkSrc "local_ble.py"
+if (Test-Path $LocalBleSrc) {
+  Copy-Item -Force $LocalBleSrc (Join-Path $InstallDir "local_ble.py")
+}
 $ProfilerSrc = Join-Path $PineLinkSrc "profiler.html"
 if (Test-Path $ProfilerSrc) {
   Copy-Item -Force $ProfilerSrc (Join-Path $InstallDir "profiler.html")
