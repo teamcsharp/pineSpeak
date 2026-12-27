@@ -1275,7 +1275,7 @@ class PineLinkService:
                     self.events.publish("transcript.final", self.last_transcript)
                     self.events.publish("profiler.update", {"session_id": sid, "delivery": delivery})
 
-                self._stop.wait(0.10 if self.nabu_mode == "dictation" else 0.60)
+                self._stop.wait(0.035 if self.nabu_mode == "dictation" else 0.50)
             except Exception as exc:
                 log.debug("External dictation poll error: %s", exc)
                 self._stop.wait(1.0)

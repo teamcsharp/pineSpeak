@@ -13,6 +13,7 @@ from aiohttp import ClientError
 from homeassistant.components import conversation
 from homeassistant.components.assist_pipeline import pipeline as assist_pipeline_mod
 from homeassistant.components.assist_pipeline import vad as assist_vad_mod
+from homeassistant.components.esphome import assist_satellite as esphome_sat_mod
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
@@ -43,6 +44,7 @@ DICTATION_RESET_SECONDS = 1.6
 DICTATION_TIMEOUT_SECONDS = 60.0
 
 _ORIG_SEGMENTER_CLS = assist_vad_mod.VoiceCommandSegmenter
+_ORIG_ABORT_PIPELINE = esphome_sat_mod.EsphomeAssistSatellite._abort_pipeline
 
 
 class NabuDictationController:
@@ -70,6 +72,8 @@ class NabuDictationController:
         self._token_cache: str | None = None
         self._led_refresh_task: asyncio.Task | None = None
         self._vad_patched: bool = False
+        self._abort_patched: bool = False
+        self._graceful_task_ids: set[int] = set()
 
     def add_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
         self._listeners.add(cb)
@@ -154,6 +158,51 @@ class NabuDictationController:
             assist_pipeline_mod.VoiceCommandSegmenter = _ORIG_SEGMENTER_CLS
             self._vad_patched = False
 
+    def _install_abort_to_transcribe_hook(self) -> None:
+        """Convert 2nd button press during dictation from cancel -> immediate transcribe.
+
+        On Home Assistant Voice PE, pressing the button a second time while listening
+        sends VoiceAssistantRequest(start=False) with abort=True, which normally
+        calls EsphomeAssistSatellite._abort_pipeline() and cancels STT. In dictation
+        mode we instead end the audio stream cleanly (_stop_pipeline), flushing all
+        captured audio immediately into Whisper -> PineSpeak -> active PC paste with
+        0 ms silence wait.
+        """
+        if self._abort_patched:
+            return
+        controller = self
+
+        def _abort_or_transcribe(sat: Any) -> None:
+            task = getattr(sat, "_pipeline_task", None)
+            if (
+                controller.enabled
+                and getattr(sat, "_is_running", False)
+                and getattr(sat, "entity_id", None) == NABU_SATELLITE_ENTITY
+                and task is not None
+                and not task.done()
+            ):
+                sat_state = controller.hass.states.get(NABU_SATELLITE_ENTITY)
+                if sat_state is not None and sat_state.state in ("listening", "processing"):
+                    tid = id(task)
+                    if tid not in controller._graceful_task_ids:
+                        controller._graceful_task_ids.add(tid)
+                        if len(controller._graceful_task_ids) > 64:
+                            controller._graceful_task_ids = {tid}
+                        _LOGGER.info(
+                            "Nabu dictation 2nd button press -> flushing audio straight to transcription"
+                        )
+                        sat._stop_pipeline()
+                    return
+            _ORIG_ABORT_PIPELINE(sat)
+
+        esphome_sat_mod.EsphomeAssistSatellite._abort_pipeline = _abort_or_transcribe  # type: ignore[method-assign]
+        self._abort_patched = True
+
+    def _uninstall_abort_to_transcribe_hook(self) -> None:
+        if self._abort_patched:
+            esphome_sat_mod.EsphomeAssistSatellite._abort_pipeline = _ORIG_ABORT_PIPELINE  # type: ignore[method-assign]
+            self._abort_patched = False
+
     async def _apply_vad_select(self, dictation_on: bool) -> None:
         """Switch Nabu finished-speaking detection to relaxed in dictation mode, restore on exit."""
         st = self.hass.states.get(NABU_VAD_SELECT_ENTITY)
@@ -190,6 +239,7 @@ class NabuDictationController:
     async def async_start(self) -> None:
         """Attach Home Assistant event listeners for Nabu button & satellite state."""
         self._install_vad_hook()
+        self._install_abort_to_transcribe_hook()
         self._unsubs.append(
             async_track_state_change_event(
                 self.hass, [NABU_BUTTON_ENTITY], self._handle_button_state_change
@@ -211,6 +261,7 @@ class NabuDictationController:
 
     async def async_stop(self) -> None:
         self._uninstall_vad_hook()
+        self._uninstall_abort_to_transcribe_hook()
         for unsub in self._unsubs:
             try:
                 unsub()
