@@ -62,10 +62,10 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 
 .history-panel{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;width:100%;overflow:hidden;border:1px solid #38594b;border-radius:14px;background:rgba(12,24,19,.98);box-shadow:0 3px 14px #0005;color:#e8f2ec;-webkit-app-region:no-drag}
 .history-panel[hidden]{display:none}
-.history-head{display:flex;flex-direction:column;gap:6px;flex:0 0 auto;padding:10px 12px 9px;border-bottom:1px solid #294237}
-.history-head-top{display:flex;align-items:center;gap:8px;min-width:0}
+.history-head{display:flex;flex-direction:column;gap:5px;flex:0 0 auto;padding:8px 10px 7px;border-bottom:1px solid #294237}
+.history-head-top{display:flex;align-items:center;gap:7px;min-width:0}
 .history-head-sub{display:flex;align-items:center;gap:6px;min-width:0}
-.history-heading{flex:1;min-width:0}
+.history-heading{flex:1;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:3px 8px}
 .history-title{margin:0;font-size:13px;font-weight:650;line-height:1.4;white-space:nowrap}
 .history-search{flex:1 1 110px;min-width:0;height:26px;padding:3px 8px;border:1px solid #35533f;border-radius:7px;background:#0e1e16;color:#edf7f1;font:11px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;outline:none;user-select:text;-webkit-user-select:text}
 .history-search::placeholder{color:#7da18d}
@@ -99,8 +99,8 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .history-ctx-input:focus{border-color:#7fd8a8}
 .history-ctx-add{flex:0 0 auto;height:24px;padding:0 8px;border:1px solid #45745b;border-radius:6px;background:#1e3f2e;color:#d8f5e5;font:600 10px/1 system-ui;cursor:pointer}
 .history-ctx-add:hover{background:#2b5740}
-.history-subtitle{margin-top:0;color:#95b4a3;font-size:10px;line-height:1.4}
-.history-enable{display:inline-flex;align-items:center;margin:6px 0 0;padding:3px 7px;min-height:23px;border:1px solid #426451;border-radius:6px;background:#1d3a29;color:#c6eed4;font:10px/1.4 system-ui;cursor:pointer}
+.history-subtitle{margin-top:0;color:#95b4a3;font-size:10px;line-height:1.3}
+.history-enable{display:inline-flex;align-items:center;margin:0;padding:1px 7px;min-height:20px;border:1px solid #426451;border-radius:6px;background:#1d3a29;color:#c6eed4;font:10px/1.3 system-ui;cursor:pointer}
 .history-enable:hover:not(:disabled){background:#2b5037}
 .history-enable:disabled{border-color:transparent;background:transparent;color:#9ebdaa;cursor:default;padding-left:0}
 .history-enable[hidden]{display:none}
@@ -115,25 +115,30 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .history-notice[data-kind="error"]{color:#f4bdab;background:#34241e}
 .history-save-warning{flex:0 0 auto;margin:0;padding:7px 12px;background:#302a1c;color:#e4ce9a;font-size:10px;line-height:1.4;overflow-wrap:anywhere}
 .history-save-warning[hidden]{display:none}
-.history-list{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px;scrollbar-width:thin;scrollbar-color:#426451 transparent}
-.history-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start;margin-bottom:7px;padding:10px;border:1px solid #2b4738;border-radius:10px;background:#14271d}
+.history-list{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:6px;scrollbar-width:thin;scrollbar-color:#426451 transparent}
+.history-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:7px;row-gap:5px;align-items:start;margin-bottom:6px;padding:8px 9px 6px;border:1px solid #2b4738;border-radius:10px;background:#14271d}
 .history-row:last-child{margin-bottom:0}
 .history-row:hover{border-color:#42644f;background:#192e22}
 .history-insert{position:absolute;inset:0;z-index:1;width:100%;height:100%;padding:0;border:0;border-radius:inherit;background:transparent;cursor:pointer}
 .history-insert:focus-visible{outline:2px solid #91e8be;outline-offset:-2px}
 .history-insert:disabled{cursor:default}
 .history-row:has(.history-insert:not(:disabled)):hover{border-color:#629878;background:#1c3426}
-.history-insert-hint{display:flex;align-items:center;gap:5px;margin-top:8px;color:#99c9aa;font-size:10px;line-height:1.35}
+.history-card-foot{grid-column:1 / -1;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding-top:4px;border-top:1px solid rgba(53,83,63,.45)}
+.history-insert-hint{display:flex;align-items:center;gap:5px;flex:0 0 auto;margin-top:0;color:#99c9aa;font-size:10px;line-height:1.3;white-space:nowrap}
 .history-insert-hint svg{width:12px;height:12px;flex:0 0 12px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .history-row[data-inserting="true"] .history-insert-hint{color:#e4ce9a}
 .history-row[data-inserted="true"] .history-insert-hint{color:#c1f0cc}
 .history-content{min-width:0}
-.history-row-title{margin:0;font-size:12px;font-weight:600;line-height:1.4;color:#e3f1e8;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.history-row-title{margin:0;font-size:12px;font-weight:600;line-height:1.32;color:#e3f1e8;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .history-row-title[hidden]{display:none}
-.history-meta{display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;color:#8fb39d;font-size:10px;line-height:1.35}
-.history-preview{margin:6px 0 0;font-size:12px;line-height:1.5;color:#d8e8dc;overflow-wrap:anywhere;white-space:pre-line;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.history-meta{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0;margin-top:0;color:#83aa93;font-size:9.5px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.history-meta>*{overflow:hidden;text-overflow:ellipsis}
+.history-preview{margin:3px 0 0;font-size:12px;line-height:1.4;color:#d8e8dc;overflow-wrap:anywhere;white-space:normal;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+.history-row-title[hidden]+.history-preview{margin-top:0}
 .history-pending{color:#cbbb91}
-.history-row-actions{position:relative;z-index:2;display:grid;grid-template-columns:repeat(2,28px);gap:4px;flex:0 0 auto}
+.history-row-actions{position:relative;z-index:2;display:grid;grid-template-columns:repeat(2,26px);gap:3px;flex:0 0 auto}
+.history-row-actions .history-icon-button{width:26px;height:26px;flex:0 0 26px;padding:4px}
+.history-row-actions .history-icon-button svg{width:14px;height:14px}
 .history-copy,.history-play,.history-folder{position:relative;z-index:2;margin-top:0;border-color:#35533f;background:#193224;color:#a7e0bd}
 .history-copy.is-copied,.history-play.is-playing{color:#e5f8e9;background:#2a5138;border-color:#69b388}
 .history-delete{position:relative;z-index:2;margin-top:0;border-color:#4b3532;background:#261a18;color:#dfa298}
@@ -456,16 +461,18 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      if(saved){const time=document.createElement('time');time.textContent='\u00b7 '+saved;time.title='Saved '+saved;const date=new Date(typeof entry.saved_at==='number'?entry.saved_at*1000:entry.saved_at);time.dateTime=date.toISOString();meta.append(time);}
      const preview=document.createElement('p');preview.className='history-preview';
      const ready=entry.transcript_ready===true&&Boolean(text.trim())&&Boolean(entry.id);
-     preview.textContent=text.trim()||'Transcript pending';
+     const cleanPreview=text.replace(/\r\n?/g,'\n').replace(/[ \t]*\n[ \t]*/g,' ').replace(/[ \t]+/g,' ').trim()
+       .replace(/^([^A-Za-z0-9]*)([a-z])/,(_,pre,ch)=>pre+ch.toUpperCase());
+     preview.textContent=cleanPreview||'Transcript pending';
      if(!ready&&!text.trim())preview.classList.add('history-pending');
      // Generated titles often repeat the transcript's opening words.
      const compact=value=>String(value||'').replace(/\s+/g,' ').trim();
      const titleStem=compact(title).replace(/(?:\u2026|\.{3})$/u,'').trim();
-     heading.hidden=ready&&Boolean(titleStem)&&compact(text).startsWith(titleStem);
+     heading.hidden=ready&&Boolean(titleStem)&&compact(text).toLowerCase().startsWith(titleStem.toLowerCase());
      const hint=document.createElement('span');hint.className='history-insert-hint';
      const hintText=document.createElement('span');hintText.textContent=ready?(historyInsertSupported?'Insert into text field':'Update PineBox to insert'):'Waiting for transcription';
      hint.innerHTML='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h8v5H5m3-3L5 9l3 3"/></svg>';hint.append(hintText);
-     content.append(heading,meta,preview);
+     content.append(heading,preview);
      const matched=entryTagsFor(entry).slice(0,6);
      if(matched.length){
        const cardTags=document.createElement('div');cardTags.className='history-card-tags';
@@ -477,7 +484,8 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
        }
        content.append(cardTags);
      }
-     content.append(hint);
+     const cardFoot=document.createElement('div');cardFoot.className='history-card-foot';
+     cardFoot.append(hint,meta);
      row.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();openTagMenu(entry,event.clientX,event.clientY);});
      const insert=document.createElement('button');insert.type='button';insert.className='history-insert';
      insert.title=!ready?'Transcript is not ready':historyInsertSupported?'Paste the full transcription into the active text field. It stays on your clipboard.':'Update and rebuild PineBox to insert transcriptions';
@@ -513,7 +521,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
        folder.addEventListener('click',event=>{event.stopPropagation();openCaptureFolder(entry.recording_id,folder);});
        actionsWrap.append(folder);
      }
-     row.append(content,insert,actionsWrap);historyList.append(row);
+     row.append(content,insert,actionsWrap,cardFoot);historyList.append(row);
    }
    historyList.scrollTop=savedScroll;historyControls();
  }

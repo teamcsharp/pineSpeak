@@ -313,3 +313,37 @@ def test_sync_inventory_mismatch_preserves_and_flags_legacy(config):
     fixed=media.import_synced("123")
     assert not fixed["verification_error"] and fixed["audio_available"]
     assert fixed["text"]=="User correction"
+
+
+def test_format_dialogue_and_zero_size_session_sync_recovery(config):
+    from pinespeak.adapters import format_dialogue
+    raw=" need that clip history window on that\nbottom line\nso i can see more text\n"
+    assert format_dialogue(raw)=="Need that clip history window on that bottom line so I can see more text."
+    assert format_dialogue("hello , world !i'm ready")=="Hello, world! I'm ready."
+    assert format_dialogue("http://127.0.0.1:8189/profiler")=="http://127.0.0.1:8189/profiler"
+
+    # A stale size=0 session row (captured mid-recording by AT+LIST) must be
+    # refreshed from sync_resp instead of trapping the job in awaiting_retry.
+    audio,_=audio_fixture(config)
+    store=Store(config.data_dir/"test.sqlite")
+    worker=Worker(config,store)
+    chunk=audio.parent/"0001.opus"
+    from pinespeak.media import ogg_opus_packets
+    raw_opus=b"".join(len(packet).to_bytes(2,"little")+packet for packet in ogg_opus_packets(audio))
+    chunk.write_bytes(raw_opus)
+    store.session("123",{"id":"123","files":1,"size":0,"bookmarks":0})
+    async def fake_refresh_status(allow_cached_idle=False):
+        worker.status={"state":"IDLE","recording":False,"sync":False}
+        return worker.status
+    async def fake_sync(sid):
+        return {"ok":True,"complete":True,"file_count":1,"total_size":len(raw_opus),
+                "files":[{"name":"0001.opus","size":len(raw_opus)}]}
+    worker.refresh_status=fake_refresh_status
+    worker.clip.sync=fake_sync
+    job=worker.queue_sync("123",priority=10)
+    asyncio.run(worker.execute(job))
+    assert store.session("123")["state"]=="complete"
+    assert store.session("123")["metadata"]["size"]==len(raw_opus)
+    with store.connection() as db:
+        st=db.execute("SELECT state FROM jobs WHERE id=?",(job["id"],)).fetchone()["state"]
+    assert st=="completed"

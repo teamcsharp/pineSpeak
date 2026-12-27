@@ -390,7 +390,7 @@ class Worker:
             self.note_status(self.status)
             for item in recent:
                 sid=session_id(str(item["id"]))
-                if item.get("recording") or item.get("state") in ("RECORDING","PAUSED"):
+                if item.get("recording") or item.get("state") in ("RECORDING","PAUSED") or item.get("size")==0:
                     continue
                 self.store.session(sid,item)
                 row=self.store.session(sid)
@@ -469,7 +469,7 @@ class Worker:
         self.note_status(self.status)
         for item in sessions:
             sid=session_id(str(item["id"]))
-            if item.get("recording") or item.get("state") in ("RECORDING","PAUSED"):
+            if item.get("recording") or item.get("state") in ("RECORDING","PAUSED") or item.get("size")==0:
                 continue
             self.store.session(sid,item)
             row=self.store.session(sid)
@@ -523,7 +523,15 @@ class Worker:
                 transfer_pending=False
                 t_sync_done=time.time()
                 self.note_status(self.status)
-                if not self.store.session(job["session_id"]):
+                existing_sess=self.store.session(job["session_id"])
+                existing_meta=(existing_sess or {}).get("metadata") if isinstance(existing_sess,dict) else {}
+                needs_inventory=(
+                    not existing_sess
+                    or not isinstance(existing_meta,dict)
+                    or not isinstance(existing_meta.get("size"),int) or existing_meta.get("size",0)<=0
+                    or not isinstance(existing_meta.get("files"),int) or existing_meta.get("files",0)<=0
+                )
+                if needs_inventory:
                     if (isinstance(sync_resp,dict)
                             and isinstance(sync_resp.get("file_count"),int) and sync_resp["file_count"]>0
                             and isinstance(sync_resp.get("total_size"),int) and sync_resp["total_size"]>0):
@@ -535,7 +543,7 @@ class Worker:
                         })
                     else:
                         fast_item=await self.clip.session_info(job["session_id"])
-                        if fast_item is not None:
+                        if fast_item is not None and isinstance(fast_item.get("size"),int) and fast_item["size"]>0:
                             self.store.session(job["session_id"],fast_item)
                         else:
                             await self.discover()

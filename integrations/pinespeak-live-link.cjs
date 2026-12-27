@@ -32,6 +32,32 @@ function plainText(value) {
   return String(value||'').replace(/[\r\n\t\u2028\u2029]+/g,' ')
     .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'').trim();
 }
+function formatDialogue(value) {
+  const cleaned=String(value||'')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'')
+    .replace(/\r\n?/g,'\n');
+  const paragraphs=cleaned.split(/\n[ \t]*\n+/);
+  const out=[];
+  for(const para of paragraphs){
+    let p=para.replace(/[ \t]*\n[ \t]*/g,' ').replace(/[ \t]+/g,' ').trim();
+    if(!p)continue;
+    p=p.replace(/\s+([,?!;:])/g,'$1');
+    p=p.replace(/\s+(\.(?!\.))/g,'$1');
+    p=p.replace(/([?!])([A-Za-z])/g,'$1 $2');
+    p=p.replace(/,([A-Za-z])/g,', $1');
+    p=p.replace(/([a-z])\.([A-Z])/g,'$1. $2');
+    if(!/^(?:https?:\/\/|www\.|\/|\\|--)/i.test(p)){
+      p=p.replace(/^([^A-Za-z0-9]*)([a-z])/,(_,pre,ch)=>pre+ch.toUpperCase());
+    }
+    p=p.replace(/([.!?]\s+)([a-z])/g,(_,pre,ch)=>pre+ch.toUpperCase());
+    p=p.replace(/\bi\b/g,'I');
+    p=p.replace(/\bi('(m|ve|ll|d))\b/g,(_,suf)=>'I'+suf);
+    const words=p.split(/\s+/).filter(Boolean);
+    if(words.length>=4&&/[A-Za-z0-9]$/.test(p))p+='.';
+    out.push(p);
+  }
+  return out.join('\n\n');
+}
 function hasWords(value){return /[\p{L}\p{N}]/u.test(String(value||''));}
 function child(command,args,input,timeout=5000,signal) {
   return new Promise((resolve,reject)=>{
@@ -251,10 +277,11 @@ class LiveLink {
     if(item.text.length>2000000)return fail('transcript_too_long','This transcript is too long for safe direct insertion. Use the Copy icon.');
     // Explicit card selection copies the complete transcript, then sends one
     // guarded paste shortcut. Automatic dictation keeps its existing text path.
-    const text=item.text;
-    if(!text.trim())return fail('transcript_unavailable','This recording has no text to insert.');
-    if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text))
+    const rawText=item.text;
+    if(!rawText.trim())return fail('transcript_unavailable','This recording has no text to insert.');
+    if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(rawText))
       return fail('invalid_text','This transcript contains unsupported control characters. Use the Copy icon.');
+    const text=this.native?.universalButtonPaste===true?(formatDialogue(rawText)||rawText.trim()):rawText;
     let latest;
     try{latest=await this.native.probe({signal,paste:true});}
     catch{check();this.trace('history_paste_blocked',{reason:'reprobe_error'});return fail('focus_changed','The text field changed or became unavailable. Select it again, or use Copy.');}
@@ -516,7 +543,8 @@ class LiveLink {
       this.targets.delete(sid);this.buttonActive=this.targets.size>0;
       this.buttonRecording=[...this.targets.values()].some(item=>item.recording);
       if(saved.failed){this.buttonReceipt('error','','This recording could not finish processing. Check its saved entry in PineSpeak.',4500);continue;}
-      const original=saved.text,text=plainText(original);
+      const original=saved.text,baseText=plainText(original);
+      const text=this.native?.universalButtonPaste===true?(formatDialogue(original)||baseText):baseText;
       if(!hasWords(text)){
         this.copied=false;this.trace('no_words',{chars:original.length,start_event_id:saved.order});
         this.buttonReceipt('finished','No words detected','Recording saved in History. Try again.');continue;
@@ -939,7 +967,9 @@ class LiveLink {
           while(this.targets.size>128)this.targets.delete(this.targets.keys().next().value);
         }
         if(event.event==='segment.final'&&!this.seen.has(sid)){
-          this.seen.add(sid);while(this.seen.size>1000)this.seen.delete(this.seen.values().next().value);const text=plainText(body.text);
+          this.seen.add(sid);while(this.seen.size>1000)this.seen.delete(this.seen.values().next().value);
+          const baseText=plainText(body.text);
+          const text=this.native?.universalButtonPaste===true?(formatDialogue(body.text)||baseText):baseText;
           if(!hasWords(text)){this.noWordsDetected=true;this.targets.delete(sid);this.trace('no_words',{chars:text.length});continue;}
           if(text.length>10000){this.errorSeen=true;this.reason='A phrase exceeded the safe text limit.';continue;}
           if(this.mode==='clipboard'){if(this.parts.reduce((n,v)=>n+v.length,0)+text.length>100000){this.errorSeen=true;this.reason='Capture exceeded the clipboard text limit.';continue;}this.parts.push(text);this.state='transcribing';this.progress='Preparing clipboard text';}
@@ -1458,7 +1488,8 @@ function install(options){
       if(!item||item.id!==id||typeof item.text!=='string'||!item.text.trim())
         throw Error('This saved recording has no transcript to copy yet.');
       if(item.text.length>2000000)throw Error('This transcript exceeds the clipboard size limit.');
-      clipboard.writeText(item.text);
+      const copyOut=controller.native?.universalButtonPaste===true?(formatDialogue(item.text)||item.text.trim()):item.text;
+      clipboard.writeText(copyOut);
       return {copied:true,id};
     }});
   function own(event){const main=getWindow();if(!main||event.sender!==main.webContents||!event.senderFrame||
@@ -1596,4 +1627,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={install,LiveLink,makeNative,plainText,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={install,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

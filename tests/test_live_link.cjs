@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
-const {LiveLink,install,createWidget,plainText,focusFailure}=require('../integrations/pinespeak-live-link.cjs');
+const {LiveLink,install,createWidget,plainText,formatDialogue,focusFailure}=require('../integrations/pinespeak-live-link.cjs');
 const BASE='/api/pinespeak/live-link';
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 function fixture(){
@@ -2216,11 +2216,22 @@ test('universal button paste delivers Live Link dictation into non-UIA text boxe
   await link.tickButton(link.epoch);
   now+=500;
   await link.tickButton(link.epoch);
-  assert.equal(pastes.length,1);assert.equal(pastes[0].target,'hwnd:4242');assert.equal(pastes[0].text,'hello any text box ');
+  assert.equal(pastes.length,1);assert.equal(pastes[0].target,'hwnd:4242');assert.equal(pastes[0].text,'Hello any text box. ');
   assert.deepEqual(inserts,[]);
   // Modifier held / unavailable paste focus must still block cleanly
   pasteResult={ok:false,code:'modifier_held'};
   const blockedFocus=await link.probeFocus();
   assert.equal(blockedFocus,null);assert.equal(link.focusCode,'modifier_held');
   link.closeHistoryWake();
+});
+
+test('formatDialogue cleans choppy Whisper newlines, spacing, capitalization, and pronouns cleanly',()=>{
+  const raw=" need that clip history window put the element that i have outlined at the bottom on that\nbottom line\nso that way there's more room for the text that has been showing\ni want this room to be optimal so i don't want any wasted space\n";
+  assert.equal(
+    formatDialogue(raw),
+    "Need that clip history window put the element that I have outlined at the bottom on that bottom line so that way there's more room for the text that has been showing I want this room to be optimal so I don't want any wasted space."
+  );
+  assert.equal(formatDialogue("  hello ,  world !how are   you ?i'm fine  "),"Hello, world! How are you? I'm fine.");
+  assert.equal(formatDialogue("first paragraph.\n\nsecond paragraph here"),"First paragraph.\n\nSecond paragraph here");
+  assert.equal(formatDialogue("http://127.0.0.1:8189/profiler"),"http://127.0.0.1:8189/profiler");
 });

@@ -476,6 +476,39 @@ class SparkClient:
 
 
 # ---------------------------------------------------------------------------
+# Dialogue Text Formatter (Competent Prose on Insert / Dictation)
+# ---------------------------------------------------------------------------
+
+def format_dialogue(text: str) -> str:
+    """Turn raw ASR transcripts into clean, properly capitalized prose without abnormal line gaps."""
+    if not isinstance(text, str):
+        return ""
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", text)
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = re.split(r"\n[ \t]*\n+", s)
+    cleaned: list[str] = []
+    for para in paragraphs:
+        p = re.sub(r"[ \t]*\n[ \t]*", " ", para)
+        p = re.sub(r"[ \t]+", " ", p).strip()
+        if not p:
+            continue
+        p = re.sub(r"\s+([,?!;:])", r"\1", p)
+        p = re.sub(r"\s+(\.(?!\.))", r"\1", p)
+        p = re.sub(r"([?!])([A-Za-z])", r"\1 \2", p)
+        p = re.sub(r",([A-Za-z])", r", \1", p)
+        p = re.sub(r"([a-z])\.([A-Z])", r"\1. \2", p)
+        if not re.match(r"^(?:https?://|www\.|/|\\|--)", p, re.IGNORECASE):
+            p = re.sub(r"^([^A-Za-z0-9]*)([a-z])", lambda m: m.group(1) + m.group(2).upper(), p)
+        p = re.sub(r"([.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), p)
+        p = re.sub(r"\bi\b", "I", p)
+        p = re.sub(r"\bi('(m|ve|ll|d))\b", lambda m: "I" + m.group(1), p)
+        if len(p.split()) >= 4 and re.search(r"[A-Za-z0-9]$", p):
+            p += "."
+        cleaned.append(p)
+    return "\n\n".join(cleaned)
+
+
+# ---------------------------------------------------------------------------
 # Local ASR Engine Manager (Multi-Provider + Warm Pre-Initialized ONNX)
 # ---------------------------------------------------------------------------
 
@@ -592,6 +625,8 @@ class LocalAsrManager:
         with self._infer_lock:
             res = self._engine.transcribe_bytes(data)
         if res.get("ok"):
+            if isinstance(res.get("text"), str):
+                res["text"] = format_dialogue(res["text"])
             self.transcriptions_count += 1
             self.last_elapsed_ms = float(res.get("elapsed_ms") or 0.0)
             rate = res.get("ms_per_audio_sec")
@@ -731,7 +766,7 @@ class PineLinkService:
         out = self.asr.transcribe_bytes(wav)
         if not out.get("ok"):
             return
-        text = str(out.get("text") or "").strip()
+        text = format_dialogue(str(out.get("text") or ""))
         if not text:
             return
         fg_title = (self.win32.foreground_info().get("title") or "")[:120]
@@ -1023,7 +1058,7 @@ class PineLinkService:
                 elif ev_name == "transcript.final":
                     with self._state_lock:
                         self.lease_busy = False
-                    text = str(payload.get("text") or "").strip()
+                    text = format_dialogue(str(payload.get("text") or ""))
                     if text:
                         now_local = time.time()
                         srv_time = page.get("server_time")
@@ -1130,7 +1165,8 @@ class PineLinkService:
                         in_backoff = now < self._rtc_retry_after
                     if not already_streaming and not paused_manually and not in_backoff:
                         # Check if Clip is online & IDLE on Spark before claiming RTC
-                        st, dev = self.spark.get("/devices", timeout=2.5)
+                        # Note: spark-agent bridge exposes device list at /status (not /devices)
+                        st, dev = self.spark.get("/status", timeout=2.5)
                         items = (dev.get("items") or []) if (st == 200 and isinstance(dev, dict)) else []
                         clip = items[0] if items else {}
                         clip_connected = bool(clip.get("connected"))
@@ -1262,7 +1298,7 @@ class PineLinkService:
                                 self.rtc_state = "listening" if ev_name == "segment.started" else "transcribing"
                         self.events.publish("rtc.state", {"active": True, "state": self.rtc_state, "lease_id": lease_id})
                     elif ev_name == "segment.final":
-                        text = str(payload.get("text") or "").strip()
+                        text = format_dialogue(str(payload.get("text") or ""))
                         seg_id = str(payload.get("segment_id") or "")
                         if text:
                             now_local = time.time()
@@ -1313,6 +1349,11 @@ class PineLinkService:
                             self.events.publish("profiler.update", {"session_id": seg_id, "delivery": "rtc_" + delivery})
 
                 if page.get("closed"):
+                    # If user manually stopped RTC via Clip button, pause auto-walkup
+                    # briefly so they can double-tap Clipboard History or record to SD.
+                    if page.get("reason") in ("device_ended", "stopped"):
+                        with self._state_lock:
+                            self._rtc_manual_pause_until = max(self._rtc_manual_pause_until, time.time() + 20.0)
                     break
                 self._rtc_stop_ev.wait(0.045)
         except Exception as exc:
@@ -1450,7 +1491,7 @@ def make_handler(service: PineLinkService):
             if path == "/status":
                 payload = service.status_payload()
                 if service.spark.configured:
-                    st, dev = service.spark.get("/devices", timeout=3.0)
+                    st, dev = service.spark.get("/status", timeout=3.0)
                     if st == 200:
                         payload["clip"] = dev
                 self._send_json(payload)
@@ -1705,12 +1746,13 @@ def make_handler(service: PineLinkService):
                     if st != 200 or not isinstance(item.get("text"), str) or not item["text"].strip():
                         self._send_json({"ok": False, "error": "transcript_unavailable"}, 404 if st == 404 else 409)
                         return
+                    formatted_text = format_dialogue(item["text"]) or item["text"].strip()
                     if action == "copy":
-                        ok = service.win32.set_clipboard(item["text"])
-                        self._send_json({"ok": ok, "id": hid, "chars": len(item["text"])}, 200 if ok else 500)
+                        ok = service.win32.set_clipboard(formatted_text)
+                        self._send_json({"ok": ok, "id": hid, "chars": len(formatted_text)}, 200 if ok else 500)
                         return
                     if action == "insert":
-                        res = service.win32.insert_text(item["text"])
+                        res = service.win32.insert_text(formatted_text)
                         self._send_json({"ok": bool(res.get("ok")), "id": hid, **res}, 200 if res.get("ok") else 409)
                         return
 

@@ -83,6 +83,7 @@ $handyModels = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($handyModels) {
   $depsOk = $false
+  Push-Location $InstallDir
   try {
     & $PythonExe -c "import onnxruntime, numpy, av" 2>$null
     if ($LASTEXITCODE -eq 0) { $depsOk = $true }
@@ -91,6 +92,7 @@ if ($handyModels) {
     Write-Host "Installing Python ONNX dependencies for local Parakeet V3 (onnxruntime, numpy, av)..."
     & $PythonExe -m pip install --user --quiet onnxruntime numpy av 2>$null | Out-Null
   }
+  Pop-Location
 }
 
 # Optional explicit Spark config override

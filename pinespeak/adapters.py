@@ -134,6 +134,34 @@ class Clip:
             raise ValueError("Unsupported device action")
         return await self.request("POST","/api/record/"+action,{})
 
+def format_dialogue(text):
+    """Normalize raw ASR output into clean, properly capitalized prose without abnormal line gaps."""
+    if not isinstance(text,str):
+        return ""
+    s=re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]","",text)
+    s=s.replace("\r\n","\n").replace("\r","\n")
+    paragraphs=re.split(r"\n[ \t]*\n+",s)
+    cleaned=[]
+    for para in paragraphs:
+        p=re.sub(r"[ \t]*\n[ \t]*"," ",para)
+        p=re.sub(r"[ \t]+"," ",p).strip()
+        if not p:
+            continue
+        p=re.sub(r"\s+([,?!;:])",r"\1",p)
+        p=re.sub(r"\s+(\.(?!\.))",r"\1",p)
+        p=re.sub(r"([?!])([A-Za-z])",r"\1 \2",p)
+        p=re.sub(r",([A-Za-z])",r", \1",p)
+        p=re.sub(r"([a-z])\.([A-Z])",r"\1. \2",p)
+        if not re.match(r"^(?:https?://|www\.|/|\\|--)",p,re.IGNORECASE):
+            p=re.sub(r"^([^A-Za-z0-9]*)([a-z])",lambda m:m.group(1)+m.group(2).upper(),p)
+        p=re.sub(r"([.!?]\s+)([a-z])",lambda m:m.group(1)+m.group(2).upper(),p)
+        p=re.sub(r"\bi\b","I",p)
+        p=re.sub(r"\bi('(m|ve|ll|d))\b",lambda m:"I"+m.group(1),p)
+        if len(p.split())>=4 and re.search(r"[A-Za-z0-9]$",p):
+            p+="."
+        cleaned.append(p)
+    return "\n\n".join(cleaned)
+
 class Whisper:
     def __init__(self,config):
         self.config=config
@@ -164,6 +192,7 @@ class Whisper:
         result=response.json()
         if not isinstance(result,dict) or not isinstance(result.get("text"),str):
             raise ValueError("Whisper returned no text field")
+        result["text"]=format_dialogue(result["text"])
         return result
 
     async def _transcribe(self,path,on_transcribing):
@@ -191,4 +220,5 @@ class Whisper:
         result=response.json()
         if not isinstance(result,dict) or not isinstance(result.get("text"),str):
             raise ValueError("Whisper returned no text field")
+        result["text"]=format_dialogue(result["text"])
         return result
