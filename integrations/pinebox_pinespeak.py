@@ -49,6 +49,7 @@ class LiveStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["dictation", "clipboard"] = "dictation"
     silence_seconds: float = Field(default=1.5, ge=0.02, le=4.0, allow_inf_nan=False, strict=True)
+    preempt_button: bool = False
 
 
 class ButtonStartRequest(BaseModel):
@@ -490,7 +491,10 @@ def install(app, namespace):
 
     @app.post(PREFIX + "/live-link/start")
     async def live_start(body: LiveStartRequest, _=private):
-        return await forward("POST", "/live-link/start", body=body.model_dump(), timeout=40.0)
+        payload = {"mode": body.mode, "silence_seconds": body.silence_seconds}
+        if body.preempt_button:
+            payload["preempt_button"] = True
+        return await forward("POST", "/live-link/start", body=payload, timeout=40.0)
 
     @app.post(PREFIX + "/live-link/{lease_id}/heartbeat")
     async def live_heartbeat(lease_id: str = RoutePath(pattern=IDENTIFIER), _=private):

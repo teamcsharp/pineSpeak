@@ -225,6 +225,13 @@
   <div class="header-actions">
     <span class="pill"><span id="sse-dot" class="dot"></span><span id="sse-label">Live Telemetry</span></span>
     <span class="pill" id="asr-pill">Local ASR: checking...</span>
+    <select id="rtc-silence" class="btn" title="Pause delay before live phrase transcribes" style="padding:5px 8px;">
+      <option value="0.6">Pause 0.6s</option>
+      <option value="0.9" selected>Pause 0.9s</option>
+      <option value="1.2">Pause 1.2s</option>
+      <option value="1.5">Pause 1.5s</option>
+    </select>
+    <button class="btn" id="btn-rtc" style="border-color:#34d399;background:linear-gradient(180deg,#1a4b39,#0f2e23);">Start Real-Time Stream (0ms BLE)</button>
     <button class="btn" id="btn-mode-selected">Selected Dictation</button>
     <button class="btn" id="btn-mode-avg">Aggregate Averages</button>
     <button class="btn" id="btn-replay">Replay Flow</button>
@@ -1030,7 +1037,8 @@
       if (id === "pendant") {
         sub = data.speech_ms ? `Speech ${fmtMs(data.speech_ms)}` : "Trigger source";
       } else if (id === "ble_transfer") {
-        sub = data.ble_kbps ? `${data.ble_kbps} KB/s · ${Math.round((data.audio_bytes || 0) / 1024)} KB` : "Bluetooth GATT";
+        const isRtc = ms === 0 && String(data.delivery_mode || "").startsWith("rtc_");
+        sub = isRtc ? "0 ms · RTC LIVE STREAM" : (data.ble_kbps ? `${data.ble_kbps} KB/s · ${Math.round((data.audio_bytes || 0) / 1024)} KB` : "Bluetooth GATT");
       } else if (id === "asr_local") {
         ms = data.asr_local_ms !== null && data.asr_local_ms !== undefined ? data.asr_local_ms : (win === "local" ? stages.asr_race : null);
         dimmed = win === "spark";
@@ -1322,6 +1330,52 @@
     }
   }
 
+  let rtcActive = false;
+  function renderRtcButton(active, rtcState, errText) {
+    rtcActive = Boolean(active);
+    const btn = document.getElementById("btn-rtc");
+    if (!btn) return;
+    if (rtcActive) {
+      btn.textContent = `Stop Real-Time Stream (${rtcState || "live"})`;
+      btn.style.borderColor = "#fb7185";
+      btn.style.background = "linear-gradient(180deg,#5b1d2b,#36101a)";
+    } else if (rtcState === "starting") {
+      btn.textContent = "Connecting RTC Stream...";
+      btn.style.borderColor = "#fbbf24";
+      btn.style.background = "linear-gradient(180deg,#4c3814,#2d200c)";
+    } else {
+      btn.textContent = errText ? `Retry Real-Time Stream (${errText.slice(0, 26)})` : "Start Real-Time Stream (0ms BLE)";
+      btn.style.borderColor = "#34d399";
+      btn.style.background = "linear-gradient(180deg,#1a4b39,#0f2e23)";
+    }
+  }
+
+  async function toggleRtc() {
+    const btn = document.getElementById("btn-rtc");
+    if (btn) btn.disabled = true;
+    try {
+      if (rtcActive) {
+        await fetch("/rtc/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        renderRtcButton(false, "idle");
+      } else {
+        renderRtcButton(false, "starting");
+        const sil = parseFloat(document.getElementById("rtc-silence")?.value || "0.9") || 0.9;
+        const r = await fetch("/rtc/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ silence_seconds: sil }),
+        });
+        const d = await r.json();
+        if (r.ok && d.ok) renderRtcButton(true, d.state || "listening");
+        else renderRtcButton(false, "error", d.error || "Clip busy/offline");
+      }
+    } catch {
+      renderRtcButton(false, "error", "unreachable");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function loadHealth() {
     try {
       const r = await fetch("/health", { cache: "no-store" });
@@ -1334,6 +1388,7 @@
       } else {
         pill.textContent = "Local ASR: Spark GPU fallback";
       }
+      renderRtcButton(h.rtc_active, h.rtc_state, h.rtc_error);
     } catch { }
   }
 
@@ -1353,6 +1408,12 @@
           loadTraces(true);
           loadHealth();
         });
+      });
+      es.addEventListener("rtc.state", e => {
+        try {
+          const d = JSON.parse(e.data || "{}");
+          renderRtcButton(d.active, d.state, d.error);
+        } catch { }
       });
     } catch { }
   }
@@ -1378,6 +1439,7 @@
     });
   });
 
+  document.getElementById("btn-rtc").addEventListener("click", () => toggleRtc());
   document.getElementById("btn-mode-selected").addEventListener("click", () => {
     state.viewMode = "selected"; syncModeButtons(); renderAll();
   });

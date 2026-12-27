@@ -686,6 +686,15 @@ class PineLinkService:
         self.user_was_idle: bool = False
         self.transferred_away_at: float = 0.0
 
+        # Real-Time RTC Stream state (0ms post-speech BLE wait!)
+        self.rtc_lease_id: str | None = None
+        self.rtc_state: str = "idle"
+        self.rtc_error: str | None = None
+        self.rtc_cursor: int = 0
+        self.rtc_silence: float = float(config.get("rtc_silence_seconds", 0.9))
+        self._rtc_stop_ev = threading.Event()
+        self._rtc_thread: threading.Thread | None = None
+
         self._threads: list[threading.Thread] = []
 
     @property
@@ -736,9 +745,19 @@ class PineLinkService:
     def stop(self) -> None:
         self._stop.set()
         lease = None
+        rtc_lease = None
         with self._state_lock:
             lease = self.lease_id
             self.lease_id = None
+            rtc_lease = self.rtc_lease_id
+            self.rtc_lease_id = None
+            self.rtc_state = "idle"
+        self._rtc_stop_ev.set()
+        if rtc_lease and self.spark.configured:
+            try:
+                self.spark.post(f"/live-link/{rtc_lease}/stop", {}, timeout=3.0)
+            except Exception:
+                pass
         if lease and self.spark.configured:
             try:
                 self.spark.post(f"/button-link/{lease}/stop", {"keep_wanted": True}, timeout=2.0)
@@ -780,8 +799,8 @@ class PineLinkService:
                     last_reg = now
 
             with self._state_lock:
-                busy = self.pinebox_busy or self.lease_busy
-                active = self.pinebox_active or (self.lease_id is not None) or ((self.win32.idle_seconds() or 99) < 30)
+                busy = self.pinebox_busy or self.lease_busy or (self.rtc_lease_id is not None)
+                active = self.pinebox_active or (self.lease_id is not None) or (self.rtc_lease_id is not None) or ((self.win32.idle_seconds() or 99) < 30)
 
             delay = 0.03 if busy else (0.055 if active else 0.75)
             try:
@@ -988,14 +1007,183 @@ class PineLinkService:
 
             self._stop.wait(0.06 if self.lease_busy else 0.15)
 
+    # -- Real-Time RTC Stream (0ms Post-Speech BLE Wait) -------------------
+
+    def rtc_status(self) -> dict[str, Any]:
+        with self._state_lock:
+            return {
+                "ok": True,
+                "active": bool(self.rtc_lease_id),
+                "lease_id": self.rtc_lease_id,
+                "state": self.rtc_state,
+                "silence_seconds": self.rtc_silence,
+                "error": self.rtc_error,
+            }
+
+    def start_rtc_stream(self, silence_seconds: float | None = None) -> dict[str, Any]:
+        if not self.spark.configured:
+            return {"ok": False, "error": "spark_unconfigured"}
+        sil = self.rtc_silence
+        if silence_seconds is not None:
+            sil = max(0.25, min(4.0, float(silence_seconds)))
+            self.rtc_silence = sil
+        with self._state_lock:
+            if self.rtc_lease_id:
+                return self.rtc_status()
+            yield_lease = self.lease_id
+            self.lease_id = None
+            self.lease_state = "rtc_streaming"
+            self.rtc_state = "starting"
+            self.rtc_error = None
+        self.events.publish("rtc.state", {"active": False, "state": "starting"})
+        if yield_lease:
+            self.spark.post(f"/button-link/{yield_lease}/stop", {"keep_wanted": True}, timeout=3.0)
+
+        st, res = self.spark.post("/live-link/start", {
+            "mode": "dictation",
+            "silence_seconds": sil,
+            "preempt_button": True,
+        }, timeout=28.0)
+        if st != 200 or not res.get("id"):
+            err = str(res.get("detail") or res.get("error") or f"HTTP {st}")
+            with self._state_lock:
+                self.rtc_state = "error"
+                self.rtc_error = err
+            self.events.publish("rtc.state", {"active": False, "state": "error", "error": err})
+            return {"ok": False, "error": err, "status": st}
+
+        lease_id = str(res["id"])
+        self._rtc_stop_ev.clear()
+        with self._state_lock:
+            self.rtc_lease_id = lease_id
+            self.rtc_cursor = 0
+            self.rtc_state = "listening"
+            self.rtc_error = None
+        t = threading.Thread(target=self._rtc_stream_loop, args=(lease_id,), name="pinelink-rtc-stream", daemon=True)
+        self._rtc_thread = t
+        t.start()
+        self.events.publish("rtc.state", {"active": True, "state": "listening", "lease_id": lease_id})
+        return self.rtc_status()
+
+    def stop_rtc_stream(self) -> dict[str, Any]:
+        with self._state_lock:
+            lease_id = self.rtc_lease_id
+            self.rtc_lease_id = None
+            self.rtc_state = "idle"
+            self.rtc_error = None
+        self._rtc_stop_ev.set()
+        if lease_id and self.spark.configured:
+            self.spark.post(f"/live-link/{lease_id}/stop", {}, timeout=10.0)
+        self.events.publish("rtc.state", {"active": False, "state": "idle"})
+        return self.rtc_status()
+
+    def _rtc_stream_loop(self, lease_id: str) -> None:
+        last_hb = time.time()
+        cursor = 0
+        try:
+            while not self._stop.is_set() and not self._rtc_stop_ev.is_set():
+                with self._state_lock:
+                    if self.rtc_lease_id != lease_id:
+                        return
+                now = time.time()
+                if now - last_hb >= 5.0:
+                    st_hb, hb = self.spark.post(f"/live-link/{lease_id}/heartbeat", {}, timeout=5.0)
+                    if st_hb != 200 or hb.get("closed"):
+                        break
+                    last_hb = now
+                st, page = self.spark.get(f"/live-link/{lease_id}/events?after={cursor}", timeout=6.0)
+                if st != 200:
+                    break
+                cursor = int(page.get("next_cursor") or cursor)
+                new_state = str(page.get("state") or "listening")
+                with self._state_lock:
+                    if self.rtc_lease_id == lease_id:
+                        self.rtc_cursor = cursor
+                        self.rtc_state = new_state
+
+                for ev in page.get("items") or []:
+                    ev_name = ev.get("event")
+                    payload = ev.get("payload") or {}
+                    if ev_name in ("segment.started", "segment.processing"):
+                        with self._state_lock:
+                            if self.rtc_lease_id == lease_id:
+                                self.rtc_state = "listening" if ev_name == "segment.started" else "transcribing"
+                        self.events.publish("rtc.state", {"active": True, "state": self.rtc_state, "lease_id": lease_id})
+                    elif ev_name == "segment.final":
+                        text = str(payload.get("text") or "").strip()
+                        seg_id = str(payload.get("segment_id") or "")
+                        if text:
+                            now_local = time.time()
+                            srv_time = page.get("server_time")
+                            offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
+                            recv_srv = now_local + offset
+                            fg_title = (self.win32.foreground_info().get("title") or "")[:120]
+                            t_probe0 = time.perf_counter()
+                            probe = self.win32.probe_paste_target()
+                            probe_ms = round((time.perf_counter() - t_probe0) * 1000.0, 1)
+                            paste_ms = 0.0
+                            delivery = "clipboard"
+                            if probe.get("ok") and probe.get("editable") and probe.get("target"):
+                                t_paste0 = time.perf_counter()
+                                res = self.win32._helper_request(
+                                    {"op": "paste", "target": probe["target"], "text": text + " "},
+                                    timeout=8.0,
+                                )
+                                paste_ms = round((time.perf_counter() - t_paste0) * 1000.0, 1)
+                                if res.get("ok"):
+                                    delivery = "inserted"
+                                else:
+                                    self.win32.set_clipboard(text)
+                                    delivery = "clipboard_fallback"
+                            else:
+                                self.win32.set_clipboard(text)
+                            delivered_srv = time.time() + offset
+                            if seg_id:
+                                self.spark.post("/profiler/delivery", {
+                                    "session_id": seg_id,
+                                    "client_received_at": recv_srv,
+                                    "delivered_at": delivered_srv,
+                                    "probe_ms": probe_ms,
+                                    "paste_ms": paste_ms,
+                                    "delivery_mode": "rtc_" + delivery,
+                                    "client_name": "PineLink-RTC@" + socket.gethostname(),
+                                    "target_app": fg_title or None,
+                                }, timeout=3.0)
+                            self.last_transcript = {
+                                "at": time.time(),
+                                "session_id": seg_id,
+                                "text": text,
+                                "delivery": "rtc_" + delivery,
+                                "probe_ms": probe_ms,
+                                "paste_ms": paste_ms,
+                            }
+                            self.events.publish("transcript.final", self.last_transcript)
+                            self.events.publish("profiler.update", {"session_id": seg_id, "delivery": "rtc_" + delivery})
+
+                if page.get("closed"):
+                    break
+                self._rtc_stop_ev.wait(0.045)
+        except Exception as exc:
+            log.warning("PineLink RTC stream loop ended: %s", exc)
+            with self._state_lock:
+                self.rtc_error = str(exc)[:200]
+        finally:
+            with self._state_lock:
+                if self.rtc_lease_id == lease_id:
+                    self.rtc_lease_id = None
+                    self.rtc_state = "idle"
+            self.events.publish("rtc.state", {"active": False, "state": "idle"})
+
     # -- Public Status -----------------------------------------------------
 
     def status_payload(self) -> dict[str, Any]:
         pb_connected = self.pinebox_connected
         with self._state_lock:
-            mode = "pinebox_shared" if pb_connected else ("standalone_armed" if self.lease_id else "standalone_idle")
+            mode = "rtc_streaming" if self.rtc_lease_id else ("pinebox_shared" if pb_connected else ("standalone_armed" if self.lease_id else "standalone_idle"))
             lease_state = "delegated_to_pinebox" if pb_connected else self.lease_state
             lease_active = bool(self.lease_id)
+            rtc_active = bool(self.rtc_lease_id)
+            rtc_state = self.rtc_state
         return {
             "ok": True,
             "service": SERVICE_NAME,
@@ -1011,6 +1199,9 @@ class PineLinkService:
             "standalone_live_link": self.standalone_enabled,
             "live_link_active": lease_active,
             "live_link_state": lease_state,
+            "rtc_active": rtc_active,
+            "rtc_state": rtc_state,
+            "rtc_silence_seconds": self.rtc_silence,
             "idle_seconds": self.win32.idle_seconds(),
             "local_asr": self.asr.snapshot(),
             "last_transcript": self.last_transcript,
@@ -1084,7 +1275,15 @@ def make_handler(service: PineLinkService):
                     "pinebox_connected": service.pinebox_connected,
                     "spark_configured": service.spark.configured,
                     "live_link_state": "delegated_to_pinebox" if service.pinebox_connected else service.lease_state,
+                    "rtc_active": bool(service.rtc_lease_id),
+                    "rtc_state": service.rtc_state,
+                    "rtc_error": service.rtc_error,
+                    "rtc_silence_seconds": service.rtc_silence,
                 })
+                return
+
+            if path == "/rtc/status":
+                self._send_json(service.rtc_status())
                 return
 
             if path == "/status":
@@ -1245,6 +1444,18 @@ def make_handler(service: PineLinkService):
                 if path == "/live-link/disable":
                     body = self._read_json()
                     res = service.disable_standalone_live_link(keep_wanted=bool(body.get("keep_wanted")))
+                    self._send_json(res)
+                    return
+
+                if path == "/rtc/start":
+                    body = self._read_json()
+                    sil = body.get("silence_seconds")
+                    res = service.start_rtc_stream(silence_seconds=float(sil) if sil is not None else None)
+                    self._send_json(res, 200 if res.get("ok") else int(res.get("status") or 409))
+                    return
+
+                if path == "/rtc/stop":
+                    res = service.stop_rtc_stream()
                     self._send_json(res)
                     return
 

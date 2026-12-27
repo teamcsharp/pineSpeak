@@ -505,6 +505,7 @@ namespace PineLinkTrayApp
         private readonly NotifyIcon _tray;
         private readonly ContextMenuStrip _menu;
         private readonly ToolStripMenuItem _statusHeader;
+        private readonly ToolStripMenuItem _rtcItem;
         private readonly ToolStripMenuItem _liveLinkItem;
         private readonly ToolStripMenuItem _historyMenu;
         private readonly ToolStripMenuItem _syncItem;
@@ -523,6 +524,7 @@ namespace PineLinkTrayApp
         private bool _pineboxConnected;
         private string _model = "";
         private string _liveLinkState = "idle";
+        private bool _rtcActive;
         private bool _pollBusy;
 
         public PineLinkTrayContext()
@@ -545,6 +547,7 @@ namespace PineLinkTrayApp
 
             _menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false };
             _statusHeader = new ToolStripMenuItem("PineLink · Checking...") { Enabled = false, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            _rtcItem = new ToolStripMenuItem("Start Real-Time Stream (0ms BLE)", null, (s, e) => ToggleRtcStream()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
             _liveLinkItem = new ToolStripMenuItem("Live Link: Checking...", null, (s, e) => ToggleLiveLink());
 
             _historyMenu = new ToolStripMenuItem("Transcript History");
@@ -573,6 +576,7 @@ namespace PineLinkTrayApp
             var stopAndExit = new ToolStripMenuItem("Stop Service && Exit", null, (s, e) => ExitTray(true));
 
             _menu.Items.Add(_statusHeader);
+            _menu.Items.Add(_rtcItem);
             _menu.Items.Add(_liveLinkItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_historyMenu);
@@ -652,6 +656,14 @@ namespace PineLinkTrayApp
             _pineboxConnected = _running && PineApi.Bool(health, "pinebox_connected");
             _model = _running ? PineApi.Str(health, "model") : "";
             _liveLinkState = _running ? PineApi.Str(health, "live_link_state", "idle") : "stopped";
+            _rtcActive = _running && PineApi.Bool(health, "rtc_active");
+            string rtcState = _running ? PineApi.Str(health, "rtc_state", "idle") : "stopped";
+            _rtcItem.Enabled = _running;
+            _rtcItem.Text = !_running
+                ? "Real-Time Stream: Service offline"
+                : (_rtcActive
+                    ? "Stop Real-Time Stream (" + rtcState + ")"
+                    : "Start Real-Time Stream (0ms BLE)");
 
             string shortModel = string.IsNullOrEmpty(_model) ? "Spark fallback" : _model.Replace("handy/", "");
             if (!_running)
@@ -754,6 +766,31 @@ namespace PineLinkTrayApp
                 };
                 _historyMenu.DropDownItems.Add(mi);
             }
+        }
+
+        private void ToggleRtcStream()
+        {
+            bool stop = _rtcActive;
+            ShowTip(stop ? "Stopping Real-Time Stream..." : "Connecting Real-Time Stream (0ms BLE)...");
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (stop)
+                {
+                    PineApi.Post("/rtc/stop", null, 8000);
+                    if (_menu.IsHandleCreated) _menu.BeginInvoke((Action)(() => ShowTip("Real-Time Stream stopped.")));
+                }
+                else
+                {
+                    var res = PineApi.Post("/rtc/start", new Dictionary<string, object> { { "silence_seconds", 0.9 } }, 28000);
+                    bool ok = PineApi.Bool(res, "ok");
+                    string msg = ok
+                        ? "Real-Time Stream LIVE — speak into Clip to type instantly!"
+                        : ("Could not start stream: " + PineApi.Str(res, "error", "Clip offline/busy"));
+                    if (_menu.IsHandleCreated) _menu.BeginInvoke((Action)(() => ShowTip(msg)));
+                }
+                Thread.Sleep(300);
+                PollHealthAsync();
+            });
         }
 
         private void ToggleLiveLink()

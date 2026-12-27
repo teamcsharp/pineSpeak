@@ -46,6 +46,7 @@ class LiveStart(BaseModel):
     model_config=ConfigDict(extra="forbid")
     mode: Literal["dictation","clipboard"]="dictation"
     silence_seconds: float=Field(default=1.5,ge=.02,le=4,allow_inf_nan=False,strict=True)
+    preempt_button: bool=False
 
 class ButtonStart(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -611,7 +612,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     async def live_start(req:LiveStart,client=device):
         actor=live_owner(client,True)
         try:
-            return await live.start(actor,req.mode,req.silence_seconds)
+            return await live.start(actor,req.mode,req.silence_seconds,preempt_button=req.preempt_button)
         except (LiveError,PermissionError,KeyError) as exc:
             live_failure(exc)
 

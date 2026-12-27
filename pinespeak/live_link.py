@@ -87,6 +87,7 @@ class PhraseBuffer:
         if self.segment_id is None:
             return None
         result={"segment_id":self.segment_id,"started_at":self.started_at,
+                "flushed_at":time.time(),
                 "pcm":bytes(self.data),"boundary":boundary,"voiced_seconds":self.voiced}
         self.data.clear()
         self.segment_id=None
@@ -157,14 +158,21 @@ class LiveLink:
         s["cursor"]+=1
         s["events"].append({"id":s["cursor"],"event":event,"payload":payload})
 
-    async def start(self,actor,mode="dictation",silence_seconds=1.5):
+    async def start(self,actor,mode="dictation",silence_seconds=1.5,preempt_button=False):
         if not math.isfinite(silence_seconds) or not .02<=silence_seconds<=4:
             raise LiveError("Silence delay must be between 0.02 and 4 seconds")
         async with self.start_lock:
             if self.active:
                 raise LiveError("Another Live link is active; stop it first")
-            if getattr(self.worker,"button_link",None) and self.worker.button_link.active:
-                raise LiveError("Turn off liveSpeak before starting Live link")
+            btn=getattr(self.worker,"button_link",None)
+            if btn and btn.active:
+                if preempt_button and btn.current:
+                    old=btn.current
+                    btn.finish(old,"transferred")
+                    if old.get("revoke_task"):
+                        await old["revoke_task"]
+                else:
+                    raise LiveError("Turn off liveSpeak before starting Live link")
             if self.worker.operation.locked() or self.worker.whisper.inference_lock.locked():
                 raise LiveError("A device operation or transcription is active; try again shortly")
             for key,value in list(self.sessions.items()):
@@ -284,18 +292,107 @@ class LiveLink:
                 "message":"This transcription could not be saved to History. Copy the current text to keep it."})
 
     async def infer(self,s):
+        from .media import _pcm_to_wav_bytes
         while True:
             phrase=await s["queue"].get()
             if phrase is None:
                 return
             try:
-                self.emit(s,"segment.processing",{"segment_id":phrase["segment_id"],
+                seg_id=phrase["segment_id"]
+                flushed_at=float(phrase.get("flushed_at") or time.time())
+                pcm=phrase.pop("pcm")
+                duration=round(len(pcm)/32000.0,3)
+                t_asr_start=time.time()
+                self.emit(s,"segment.processing",{"segment_id":seg_id,
                     "started_at":phrase["started_at"],"boundary":phrase["boundary"]})
-                result=await self.worker.whisper.transcribe_pcm(phrase.pop("pcm"))
-                text=result["text"].strip()
+                store=getattr(self.worker,"store",None)
+                if store is not None and hasattr(store,"trace_upsert"):
+                    store.trace_upsert(
+                        seg_id,
+                        recording_started_at=phrase["started_at"],
+                        recording_stopped_at=flushed_at,
+                        sync_queued_at=flushed_at,
+                        sync_started_at=flushed_at,
+                        sync_completed_at=flushed_at,
+                        import_completed_at=flushed_at,
+                        audio_duration_sec=duration,
+                        audio_bytes=len(pcm),
+                        asr_queued_at=flushed_at,
+                        asr_started_at=t_asr_start,
+                        status="transcribing",
+                    )
+
+                # Race Local Handy Parakeet V3 against Spark GPU Whisper from 0ms!
+                asr_local_ms=None
+                asr_spark_ms=None
+                used_model=getattr(getattr(self.worker,"config",None),"model","large-v3-turbo")
+                local_asr=getattr(self.worker,"local_asr",None)
+                local_entry=None
+                if local_asr is not None:
+                    preferred_hash=None
+                    btn=getattr(self.worker,"button_link",None)
+                    if btn and isinstance(getattr(btn,"history_recipient",None),dict):
+                        preferred_hash=btn.history_recipient.get("client_hash")
+                    worker_hash,worker_info=local_asr.best_worker(preferred_hash)
+                    if worker_info:
+                        try:
+                            wav_bytes=_pcm_to_wav_bytes(pcm)
+                            local_entry=local_asr.offer("rtc:"+seg_id,seg_id,wav_bytes,duration,worker_hash)
+                        except Exception:
+                            local_entry=None
+
+                t_race=time.perf_counter()
+                try:
+                    if local_entry is not None:
+                        spark_task=asyncio.create_task(self.worker.whisper.transcribe_pcm(pcm))
+                        local_task=asyncio.create_task(local_entry["done"].wait())
+                        done_tasks,pending_tasks=await asyncio.wait(
+                            [spark_task,local_task],return_when=asyncio.FIRST_COMPLETED
+                        )
+                        if local_task in done_tasks and local_entry["result"] is not None:
+                            for pt in pending_tasks:
+                                pt.cancel()
+                            result=local_entry["result"]
+                            used_model=result.get("model") or "handy/parakeet"
+                            asr_local_ms=round(float(result.get("elapsed_ms") or ((time.perf_counter()-t_race)*1000.0)),1)
+                        else:
+                            try:
+                                result=await spark_task
+                                asr_spark_ms=round((time.perf_counter()-t_race)*1000.0,1)
+                                for pt in pending_tasks:
+                                    pt.cancel()
+                                local_asr.note_spark_speed(asr_spark_ms,duration)
+                            except Exception:
+                                await asyncio.wait_for(local_task,timeout=15.0)
+                                if local_entry["result"] is None:
+                                    raise
+                                result=local_entry["result"]
+                                used_model=result.get("model") or "handy/parakeet"
+                                asr_local_ms=round(float(result.get("elapsed_ms") or ((time.perf_counter()-t_race)*1000.0)),1)
+                    else:
+                        result=await self.worker.whisper.transcribe_pcm(pcm)
+                        asr_spark_ms=round((time.perf_counter()-t_race)*1000.0,1)
+                finally:
+                    if local_entry is not None and local_asr is not None:
+                        local_asr.release("rtc:"+seg_id)
+
+                t_asr_done=time.time()
+                text=str(result.get("text") or "").strip()
                 if text:
                     await self.retain_history(s,phrase,text)
-                self.emit(s,"segment.final",{**phrase,"text":text})
+                self.emit(s,"segment.final",{**phrase,"text":text,"model":used_model})
+                if store is not None and hasattr(store,"trace_upsert"):
+                    store.trace_upsert(
+                        seg_id,
+                        asr_completed_at=t_asr_done,
+                        asr_winner=used_model,
+                        asr_local_ms=asr_local_ms,
+                        asr_spark_ms=asr_spark_ms,
+                        asr_chars=len(text),
+                        transcript_preview=text[:180],
+                        final_emitted_at=time.time(),
+                        status="delivering" if text else "transcribed",
+                    )
             except Exception as exc:
                 s["failure"]="provider_error"
                 self.emit(s,"error",{"reason":"provider_error","message":str(exc)[:200]})
@@ -345,7 +442,7 @@ class LiveLink:
                     last=result.get("last_frame_at") or s["started_at"]
                     if now-last>8:
                         raise LiveError("Live audio stopped arriving")
-                await asyncio.sleep(.15)
+                await asyncio.sleep(.025)
             await self.enqueue_phrase(s,phrase.flush("stop"))
         except asyncio.CancelledError:
             s["failure"]="service_shutdown"

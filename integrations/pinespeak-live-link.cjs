@@ -359,7 +359,7 @@ class LiveLink {
       this.emit();this.queueTick(turn);return this.status();
     }catch(error){if(turn===this.epoch){this.enabled=false;this.mode=mode==='button'?'button':null;this.state='error';this.reason=String(error.message||'Capture could not start.');this.progress='';this.emit();}throw error;}
   }
-  queueTick(turn){this.cancel(this.timer);const delay=this.mode==='button'?(this.buttonActive&&this.native?.universalButtonPaste===true?60:150):300;this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},delay);}
+  queueTick(turn){this.cancel(this.timer);const delay=this.mode==='button'?(this.buttonActive&&this.native?.universalButtonPaste===true?60:150):(this.mode==='live'&&this.native?.universalButtonPaste===true?45:300);this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},delay);}
   async stop(reason='Live link disabled',options={}){
     ++this.epoch;this.native.cancel?.();const endpoint=this.mode==='button'?BUTTON_BASE:BASE,lease=this.lease;this.lease=null;this.enabled=false;this.reset();this.mode=null;this.state='disabled';this.reason=reason;this.progress='';this.emit();
     if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(250);
@@ -939,9 +939,32 @@ class LiveLink {
           if(this.mode==='clipboard'){if(this.parts.reduce((n,v)=>n+v.length,0)+text.length>100000){this.errorSeen=true;this.reason='Capture exceeded the clipboard text limit.';continue;}this.parts.push(text);this.state='transcribing';this.progress='Preparing clipboard text';}
           else if(!this.errorSeen){
             const target=this.targets.get(sid);this.targets.delete(sid);
-            if(!target||!target.target||this.uiBlocked||this.clock()-target.at>30000){this.hold(text,'A phrase was held because its original text field is unavailable. Held words expire after 30 seconds.');continue;}
-            const inserted=await this.native.insert(target.target,text+' ').catch(()=>({ok:false,reason:'Native insertion was uncertain; this phrase will not be retried.'}));
+            const srvTime=Number(events.server_time);
+            const nowMs=this.clock();
+            const offsetMs=Number.isFinite(srvTime)?(srvTime*1000-nowMs):0;
+            const recvSrv=(nowMs+offsetMs)/1000;
+            let probeMs=0,pasteMs=0;
+            let liveTarget=target&&target.target&&!this.uiBlocked&&this.clock()-target.at<=30000?target.target:null;
+            if(!liveTarget&&this.native?.universalButtonPaste===true&&typeof this.native.paste==='function'&&!this.uiBlocked){
+              const tP=this.clock();
+              const liveProbe=await this.native.probe({paste:true}).catch(()=>null);
+              probeMs=Math.max(0,this.clock()-tP);
+              if(turn!==this.epoch)return;
+              if(liveProbe?.ok&&liveProbe.editable&&typeof liveProbe.target==='string'&&liveProbe.target)liveTarget=liveProbe.target;
+            }
+            if(!liveTarget||this.uiBlocked){this.hold(text,'A phrase was held because its original text field is unavailable. Held words expire after 30 seconds.');continue;}
+            const usePaste=liveTarget.startsWith('hwnd:')&&typeof this.native.paste==='function';
+            const tIns=this.clock();
+            const inserted=await (usePaste?this.native.paste(liveTarget,text+' '):this.native.insert(liveTarget,text+' ')).catch(()=>({ok:false,reason:'Native insertion was uncertain; this phrase will not be retried.'}));
+            pasteMs=Math.max(0,this.clock()-tIns);
             if(turn!==this.epoch)return;
+            if(this.native?.universalButtonPaste===true&&sid){
+              this.post('/api/pinespeak/profiler/delivery',{
+                session_id:sid,client_received_at:recvSrv,delivered_at:(this.clock()+offsetMs)/1000,
+                probe_ms:Math.round(probeMs*10)/10,paste_ms:Math.round(pasteMs*10)/10,
+                delivery_mode:inserted.ok?'rtc_inserted':'rtc_held',client_name:'PineBox-RTC@'+os.hostname()
+              }).catch(()=>{});
+            }
             if(inserted.ok){this.inserted++;this.state='delivered';this.deliveredUntil=this.clock()+1800;this.progress='Words inserted';this.reason='';}
             else this.hold(text,inserted.reason||'Focus changed; this phrase was held.');
           }else{
