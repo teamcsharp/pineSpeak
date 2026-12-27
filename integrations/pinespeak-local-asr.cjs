@@ -136,7 +136,7 @@ function createLocalAsr({
   async function pollOnce() {
     if (closed || !ready || polling) return;
     polling = true;
-    let nextDelay = isBusy() ? 200 : isActive() ? 450 : 2000;
+    let nextDelay = isBusy() ? 75 : isActive() ? 350 : 1500;
     try {
       if (!isActive() && !isBusy()) return;
       const res = await post('/api/pinespeak/local-asr/poll', { client_instance: clientInstance });

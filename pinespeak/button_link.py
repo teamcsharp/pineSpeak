@@ -707,10 +707,9 @@ class ButtonLink:
                     item["stopped_at"] = at
                     self.emit(s, "recording.stopped", {"segment_id": sid, "session_id": sid, "stopped_at": at})
                     self.emit(s, "processing", {"segment_id": sid, "session_id": sid})
-                    # Ask the existing scheduler to inventory promptly. It
-                    # remains the sole device-operation and inference owner.
-                    self.worker.next_poll = 0
-                    self.worker.store.enqueue("discover", "discover:button:" + sid, priority=10)
+                    # Fast path: sync this exact session_id directly at top priority
+                    # instead of paginating all 100+ sessions over BLE first.
+                    self.worker.queue_sync(sid, priority=10)
                 elif kind in ("recording.paused", "recording.resumed"):
                     self.emit(s, kind, {"segment_id": sid, "session_id": sid})
         # Consume the contiguous owned-epoch prefix before a reconnect reset.

@@ -147,6 +147,8 @@ class Worker:
         self.task=None
         self.device_task=None
         self.device_job=None
+        self.device_wake=asyncio.Event()
+        self.transcribe_wake=asyncio.Event()
         self.transcription_job=None
         self.discovering=False
         self.inventory_ready=False
@@ -322,6 +324,14 @@ class Worker:
                 self.next_presence=time.time()+self.config.presence_interval
             await asyncio.sleep(1)
 
+    def wake_device(self):
+        try: self.device_wake.set()
+        except Exception: pass
+
+    def wake_transcribe(self):
+        try: self.transcribe_wake.set()
+        except Exception: pass
+
     def queue_transcription(self,row,force=False,priority=0):
         if row.get("trashed"):
             raise ValueError("Restore this recording before transcription")
@@ -331,10 +341,12 @@ class Worker:
         key="transcribe:"+row["id"]+":"+row["digest"]+":"+self.config.model+":"+self.config.language
         if force:
             key+=":"+uuid.uuid4().hex
-        return self.store.enqueue("transcribe",key,recording_id=row["id"],
-                                  payload={"digest":row["digest"]},priority=priority)
+        job=self.store.enqueue("transcribe",key,recording_id=row["id"],
+                               payload={"digest":row["digest"]},priority=priority)
+        self.wake_transcribe()
+        return job
 
-    def queue_sync(self,sid,force=False):
+    def queue_sync(self,sid,force=False,priority=0):
         session_id(sid)
         row=self.store.session(sid)
         fingerprint=row["fingerprint"] if row else "unknown"
@@ -342,7 +354,9 @@ class Worker:
         if force:
             import uuid
             key+=":"+uuid.uuid4().hex
-        return self.store.enqueue("sync",key,session_id=sid)
+        job=self.store.enqueue("sync",key,session_id=sid,priority=priority)
+        self.wake_device()
+        return job
 
     async def discover(self):
         self.discovering=True
@@ -442,10 +456,8 @@ class Worker:
             elif job["kind"]=="sync":
                 status=await self.refresh_status()
                 if status.get("recording") or status.get("state")!="IDLE" or status.get("sync"):
-                    self.store.transition(job["id"],"awaiting_retry","Device is busy",3,refund_attempt=True)
+                    self.store.transition(job["id"],"awaiting_retry","Device is busy",1,refund_attempt=True)
                     return
-                if not self.store.session(job["session_id"]):
-                    await self.discover()
                 transfer_pending=True
                 await self.clip.sync(job["session_id"])
                 transfer_pending=False
@@ -453,7 +465,7 @@ class Worker:
                 row=await asyncio.to_thread(self.media.import_synced,job["session_id"])
                 self.store.session(job["session_id"],state="complete")
                 if row["machine_text"] is None:
-                    self.queue_transcription(row)
+                    self.queue_transcription(row,priority=max(0,int(job.get("priority") or 0)))
                 self.store.transition(job["id"],"completed")
                 self.last_synced=time.time()
                 with self.store.connection() as db:
@@ -569,9 +581,19 @@ class Worker:
                 live=bool(self.live_link and self.live_link.active)
                 if not live and not self.config.legacy_scheduler and not self.operation.locked() and self.presence()["connected"]:
                     async with self.operation:
-                        # Refresh the inventory before resuming work after a
-                        # return, including sessions extended while out of range.
-                        if self.config.scheduler and time.time()>=self.next_poll:
+                        # Priority fast-path: run queued direct sync jobs BEFORE
+                        # full multi-page BLE inventory discovery so live pendant
+                        # recordings download immediately.
+                        ran_fast=False
+                        if self.connected:
+                            fast_job=self.store.claim(device_ready=True,kind="device")
+                            if fast_job and fast_job["kind"]=="sync" and (fast_job.get("priority") or 0)>=10:
+                                await self.execute(fast_job)
+                                ran_fast=True
+                            elif fast_job:
+                                await self.execute(fast_job)
+                                ran_fast=True
+                        if not ran_fast and self.config.scheduler and time.time()>=self.next_poll:
                             discovered=False
                             try:
                                 discovered=await self.discover()
@@ -581,11 +603,13 @@ class Worker:
                                 self.failures+=1
                                 log.warning("discovery_failed error=%s",type(exc).__name__)
                             self.next_poll=time.time()+(self.config.interval if discovered else 3)
-                        if self.connected and (self.inventory_ready or not self.config.scheduler):
+                        if not ran_fast and self.connected and (self.inventory_ready or not self.config.scheduler):
                             job=self.store.claim(device_ready=True,kind="device")
                             if job:
                                 await self.execute(job)
-                await asyncio.sleep(1)
+                self.device_wake.clear()
+                try: await asyncio.wait_for(self.device_wake.wait(),timeout=0.25)
+                except asyncio.TimeoutError: pass
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -613,7 +637,9 @@ class Worker:
                         await self.execute(job)
                         await asyncio.sleep(0)
                         continue
-                    await asyncio.sleep(1)
+                    self.transcribe_wake.clear()
+                    try: await asyncio.wait_for(self.transcribe_wake.wait(),timeout=0.25)
+                    except asyncio.TimeoutError: pass
                 except asyncio.CancelledError:
                     raise
                 except Exception:
