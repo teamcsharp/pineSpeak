@@ -15,8 +15,8 @@ if (-not (Test-Path (Join-Path $RepoPath '.git'))) {
   throw "Not a git repository: $RepoPath"
 }
 
-$existing = & git -C $RepoPath remote get-url spark 2>$null
-if ($LASTEXITCODE -eq 0 -and $existing) {
+$remotes = @(& git -C $RepoPath remote)
+if ($remotes -contains 'spark') {
   & git -C $RepoPath remote set-url spark $SparkUrl
 } else {
   & git -C $RepoPath remote add spark $SparkUrl
