@@ -7,12 +7,13 @@ directory; neither credential is exchanged with the other service's clients.
 import base64
 import os
 import re
+import time
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import Depends, Path as RoutePath, Query, Request
+from fastapi import Body, Depends, Path as RoutePath, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -56,10 +57,55 @@ class ButtonStartRequest(BaseModel):
     silence_seconds: float = Field(default=1.5, ge=0.02, le=4.0, allow_inf_nan=False, strict=True)
 
 
+class SavedTagsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tags: list[str] = Field(default_factory=list, max_length=60)
+
+
 class HistoryWakePollRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_instance: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     observer_instance: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class ButtonClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_instance: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class ButtonStopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    keep_wanted: bool = False
+
+
+class HistoryTagsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tags: list[str] = Field(default_factory=list, max_length=60)
+    add_to_rules: bool = True
+
+
+class LocalAsrRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_instance: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    available: bool = True
+    model: str | None = Field(default=None, max_length=120)
+    ms_per_audio_sec: float | None = Field(default=None, gt=0, le=60000)
+
+
+class LocalAsrPollRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_instance: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class LocalAsrSubmitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_instance: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    job_id: str = Field(min_length=1, max_length=80)
+    recording_id: str = Field(min_length=1, max_length=80)
+    text: str = Field(max_length=200000)
+    model: str | None = Field(default=None, max_length=120)
+    elapsed_ms: float | None = Field(default=0.0, ge=0)
+    ms_per_audio_sec: float | None = Field(default=None, gt=0, le=60000)
 
 
 class LiveSettingsRequest(BaseModel):
@@ -90,34 +136,55 @@ class DeviceDelete(BaseModel):
         return value
 
 
-def _client():
+_SHARED_CLIENT = None
+_SETTINGS_CACHE = {"at": 0.0, "key": None, "value": None}
+
+
+def _default_client():
     # There are deliberately no automatic retries, redirects or environment
     # proxies, including for record-control POSTs.
     return httpx.AsyncClient(
         timeout=httpx.Timeout(8.0, connect=2.0),
+        limits=httpx.Limits(max_keepalive_connections=16, max_connections=32),
         trust_env=False,
         follow_redirects=False,
     )
 
 
+_client = _default_client
+
+
+def _pooled_client():
+    global _SHARED_CLIENT
+    if _SHARED_CLIENT is None or _SHARED_CLIENT.is_closed:
+        _SHARED_CLIENT = _default_client()
+    return _SHARED_CLIENT
+
+
 def _settings():
-    base = os.environ.get("PINESPEAK_SERVICE_URL", "http://127.0.0.1:8179").rstrip("/")
-    parsed = urlsplit(base)
+    base_env = os.environ.get("PINESPEAK_SERVICE_URL", "http://127.0.0.1:8179").rstrip("/")
+    token_env = os.environ.get(
+        "PINESPEAK_TOKEN_FILE",
+        str(Path(__file__).resolve().parent / "data/integrations/pinespeak.token"),
+    )
+    now = time.monotonic()
+    key = (base_env, token_env)
+    if _SETTINGS_CACHE["key"] == key and _SETTINGS_CACHE["value"] and now - _SETTINGS_CACHE["at"] < 30.0:
+        return _SETTINGS_CACHE["value"]
+    parsed = urlsplit(base_env)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname
             or parsed.username or parsed.password or parsed.query or parsed.fragment
             or parsed.path):
         raise ValueError("PineSpeak service address is not configured correctly.")
-    token_file = Path(os.environ.get(
-        "PINESPEAK_TOKEN_FILE",
-        str(Path(__file__).resolve().parent / "data/integrations/pinespeak.token"),
-    ))
+    token_file = Path(token_env)
     try:
         token = token_file.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError):
         raise ValueError("PineSpeak connection is not configured.") from None
     if not token or len(token) > 4096 or any(char.isspace() for char in token):
         raise ValueError("PineSpeak connection is not configured.")
-    return base, token
+    _SETTINGS_CACHE.update({"at": now, "key": key, "value": (base_env, token)})
+    return base_env, token
 
 
 def _safe_detail(response, token):
@@ -170,12 +237,19 @@ def install(app, namespace):
         except (ValueError, OSError):
             return failure("PineSpeak connection is not configured.")
         try:
-            async with _client() as client:
-                response = await client.request(
+            if _client is _default_client:
+                response = await _pooled_client().request(
                     method, base + API + path, params=params, json=body,
                     headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
                     timeout=httpx.Timeout(timeout, connect=2.0),
                 )
+            else:
+                async with _client() as client:
+                    response = await client.request(
+                        method, base + API + path, params=params, json=body,
+                        headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+                        timeout=httpx.Timeout(timeout, connect=2.0),
+                    )
         except httpx.TimeoutException:
             return failure("PineSpeak did not respond in time. Check status before retrying.")
         except httpx.RequestError:
@@ -285,6 +359,14 @@ def install(app, namespace):
     async def status(_=private):
         return await forward("GET", "/devices", presence=True)
 
+    @app.get(PREFIX + "/tags")
+    async def get_tags(_=private):
+        return await forward("GET", "/tags")
+
+    @app.post(PREFIX + "/tags")
+    async def save_tags(body: SavedTagsRequest, _=private):
+        return await forward("POST", "/tags", body=body.model_dump())
+
     @app.get(PREFIX + "/history")
     async def history(q: str = Query("", max_length=500), limit: int = Query(100, ge=1, le=500),
                       offset: int = Query(0, ge=0), _=private):
@@ -293,6 +375,14 @@ def install(app, namespace):
     @app.get(PREFIX + "/history/{history_id}")
     async def history_entry(history_id: str = RoutePath(pattern=r"^(recording|capture):[A-Za-z0-9_-]{1,80}$"), _=private):
         return await forward("GET", "/history/" + history_id)
+
+    @app.post(PREFIX + "/history/{history_id}/delete")
+    async def delete_history_entry(history_id: str = RoutePath(pattern=r"^(recording|capture):[A-Za-z0-9_-]{1,80}$"), _=private):
+        return await forward("POST", "/history/" + history_id + "/delete", body={})
+
+    @app.post(PREFIX + "/history/{history_id}/tags")
+    async def set_history_tags(body: HistoryTagsRequest, history_id: str = RoutePath(pattern=r"^(recording|capture):[A-Za-z0-9_-]{1,80}$"), _=private):
+        return await forward("POST", "/history/" + history_id + "/tags", body=body.model_dump())
 
     @app.post(PREFIX + "/extract/latest")
     async def extract_latest(body: LatestExtractRequest, _=private):
@@ -407,6 +497,22 @@ def install(app, namespace):
     async def history_wake_poll(body: HistoryWakePollRequest, _=private):
         return await forward("POST", "/button-link/history-wake/poll", body=body.model_dump())
 
+    @app.post(PREFIX + "/button-link/claim")
+    async def button_claim(body: ButtonClaimRequest, _=private):
+        return await forward("POST", "/button-link/claim", body=body.model_dump())
+
+    @app.post(PREFIX + "/local-asr/register")
+    async def local_asr_register(body: LocalAsrRegisterRequest, _=private):
+        return await forward("POST", "/local-asr/register", body=body.model_dump())
+
+    @app.post(PREFIX + "/local-asr/poll")
+    async def local_asr_poll(body: LocalAsrPollRequest, _=private):
+        return await forward("POST", "/local-asr/poll", body=body.model_dump())
+
+    @app.post(PREFIX + "/local-asr/submit")
+    async def local_asr_submit(body: LocalAsrSubmitRequest, _=private):
+        return await forward("POST", "/local-asr/submit", body=body.model_dump())
+
     @app.post(PREFIX + "/button-link/start")
     async def button_start(body: ButtonStartRequest, _=private):
         return await forward("POST", "/button-link/start", body=body.model_dump())
@@ -420,8 +526,8 @@ def install(app, namespace):
         return await forward("POST", "/button-link/" + lease_id + "/heartbeat")
 
     @app.post(PREFIX + "/button-link/{lease_id}/stop")
-    async def button_stop(lease_id: str = RoutePath(pattern=IDENTIFIER), _=private):
-        return await forward("POST", "/button-link/" + lease_id + "/stop")
+    async def button_stop(lease_id: str = RoutePath(pattern=IDENTIFIER), body: ButtonStopRequest | None = Body(default=None), _=private):
+        return await forward("POST", "/button-link/" + lease_id + "/stop", body=body.model_dump() if body else {})
 
     @app.get(PREFIX + "/button-link/{lease_id}/events")
     async def button_events(lease_id: str = RoutePath(pattern=IDENTIFIER),

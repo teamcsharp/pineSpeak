@@ -141,7 +141,7 @@
   let librarySequence = 0, targetSequence = 0, deliveryReceipt = null;
   let destinationMap = new Map(), newestReadyId = null, pendingTranscript = null;
   let liveMenu = null, liveUi = {}, nativeStatus = null, nativeUnsubscribe = null;
-  let nativeBusy = false, micClickTimer = null, nativeMessage = '';
+  let nativeBusy = false, micClickTimer = null, nativeMessage = '', hoverActivateBusy = false, lastHoverActivateAt = 0;
   let latestBusy = false, latestTurn = 0, latestTimer = null, latestMessage = '';
   let captureOverlay = null, captureUi = {}, captureTurn = 0, captureBusy = false, captureCopyBusy = false;
   let captureOffset = 0, captureTotal = 0, captureItems = [], captureQuery = '', captureSearchTimer = null;
@@ -152,6 +152,12 @@
   let silenceTimer = null, silencePending = null, silenceBusy = false, silenceTask = null;
   const SILENCE_KEY = 'pinespeak.silence_seconds';
   const READ_KEY = 'pinespeak.recordings.read.v1';
+  const TAGS_KEY = 'pinespeak.saved_tags.v1';
+  let savedTags = [];
+  try {
+    const storedTags = JSON.parse(root.localStorage.getItem(TAGS_KEY) || '[]');
+    if (Array.isArray(storedTags)) savedTags = storedTags.filter(t => typeof t === 'string' && t.trim()).map(t => t.trim().slice(0, 64));
+  } catch (_) {}
   let awaySupported = null, unreadScope = '', unreadState = null, readRanges = [];
   const PAGE = 100, drafts = new Map(), referenceDrafts = new Map(), targetChoices = new Map();
   function node(tag, cls, text) {
@@ -937,6 +943,118 @@
     renderReference();
     if (ui.send) ui.send.disabled = !text || !ui.targets.value || actionBusy || trashed;
   }
+  function normalizeTags(list) {
+    const out = [], seen = new Set();
+    for (const raw of list || []) {
+      if (typeof raw !== 'string') continue;
+      const tag = raw.replace(/\s+/g, ' ').trim().slice(0, 64), key = tag.toLowerCase();
+      if (tag && !seen.has(key)) { seen.add(key); out.push(tag); }
+      if (out.length >= 60) break;
+    }
+    return out;
+  }
+  function cacheTagsLocally() {
+    try { root.localStorage.setItem(TAGS_KEY, JSON.stringify(savedTags)); } catch (_) {}
+  }
+  async function loadSavedTags() {
+    try {
+      const data = await request('get', '/tags');
+      if (data && Array.isArray(data.tags)) {
+        savedTags = normalizeTags(data.tags);
+        cacheTagsLocally();
+        renderTagTray(); renderList();
+      }
+    } catch (_) {}
+  }
+  async function persistSavedTags(next) {
+    savedTags = normalizeTags(next);
+    cacheTagsLocally();
+    renderTagTray(); renderList();
+    try {
+      const data = await request('post', '/tags', {tags: savedTags});
+      if (data && Array.isArray(data.tags)) {
+        savedTags = normalizeTags(data.tags);
+        cacheTagsLocally();
+        renderTagTray(); renderList();
+      }
+    } catch (_) {}
+  }
+  function addSavedTag(raw) {
+    const term = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 64);
+    if (!term) return;
+    if (savedTags.some(t => t.toLowerCase() === term.toLowerCase())) {
+      applyTagFilter(term); return;
+    }
+    persistSavedTags([...savedTags, term]);
+  }
+  function removeSavedTag(tag) {
+    const key = String(tag || '').toLowerCase();
+    const next = savedTags.filter(t => t.toLowerCase() !== key);
+    if (query.trim().toLowerCase() === key) {
+      query = ''; if (ui.search) ui.search.value = ''; offset = 0; ++librarySequence; libraryBusy = false; refreshLibrary();
+    }
+    persistSavedTags(next);
+  }
+  function applyTagFilter(tag) {
+    const key = String(tag || '').toLowerCase();
+    const active = query.trim().toLowerCase() === key;
+    query = active ? '' : tag;
+    if (ui.search) ui.search.value = query;
+    offset = 0; ++librarySequence; libraryBusy = false;
+    clearTimeout(searchTimer);
+    renderTagTray();
+    refreshLibrary();
+  }
+  function matchingTagsFor(item) {
+    if (!savedTags.length || !item) return [];
+    const hay = (String(item.title || '') + ' ' + transcript(item)).toLowerCase();
+    if (!hay.trim()) return [];
+    return savedTags.filter(tag => hay.includes(tag.toLowerCase()));
+  }
+  async function copyAllMatching() {
+    const rows = tab === 'trash' ? trashEntries : tab === 'clip' ? sessions : entries;
+    const parts = rows.map(item => transcript(item).trim()).filter(Boolean);
+    if (!parts.length) { message('No matching transcripts to copy.', 'error'); return; }
+    const combined = parts.join('\n\n');
+    try {
+      const bridge = api();
+      if (typeof bridge.copyText === 'function') {
+        const ok = await bridge.copyText(combined);
+        if (ok === false) throw new Error('Clipboard copy failed');
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(combined);
+      }
+      message('Copied ' + parts.length + ' matching transcript' + (parts.length === 1 ? '' : 's') + ' to clipboard.');
+    } catch (_) {
+      message('Could not copy matching transcripts.', 'error');
+    }
+  }
+  function renderTagTray() {
+    if (!overlay || !ui.tagTray) return;
+    ui.tagTray.replaceChildren();
+    const activeKey = query.trim().toLowerCase();
+    if (!savedTags.length) {
+      ui.tagTray.append(node('span', 'pinespeak-tag-empty', 'Type in search and click + Tag to pin filter bubbles here.'));
+      return;
+    }
+    for (const tag of savedTags) {
+      const isActive = activeKey === tag.toLowerCase();
+      const pill = node('span', 'pinespeak-tag-bubble' + (isActive ? ' is-active' : ''));
+      const label = button(tag, () => applyTagFilter(tag), 'pinespeak-tag-label');
+      label.title = isActive ? 'Clear tag filter' : 'Filter entries containing "' + tag + '"';
+      label.setAttribute('aria-pressed', String(isActive));
+      const del = button('\u00d7', event => { event.stopPropagation(); removeSavedTag(tag); }, 'pinespeak-tag-remove');
+      del.title = 'Remove tag "' + tag + '"';
+      del.setAttribute('aria-label', 'Remove tag ' + tag);
+      pill.append(label, del);
+      ui.tagTray.append(pill);
+    }
+    if (activeKey && savedTags.some(t => t.toLowerCase() === activeKey)) {
+      const copyAll = button('Copy all', copyAllMatching, 'pinespeak-tag-copyall');
+      copyAll.title = 'Copy all transcripts matching this tag';
+      ui.tagTray.append(copyAll);
+    }
+  }
   function renderList() {
     if (!overlay) return;
     const pageKey = JSON.stringify([tab, offset, query]);
@@ -987,6 +1105,14 @@
       }
       const ref = reference(item);
       if (!isSession && ref.label) value.append(node('span', 'pinespeak-reference-badge', 'Session: ' + String(ref.label)));
+      const itemTags = matchingTagsFor(item);
+      if (itemTags.length) {
+        const tagRow = node('span', 'pinespeak-item-tags');
+        for (const tag of itemTags.slice(0, 5)) {
+          tagRow.append(node('span', 'pinespeak-item-tag', tag));
+        }
+        value.append(tagRow);
+      }
       ui.list.append(value);
     });
     const total = tab === 'away' ? awayPageTotal : tab === 'history' ? historyTotal : tab === 'library' ? entryTotal : tab === 'trash' ? trashTotal : sessionTotal;
@@ -1459,9 +1585,19 @@
     ui.search.setAttribute('aria-label', 'Search recordings'); ui.search.value = query;
     ui.search.addEventListener('input', () => {
       query = ui.search.value; offset = 0; ++librarySequence; libraryBusy = false; clearTimeout(searchTimer);
+      renderTagTray();
       searchTimer = setTimeout(() => refreshLibrary(), 250);
     });
-    searchWrap.append(ui.search);
+    ui.search.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && ui.search.value.trim()) {
+        event.preventDefault(); addSavedTag(ui.search.value);
+      }
+    });
+    ui.addTag = button('+ Tag', () => addSavedTag(ui.search.value), 'pinespeak-tag-add');
+    ui.addTag.title = 'Save current search text as a reusable tag bubble';
+    searchWrap.append(ui.search, ui.addTag);
+    ui.tagTray = node('div', 'pinespeak-tag-tray');
+    ui.tagTray.setAttribute('aria-label', 'Saved search tags');
     const tabs = node('div', 'pinespeak-tabs'); tabs.setAttribute('role', 'tablist');
     ui.libraryTab = button('Library', () => switchTab('library'));
     ui.historyTab = button('History', () => switchTab('history'));
@@ -1544,14 +1680,14 @@
     ui.job = node('div', 'pinespeak-job'); ui.job.setAttribute('aria-live', 'polite');
     detail.append(ui.selection, ui.savedDate, actions, ui.management, ui.confirm, ui.warning, ui.text, ui.draft, ui.reference, ui.targetRow, ui.targetHelp, ui.delivery, ui.job);
     if (root.pineSpeakManager) {
-      head.append(title);
-      library.append(head, searchWrap, tabs, ui.historyNote, ui.list, pages);
+      head.append(title, searchWrap, ui.close);
+      library.append(ui.list, pages);
       const main = node('div', 'pinespeak-main');
-      const mainHead = node('div', 'pinespeak-main-head');
-      const mainStatus = node('div', 'pinespeak-main-status');
-      mainStatus.append(ui.presence, ui.nativeStatus);
-      mainHead.append(mainStatus, ui.close);
-      main.append(mainHead, tools, ui.notice, detail,
+      const mainTop = node('div', 'pinespeak-main-top');
+      const mainTopLeft = node('div', 'pinespeak-main-top-left');
+      mainTopLeft.append(ui.presence, ui.nativeStatus, tools);
+      mainTop.append(mainTopLeft, ui.tagTray);
+      main.append(head, mainTop, ui.notice, tabs, ui.historyNote, detail,
         node('div', 'pinespeak-foot', 'Copy your words into any app. Closing this window keeps unsaved edits until PineBox exits.'));
       body.append(library, main);
       popup.append(body);
@@ -1579,7 +1715,7 @@
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     });
     overlay.addEventListener('keyup', event => event.stopPropagation());
-    document.body.append(overlay); updateUiBlocked(); syncPresence(); renderList(); renderDetail(); showDelivery(); ui.close.focus();
+    document.body.append(overlay); updateUiBlocked(); syncPresence(); renderTagTray(); loadSavedTags(); renderList(); renderDetail(); showDelivery(); ui.close.focus();
   }
   function managerBridge() {
     if (root.pineSpeakManager || !options) return null;
@@ -1746,6 +1882,18 @@
       if (event.detail === 0) open();
       else micClickTimer = setTimeout(open, 280);
     }, 'pinespeak-mic');
+    mic.addEventListener('pointerenter', () => {
+      if (root.pineSpeakManager || hoverActivateBusy) return;
+      const now = Date.now();
+      if (now - lastHoverActivateAt < 5000) return;
+      let bridge;
+      try { bridge = api(); } catch (_) { return; }
+      if (typeof bridge?.pinespeakLiveActivate !== 'function') return;
+      hoverActivateBusy = true; lastHoverActivateAt = now;
+      Promise.resolve(bridge.pinespeakLiveActivate()).then(state => {
+        if (state && typeof state === 'object') { nativeStatus = state; syncPresence(); }
+      }).catch(() => {}).finally(() => { hoverActivateBusy = false; });
+    });
     mic.addEventListener('dblclick', event => { event.preventDefault(); event.stopPropagation(); clearTimeout(micClickTimer); quickCapture(); });
     mic.addEventListener('contextmenu', openLiveMenu);
     mic.innerHTML = MIC; mic.setAttribute('aria-label', 'Open PineSpeak recordings'); mic.setAttribute('aria-haspopup', 'dialog');

@@ -74,6 +74,9 @@ class Store:
                     db.execute("ALTER TABLE recordings ADD COLUMN "+column+" REAL")
             if "session_reference_override" not in columns:
                 db.execute("ALTER TABLE recordings ADD COLUMN session_reference_override TEXT")
+            cap_columns={row[1] for row in db.execute("PRAGMA table_info(capture_history)")}
+            if "tags" not in cap_columns:
+                db.execute("ALTER TABLE capture_history ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
 
     @contextmanager
     def connection(self):
@@ -202,27 +205,98 @@ class Store:
             completion = "complete" if complete or (old and old["completion"] == "complete") else "partial"
             changed = not old or old["text"] != text or old["completion"] != completion
             if changed:
-                db.execute("""INSERT INTO capture_history(id,source,text,segments,started_at,created_at,saved_at,completion)
-                  VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                  text=excluded.text,segments=excluded.segments,saved_at=excluded.saved_at,completion=excluded.completion""",
-                  (capture_id,source,text,json.dumps(parts),started_at,now,now,completion))
+                rules = self._read_tags(db)
+                old_tags = self._parse_tags_json(old["tags"]) if (old and "tags" in old.keys()) else []
+                merged_tags = self.merge_auto_tags(old_tags, text, rules)
+                db.execute("""INSERT INTO capture_history(id,source,text,segments,started_at,created_at,saved_at,completion,tags)
+                  VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                  text=excluded.text,segments=excluded.segments,saved_at=excluded.saved_at,completion=excluded.completion,tags=excluded.tags""",
+                  (capture_id,source,text,json.dumps(parts),started_at,now,now,completion,json.dumps(merged_tags)))
                 self.event(db,"capture.history_saved",{"history_id":"capture:"+capture_id,
                     "source":source,"completion":completion})
         return self.get_history("capture:"+capture_id)
 
     @staticmethod
-    def history_row(row):
+    def clean_tags(tags):
+        cleaned, seen = [], set()
+        for raw in (tags or []):
+            if not isinstance(raw, str):
+                continue
+            tag = re.sub(r"\s+", " ", raw).strip()[:64]
+            key = tag.lower()
+            if tag and key not in seen:
+                seen.add(key)
+                cleaned.append(tag)
+            if len(cleaned) >= 60:
+                break
+        return cleaned
+
+    @staticmethod
+    def _parse_tags_json(raw):
+        if isinstance(raw, list):
+            return Store.clean_tags(raw)
+        if not raw:
+            return []
+        try:
+            items = json.loads(raw)
+            return Store.clean_tags(items) if isinstance(items, list) else []
+        except (ValueError, TypeError):
+            return []
+
+    @staticmethod
+    def _read_tags(db):
+        row = db.execute("SELECT value FROM library_metadata WHERE key='saved_search_tags'").fetchone()
+        return Store._parse_tags_json(row["value"]) if row else []
+
+    @staticmethod
+    def merge_auto_tags(existing_tags, text, rules):
+        base = Store.clean_tags(existing_tags)
+        if not rules or not text:
+            return base
+        hay = str(text).lower()
+        seen = {t.lower() for t in base}
+        for rule in rules:
+            key = rule.lower()
+            if key not in seen and key in hay:
+                seen.add(key)
+                base.append(rule)
+        return base[:60]
+
+    def _backfill_auto_tags(self, db, rules):
+        if not rules:
+            return
+        for row in db.execute("SELECT id, coalesce(edited_text, machine_text) AS text, tags FROM recordings WHERE trashed_at IS NULL").fetchall():
+            if not row["text"]:
+                continue
+            old = self._parse_tags_json(row["tags"])
+            merged = self.merge_auto_tags(old, row["text"], rules)
+            if merged != old:
+                db.execute("UPDATE recordings SET tags=? WHERE id=?", (json.dumps(merged), row["id"]))
+        for row in db.execute("SELECT id, text, coalesce(tags,'[]') AS tags FROM capture_history").fetchall():
+            if not row["text"]:
+                continue
+            old = self._parse_tags_json(row["tags"])
+            merged = self.merge_auto_tags(old, row["text"], rules)
+            if merged != old:
+                db.execute("UPDATE capture_history SET tags=? WHERE id=?", (json.dumps(merged), row["id"]))
+
+    @staticmethod
+    def history_row(row, rules=None):
         if row is None:
             return None
         data = dict(row)
         recording = data["kind"] == "recording"
         ready = bool(data["text"] and data["text"].strip())
         suffix = data["session_id"] if recording else data["raw_id"][:8]
+        title = Store.recording_title(data["text"],suffix,data["raw_id"])
+        stored_tags = Store._parse_tags_json(data.get("tags"))
+        eff_tags = Store.merge_auto_tags(stored_tags, (title or "") + " " + (data["text"] or ""), rules or [])
         return {"id":data["id"],"kind":data["kind"],"source":data["source"],
-                "title":Store.recording_title(data["text"],suffix,data["raw_id"]),
+                "title":title,
                 "text":data["text"],"saved_at":data["saved_at"],"started_at":data["started_at"],
                 "recording_id":data["raw_id"] if recording else None,
                 "capture_id":None if recording else data["raw_id"],
+                "tags":eff_tags,
                 "audio_available":recording and not bool(json.loads(data["metadata"]).get("verification_error")),
                 "transcript_ready":ready,"completion":data["completion"],
                 "status":"pending" if not ready else "partial" if data["completion"]=="partial" else "ready"}
@@ -233,7 +307,48 @@ class Store:
           coalesce(edited_text,machine_text) AS text,synced_at AS saved_at,NULL AS started_at,
           session_id,metadata,tags,'complete' AS completion FROM recordings WHERE trashed_at IS NULL
           UNION ALL SELECT 'capture:'||id,id,'capture',source,text,saved_at,started_at,
-          NULL,'{}','[]',completion FROM capture_history"""
+          NULL,'{}',coalesce(tags,'[]'),completion FROM capture_history"""
+
+    def get_tags(self):
+        with self.connection() as db:
+            return self._read_tags(db)
+
+    def set_tags(self, tags):
+        cleaned = self.clean_tags(tags)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO library_metadata(key,value) VALUES('saved_search_tags',?) "
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(cleaned),))
+            self._backfill_auto_tags(db, cleaned)
+        return cleaned
+
+    def set_history_tags(self, history_id, tags, add_to_rules=True):
+        if not re.fullmatch(r"(?:recording|capture):[A-Za-z0-9_-]{1,80}", history_id):
+            raise ValueError("Invalid history identifier")
+        kind, item_id = history_id.split(":", 1)
+        cleaned = self.clean_tags(tags)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if kind == "recording":
+                row = db.execute("SELECT id FROM recordings WHERE id=? AND trashed_at IS NULL", (item_id,)).fetchone()
+                if row is None:
+                    raise KeyError("History entry not found")
+                db.execute("UPDATE recordings SET tags=?,version=version+1 WHERE id=?", (json.dumps(cleaned), item_id))
+            else:
+                row = db.execute("SELECT id FROM capture_history WHERE id=?", (item_id,)).fetchone()
+                if row is None:
+                    raise KeyError("History entry not found")
+                db.execute("UPDATE capture_history SET tags=? WHERE id=?", (json.dumps(cleaned), item_id))
+            saved = self._read_tags(db)
+            if add_to_rules and cleaned:
+                next_rules = self.clean_tags(saved + cleaned)
+                if next_rules != saved:
+                    db.execute("INSERT INTO library_metadata(key,value) VALUES('saved_search_tags',?) "
+                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(next_rules),))
+                    self._backfill_auto_tags(db, next_rules)
+                    saved = next_rules
+        entry = self.get_history(history_id)
+        return {"id": history_id, "tags": entry["tags"] if entry else cleaned, "saved_tags": saved}
 
     def list_history(self, limit=100, offset=0, q=""):
         where, args = "", []
@@ -245,18 +360,70 @@ class Store:
         with self.connection() as db:
             # A read transaction keeps the count and page on the same snapshot.
             db.execute("BEGIN")
+            rules = self._read_tags(db)
             total = db.execute(query+"SELECT count(*) FROM history"+where,args).fetchone()[0]
             rows = db.execute(query+"SELECT * FROM history"+where+" ORDER BY saved_at DESC,id DESC LIMIT ? OFFSET ?",
                               args+[limit,offset]).fetchall()
-        return {"items":[self.history_row(row) for row in rows],"total":total,"limit":limit,"offset":offset}
+        return {"items":[self.history_row(row, rules) for row in rows],"total":total,"limit":limit,"offset":offset}
 
     def get_history(self, history_id):
         if not re.fullmatch(r"(?:recording|capture):[A-Za-z0-9_-]{1,80}", history_id):
             raise ValueError("Invalid history identifier")
         with self.connection() as db:
+            rules = self._read_tags(db)
             row = db.execute("WITH history AS ("+self.history_query()+") SELECT * FROM history WHERE id=?",
                              (history_id,)).fetchone()
-        return self.history_row(row)
+        return self.history_row(row, rules)
+
+    def delete_history(self, history_id, actor, data_dir=None, recordings_dir=None):
+        import shutil
+        if not re.fullmatch(r"(?:recording|capture):[A-Za-z0-9_-]{1,80}", history_id):
+            raise ValueError("Invalid history identifier")
+        kind, item_id = history_id.split(":", 1)
+        now = time.time()
+        if kind == "capture":
+            with self.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                old = db.execute("SELECT id FROM capture_history WHERE id=?", (item_id,)).fetchone()
+                if old is None:
+                    raise KeyError(history_id)
+                db.execute("DELETE FROM capture_history WHERE id=?", (item_id,))
+                self.event(db, "capture.deleted", {"capture_id": item_id, "actor": actor})
+            return {"deleted": True, "id": history_id, "kind": "capture"}
+        file_path = None
+        session_id = None
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM recordings WHERE id=?", (item_id,)).fetchone()
+            if row is None:
+                raise KeyError(history_id)
+            file_path = row["path"]
+            session_id = row["session_id"]
+            queued = db.execute("SELECT id FROM jobs WHERE (recording_id=? OR session_id=?) AND state IN ('queued','awaiting_retry','waiting_for_device')",
+                (item_id, session_id)).fetchall()
+            for job in queued:
+                db.execute("UPDATE jobs SET state='cancelled',error='Recording deleted',updated_at=? WHERE id=?", (now, job["id"]))
+                self.event(db, "job.cancelled", {"job_id": job["id"], "reason": "recording_deleted"})
+            db.execute("UPDATE recordings SET trashed_at=?,machine_text=NULL,edited_text=NULL,title=NULL,audio_available=0,version=version+1 WHERE id=?",
+                (now, item_id))
+            self.event(db, "recording.deleted", {"recording_id": item_id, "actor": actor})
+        # Remove local audio and transcript files safely within configured roots.
+        allowed_roots = [Path(r).resolve() for r in (recordings_dir, data_dir) if r]
+        if file_path and allowed_roots:
+            try:
+                target = Path(file_path).resolve()
+                if target.is_file() and any(target.is_relative_to(root) for root in allowed_roots):
+                    target.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if data_dir:
+            try:
+                tdir = (Path(data_dir) / "transcripts" / item_id).resolve()
+                if tdir.is_dir() and tdir.is_relative_to((Path(data_dir) / "transcripts").resolve()):
+                    shutil.rmtree(tdir, ignore_errors=True)
+            except OSError:
+                pass
+        return {"deleted": True, "id": history_id, "kind": "recording", "recording_id": item_id, "session_id": session_id}
 
     def index(self, data, transcript=None):
         now = time.time()
@@ -535,8 +702,10 @@ class Store:
                 raise ValueError("Audio changed during transcription; result was not published")
             db.execute("INSERT INTO revisions(recording_id,machine_text,edited_text,actor,created_at) VALUES(?,?,?,?,?)",
                        (row["id"],row["machine_text"],row["edited_text"],"whisper",time.time()))
-            db.execute("UPDATE recordings SET machine_text=?,model=?,language=?,version=version+1 WHERE id=?",
-                       (text,model,language,row["id"]))
+            rules = self._read_tags(db)
+            merged_tags = self.merge_auto_tags(self._parse_tags_json(row["tags"]), text, rules)
+            db.execute("UPDATE recordings SET machine_text=?,model=?,language=?,tags=?,version=version+1 WHERE id=?",
+                       (text,model,language,json.dumps(merged_tags),row["id"]))
             db.execute("UPDATE jobs SET state='completed',error=NULL,updated_at=? WHERE id=?",(time.time(),job["id"]))
             updated = db.execute("SELECT * FROM recordings WHERE id=?", (row["id"],)).fetchone()
             reference = self.decode(updated, self.reference_destinations(db))["session_reference"]

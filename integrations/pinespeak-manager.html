@@ -15,30 +15,43 @@ body.pinespeak-manager .pinespeak-overlay[hidden]{display:none}
 body.pinespeak-manager .pinespeak-popup{width:100%;height:100%;max-width:none;max-height:none;min-height:0;border:0;border-radius:0;box-shadow:none;overflow:hidden}
 body.pinespeak-manager .pinespeak-body{display:grid;grid-template-columns:minmax(220px,32%) minmax(0,1fr);flex:1 1 0;height:100%;min-height:0;overflow:hidden;border-top:0}
 body.pinespeak-manager .pinespeak-library{display:flex;flex-direction:column;min-height:0;overflow:hidden;border-right:1px solid #294239}
-body.pinespeak-manager .pinespeak-head{padding:13px 12px 10px;border-bottom:0}
-body.pinespeak-manager .pinespeak-title{font-size:17px}
-body.pinespeak-manager .pinespeak-search{padding:0 12px 8px}
-body.pinespeak-manager .pinespeak-tabs{padding:0 12px 9px}
-body.pinespeak-manager .pinespeak-history-note{padding:0 12px 8px}
-body.pinespeak-manager .pinespeak-list{max-height:none;min-height:0;flex:1 1 0;overflow:auto;overscroll-behavior:contain;border-top:1px solid #294239}
+body.pinespeak-manager .pinespeak-list{max-height:none;min-height:0;flex:1 1 0;overflow:auto;overscroll-behavior:contain}
 body.pinespeak-manager .pinespeak-main{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
-body.pinespeak-manager .pinespeak-main-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:12px 16px 0;flex:0 0 auto}
-body.pinespeak-manager .pinespeak-main-status{min-width:0;flex:1}
+body.pinespeak-manager .pinespeak-main> :not(.pinespeak-detail){flex:0 0 auto}
+body.pinespeak-manager .pinespeak-head{display:flex;align-items:center;gap:10px;padding:10px 16px}
+body.pinespeak-manager .pinespeak-title{font-size:17px;flex:0 0 auto}
+body.pinespeak-manager .pinespeak-search{flex:1 1 auto;min-width:140px;padding:0;display:flex;align-items:center;gap:6px}
+body.pinespeak-manager .pinespeak-search input{flex:1 1 auto;min-width:0;padding:6px 10px;font-size:12px}
+body.pinespeak-manager .pinespeak-tag-add{padding:5px 9px;font-size:11px;white-space:nowrap;background:#1e3a2d;border-color:#4b7a62;color:#c9f0db}
+body.pinespeak-manager .pinespeak-main-top{display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,44%);gap:10px;align-items:start;padding:8px 16px 6px}
+body.pinespeak-manager .pinespeak-main-top-left{min-width:0}
 body.pinespeak-manager .pinespeak-presence{padding:0}
 body.pinespeak-manager .pinespeak-native-status{padding:3px 0 0}
-body.pinespeak-manager .pinespeak-tools{padding:8px 16px 10px;border-bottom:1px solid #294239;flex:0 0 auto}
-body.pinespeak-manager .pinespeak-notice{margin:8px 16px 0;flex:0 0 auto}
-body.pinespeak-manager .pinespeak-detail{flex:1 1 0;min-height:0;overflow:auto;padding:16px;overscroll-behavior:contain}
+body.pinespeak-manager .pinespeak-tools{padding:8px 0 0}
+body.pinespeak-manager .pinespeak-tag-tray{display:flex;flex-wrap:wrap;align-items:center;align-content:flex-start;gap:5px;min-height:66px;max-height:92px;overflow:auto;padding:7px 8px;border:1px solid #294239;border-radius:8px;background:#0f1d18}
+body.pinespeak-manager .pinespeak-tag-empty{color:#7da18d;font-size:11px;line-height:1.35}
+body.pinespeak-manager .pinespeak-tag-bubble{display:inline-flex;align-items:center;gap:2px;max-width:100%;border:1px solid #3c6551;border-radius:999px;background:#183026;color:#d6efe1;overflow:hidden}
+body.pinespeak-manager .pinespeak-tag-bubble.is-active{background:#2d5d45;border-color:#7fd4a8;color:#f3fff8}
+body.pinespeak-manager .pinespeak-tag-label{border:0!important;background:transparent!important;padding:3px 6px 3px 9px!important;font-size:11px;line-height:1.2;color:inherit;cursor:pointer}
+body.pinespeak-manager .pinespeak-tag-remove{border:0!important;background:transparent!important;padding:2px 7px 2px 3px!important;font-size:13px;line-height:1;color:#99bda9;cursor:pointer}
+body.pinespeak-manager .pinespeak-tag-remove:hover{color:#ffb9ad!important;background:transparent!important}
+body.pinespeak-manager .pinespeak-tag-copyall{padding:3px 8px!important;font-size:11px;border-radius:999px!important;background:#24523b!important;border-color:#6cb68f!important;color:#e6fff1}
+body.pinespeak-manager .pinespeak-item-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+body.pinespeak-manager .pinespeak-item-tag{display:inline-flex;align-items:center;padding:1px 6px;border:1px solid #3a614e;border-radius:999px;background:#162d23;color:#9fe0be;font-size:10px;line-height:1.3}
+body.pinespeak-manager .pinespeak-notice{margin-left:16px;margin-right:16px}
+body.pinespeak-manager .pinespeak-tabs{padding:4px 16px 9px}
+body.pinespeak-manager .pinespeak-history-note{padding:0 16px 8px}
+body.pinespeak-manager .pinespeak-detail{flex:1 1 0;min-height:0;overflow:auto;padding:16px;border-top:1px solid #294239;overscroll-behavior:contain}
 body.pinespeak-manager .pinespeak-text{height:220px;min-height:140px;flex:1 0 140px}
-body.pinespeak-manager .pinespeak-foot{padding:9px 16px;flex:0 0 auto}
+body.pinespeak-manager .pinespeak-foot{padding:9px 16px}
 @media(max-width:620px){
- body.pinespeak-manager .pinespeak-body{grid-template-columns:minmax(170px,38%) minmax(0,1fr)}
+ body.pinespeak-manager .pinespeak-body{grid-template-columns:minmax(160px,38%) minmax(0,1fr)}
  body.pinespeak-manager .pinespeak-detail{padding:10px}
- body.pinespeak-manager .pinespeak-head{padding:9px 10px 7px}
- body.pinespeak-manager .pinespeak-search,body.pinespeak-manager .pinespeak-tabs,body.pinespeak-manager .pinespeak-history-note{padding-left:10px;padding-right:10px}
- body.pinespeak-manager .pinespeak-main-head{padding:9px 12px 0}
- body.pinespeak-manager .pinespeak-tools{padding:7px 12px 8px}
- body.pinespeak-manager .pinespeak-notice{margin:6px 12px 0}
+ body.pinespeak-manager .pinespeak-head{padding:8px 12px;flex-wrap:wrap}
+ body.pinespeak-manager .pinespeak-main-top{grid-template-columns:1fr;padding:6px 12px}
+ body.pinespeak-manager .pinespeak-tag-tray{min-height:36px;max-height:70px}
+ body.pinespeak-manager .pinespeak-tabs,body.pinespeak-manager .pinespeak-history-note{padding-left:12px;padding-right:12px}
+ body.pinespeak-manager .pinespeak-notice{margin-left:12px;margin-right:12px}
  body.pinespeak-manager .pinespeak-foot{padding:7px 12px}
 }
 @media(max-width:440px){
@@ -49,13 +62,11 @@ body.pinespeak-manager .pinespeak-foot{padding:9px 16px;flex:0 0 auto}
  body.pinespeak-manager .pinespeak-detail{overflow:visible;overscroll-behavior:auto}
 }
 @media(max-height:540px){
- body.pinespeak-manager .pinespeak-head{padding:7px 10px 5px}
+ body.pinespeak-manager .pinespeak-head{padding:6px 12px}
+ body.pinespeak-manager .pinespeak-tools{padding-top:5px;padding-bottom:5px}
  body.pinespeak-manager .pinespeak-search{padding-bottom:5px}
  body.pinespeak-manager .pinespeak-search input{padding:5px 7px}
- body.pinespeak-manager .pinespeak-tabs{padding-bottom:5px;gap:4px}
- body.pinespeak-manager .pinespeak-tabs button{padding:3px 7px;font-size:11px}
- body.pinespeak-manager .pinespeak-main-head{padding-top:7px}
- body.pinespeak-manager .pinespeak-tools{padding-top:5px;padding-bottom:6px}
+ body.pinespeak-manager .pinespeak-tabs{padding-bottom:5px}
  body.pinespeak-manager .pinespeak-text{min-height:90px;flex-basis:90px}
  body.pinespeak-manager .pinespeak-foot{padding:5px 12px;font-size:10px}
 }

@@ -1,6 +1,7 @@
 """One process owns discovery and job execution; SQLite persists every work item."""
 from . import away as away_metadata
 import asyncio
+import base64
 import copy
 import hashlib
 import json
@@ -12,6 +13,108 @@ from .adapters import Clip,Whisper,session_id
 from .media import Media,atomic_json,digest_file
 
 log=logging.getLogger("pinespeak.worker")
+
+
+class LocalAsrCoordinator:
+    """Fastest-wins coordinator between active desktop local ASR (e.g. Handy Parakeet V3) and Spark Whisper."""
+    TTL_SECONDS = 30.0
+    MAX_AUDIO_BYTES = 16 * 1024 * 1024
+
+    def __init__(self):
+        self.workers = {}
+        self.pending = {}
+        self.spark_ms_per_sec = 450.0
+
+    def _prune(self):
+        cutoff = time.time() - self.TTL_SECONDS
+        for key in [k for k, v in self.workers.items() if v["updated_at"] < cutoff]:
+            self.workers.pop(key, None)
+
+    def register(self, client_hash, available, model=None, ms_per_audio_sec=None):
+        self._prune()
+        if not available:
+            self.workers.pop(client_hash, None)
+            return {"ok": True, "available": False}
+        prev = self.workers.get(client_hash)
+        speed = float(ms_per_audio_sec) if (isinstance(ms_per_audio_sec, (int, float)) and ms_per_audio_sec > 0) else (prev["ms_per_audio_sec"] if prev else 250.0)
+        self.workers[client_hash] = {
+            "available": True,
+            "model": str(model or "handy/local")[:120],
+            "ms_per_audio_sec": speed,
+            "updated_at": time.time(),
+        }
+        return {"ok": True, "available": True, "spark_ms_per_sec": round(self.spark_ms_per_sec, 1)}
+
+    def best_worker(self, preferred_hash=None):
+        self._prune()
+        if preferred_hash and preferred_hash in self.workers:
+            return preferred_hash, self.workers[preferred_hash]
+        if not self.workers:
+            return None, None
+        best = min(self.workers.items(), key=lambda kv: kv[1]["ms_per_audio_sec"])
+        return best[0], best[1]
+
+    def offer(self, job_id, recording_id, audio_bytes, duration, preferred_hash=None):
+        if len(audio_bytes) > self.MAX_AUDIO_BYTES:
+            return None
+        entry = {
+            "job_id": job_id,
+            "recording_id": recording_id,
+            "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+            "duration": float(duration or 0.0),
+            "preferred_hash": preferred_hash,
+            "claimed_by": set(),
+            "done": asyncio.Event(),
+            "result": None,
+            "created_at": time.time(),
+        }
+        self.pending[job_id] = entry
+        return entry
+
+    def release(self, job_id):
+        self.pending.pop(job_id, None)
+
+    def poll(self, client_hash):
+        self._prune()
+        w = self.workers.get(client_hash)
+        if w:
+            w["updated_at"] = time.time()
+        for entry in list(self.pending.values()):
+            if entry["done"].is_set() or client_hash in entry["claimed_by"]:
+                continue
+            pref = entry.get("preferred_hash")
+            if pref and pref != client_hash and pref in self.workers and (time.time() - entry["created_at"]) < 0.8:
+                continue
+            entry["claimed_by"].add(client_hash)
+            return {
+                "job_id": entry["job_id"],
+                "recording_id": entry["recording_id"],
+                "audio_b64": entry["audio_b64"],
+                "duration": entry["duration"],
+            }
+        return {"job_id": None}
+
+    def submit(self, client_hash, job_id, recording_id, text, model, elapsed_ms=0.0, ms_per_audio_sec=None):
+        w = self.workers.get(client_hash)
+        if w and isinstance(ms_per_audio_sec, (int, float)) and ms_per_audio_sec > 0:
+            w["ms_per_audio_sec"] = round(w["ms_per_audio_sec"] * 0.5 + float(ms_per_audio_sec) * 0.5, 1)
+            w["updated_at"] = time.time()
+        entry = self.pending.get(job_id)
+        if not entry or entry["recording_id"] != recording_id or entry["done"].is_set():
+            return {"accepted": False}
+        entry["result"] = {
+            "text": str(text or ""),
+            "model": str(model or "handy/local")[:120],
+            "elapsed_ms": float(elapsed_ms or 0.0),
+            "source": "local_asr",
+        }
+        entry["done"].set()
+        return {"accepted": True}
+
+    def note_spark_speed(self, elapsed_ms, duration):
+        if duration and duration > 0.25 and elapsed_ms > 0:
+            rate = elapsed_ms / max(0.25, float(duration))
+            self.spark_ms_per_sec = round(self.spark_ms_per_sec * 0.6 + rate * 0.4, 1)
 
 def transient_provider_error(error):
     """Retry transport/service outages; malformed input and source errors stay finite."""
@@ -27,6 +130,7 @@ class Worker:
         self.config,self.store=config,store
         self.media=Media(config,store)
         self.clip,self.whisper=Clip(config.clip_url,self.media.resume_file),Whisper(config)
+        self.local_asr=LocalAsrCoordinator()
         self.status={"state":"unknown"}
         self.error=None
         self.last_seen=None
@@ -363,12 +467,65 @@ class Worker:
                 if artifact.exists():
                     result=json.loads(artifact.read_text())
                 else:
-                    result=await self.whisper.transcribe(path,
-                        lambda:self.store.transition(job["id"],"transcribing"))
+                    preferred_hash=None
+                    btn=getattr(self,"button_link",None)
+                    if btn:
+                        if btn.active and btn.current:
+                            preferred_hash=btn.instance_hash(btn.current["client_instance"])
+                        elif isinstance(btn.history_recipient,dict):
+                            preferred_hash=btn.history_recipient.get("client_hash")
+                    worker_hash,worker_info=self.local_asr.best_worker(preferred_hash)
+                    duration=float(row.get("duration") or 0.0)
+                    local_entry=None
+                    if worker_info:
+                        try:
+                            audio_bytes=await asyncio.to_thread(path.read_bytes)
+                            local_entry=self.local_asr.offer(job["id"],row["id"],audio_bytes,duration,worker_hash)
+                        except Exception:
+                            local_entry=None
+                    provider_result=None
+                    used_model=self.config.model
+                    try:
+                        if local_entry is not None:
+                            self.store.transition(job["id"],"transcribing")
+                            local_faster=worker_info["ms_per_audio_sec"]<=self.local_asr.spark_ms_per_sec*1.15
+                            if local_faster:
+                                head_start=min(2.0,max(0.75,duration*0.4 if duration>0 else 1.2))
+                                try:
+                                    await asyncio.wait_for(local_entry["done"].wait(),timeout=head_start)
+                                except asyncio.TimeoutError:
+                                    pass
+                            if local_entry["done"].is_set() and local_entry["result"] is not None:
+                                provider_result=local_entry["result"]
+                                used_model=provider_result["model"]
+                            else:
+                                # Race local Handy/Parakeet vs Spark Whisper: fastest wins!
+                                t_spark=time.perf_counter()
+                                spark_task=asyncio.create_task(self.whisper.transcribe(path))
+                                local_task=asyncio.create_task(local_entry["done"].wait())
+                                done_tasks,pending_tasks=await asyncio.wait(
+                                    [spark_task,local_task],return_when=asyncio.FIRST_COMPLETED
+                                )
+                                for pt in pending_tasks:
+                                    pt.cancel()
+                                if local_task in done_tasks and local_entry["result"] is not None:
+                                    provider_result=local_entry["result"]
+                                    used_model=provider_result["model"]
+                                else:
+                                    provider_result=await spark_task
+                                    self.local_asr.note_spark_speed((time.perf_counter()-t_spark)*1000.0,duration)
+                        else:
+                            t_spark=time.perf_counter()
+                            provider_result=await self.whisper.transcribe(path,
+                                lambda:self.store.transition(job["id"],"transcribing"))
+                            self.local_asr.note_spark_speed((time.perf_counter()-t_spark)*1000.0,duration)
+                    finally:
+                        if local_entry is not None:
+                            self.local_asr.release(job["id"])
                     if await asyncio.to_thread(digest_file,path)!=row["digest"]:
                         raise ValueError("Recording changed during transcription")
-                    result={"text":result["text"],"provider_response":result,"digest":row["digest"],
-                            "model":self.config.model,"language":self.config.language}
+                    result={"text":provider_result["text"],"provider_response":provider_result,"digest":row["digest"],
+                            "model":used_model,"language":self.config.language}
                     await asyncio.to_thread(atomic_json,artifact,result)
                 if result.get("digest")!=row["digest"]:
                     raise ValueError("Saved result belongs to another audio revision")

@@ -6,7 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI,HTTPException,Request,Depends,Query,Path as RoutePath
+from fastapi import FastAPI,HTTPException,Request,Depends,Query,Body,Path as RoutePath
 from fastapi.responses import FileResponse,HTMLResponse,StreamingResponse,JSONResponse,Response
 from pydantic import BaseModel,Field,ConfigDict,field_validator,StrictBool
 from .config import Config
@@ -52,10 +52,48 @@ class ButtonStart(BaseModel):
     client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
     silence_seconds: float=Field(default=1.5,ge=.02,le=4,allow_inf_nan=False,strict=True)
 
+class SavedTags(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    tags: list[str]=Field(default_factory=list,max_length=60)
+
+class HistoryTags(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    tags: list[str]=Field(default_factory=list,max_length=60)
+    add_to_rules: bool=True
+
 class HistoryWakePoll(BaseModel):
     model_config=ConfigDict(extra="forbid")
     client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
     observer_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+
+class ButtonClaim(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+
+class ButtonStop(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    keep_wanted: bool=False
+
+class LocalAsrRegister(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+    available: bool=True
+    model: str|None=Field(default=None,max_length=120)
+    ms_per_audio_sec: float|None=Field(default=None,gt=0,le=60000)
+
+class LocalAsrPoll(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+
+class LocalAsrSubmit(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
+    job_id: str=Field(min_length=1,max_length=80)
+    recording_id: str=Field(min_length=1,max_length=80)
+    text: str=Field(max_length=200000)
+    model: str|None=Field(default=None,max_length=120)
+    elapsed_ms: float|None=Field(default=0.0,ge=0)
+    ms_per_audio_sec: float|None=Field(default=None,gt=0,le=60000)
 
 class LiveSettings(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -231,6 +269,14 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                 "client":client,"providers":[{"id":"whisper.cpp","models":[config.model],
                   "streaming":False,"cancellation":False,"timestamps":False}]}
 
+    @app.get(BASE+"/tags")
+    def get_tags(client=read):
+        return {"tags":store.get_tags()}
+
+    @app.post(BASE+"/tags")
+    def save_tags(req:SavedTags,client=write):
+        return {"tags":store.set_tags(req.tags)}
+
     @app.get(BASE+"/history")
     def history(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),
                 q:str=Query("",max_length=500),client=read):
@@ -242,6 +288,22 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         if row is None:
             raise HTTPException(404,"History entry not found")
         return row
+
+    @app.post(BASE+"/history/{history_id}/delete")
+    def delete_history_entry(history_id:str=RoutePath(pattern=r"^(recording|capture):[A-Za-z0-9_-]{1,80}$"),client=write):
+        try:
+            return store.delete_history(history_id,client["name"],config.data_dir,config.recordings_dir)
+        except KeyError:
+            raise HTTPException(404,"History entry not found")
+        except StoreConflict as exc:
+            raise HTTPException(409,str(exc)) from exc
+
+    @app.post(BASE+"/history/{history_id}/tags")
+    def set_history_entry_tags(req:HistoryTags,history_id:str=RoutePath(pattern=r"^(recording|capture):[A-Za-z0-9_-]{1,80}$"),client=write):
+        try:
+            return store.set_history_tags(history_id,req.tags,add_to_rules=req.add_to_rules)
+        except KeyError:
+            raise HTTPException(404,"History entry not found")
 
     @app.get(BASE+"/entries")
     @app.get(BASE+"/transcripts")
@@ -588,6 +650,38 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         except (LiveError,PermissionError,KeyError) as exc:
             live_failure(exc)
 
+    @app.post(BASE+"/button-link/claim")
+    async def button_claim(req:ButtonClaim,client=passive_device):
+        try:
+            return await button.claim(button_owner(client,True),req.client_instance)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+
+    @app.post(BASE+"/local-asr/register")
+    def local_asr_register(req:LocalAsrRegister,client=passive_device):
+        return worker.local_asr.register(
+            button.instance_hash(req.client_instance),
+            req.available,
+            model=req.model,
+            ms_per_audio_sec=req.ms_per_audio_sec,
+        )
+
+    @app.post(BASE+"/local-asr/poll")
+    def local_asr_poll(req:LocalAsrPoll,client=passive_device):
+        return worker.local_asr.poll(button.instance_hash(req.client_instance))
+
+    @app.post(BASE+"/local-asr/submit")
+    def local_asr_submit(req:LocalAsrSubmit,client=passive_device):
+        return worker.local_asr.submit(
+            button.instance_hash(req.client_instance),
+            req.job_id,
+            req.recording_id,
+            req.text,
+            req.model,
+            elapsed_ms=req.elapsed_ms,
+            ms_per_audio_sec=req.ms_per_audio_sec,
+        )
+
     @app.post(BASE+"/button-link/start")
     async def button_start(req:ButtonStart,client=device):
         actor=button_owner(client,True)
@@ -611,9 +705,9 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             live_failure(exc)
 
     @app.post(BASE+"/button-link/{lease_id}/stop")
-    async def button_stop(lease_id:str,client=device):
+    async def button_stop(lease_id:str,req:ButtonStop|None=Body(default=None),client=device):
         try:
-            return await button.stop(lease_id,button_owner(client,True))
+            return await button.stop(lease_id,button_owner(client,True),keep_wanted=bool(req and req.keep_wanted))
         except (LiveError,PermissionError,KeyError) as exc:
             live_failure(exc)
 

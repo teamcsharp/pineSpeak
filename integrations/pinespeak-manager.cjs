@@ -3,8 +3,8 @@ const fs=require('node:fs'),path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {randomUUID}=require('node:crypto');
 const ID='[A-Za-z0-9_-]{1,80}';
-const GET=new RegExp('^/api/pinespeak/(?:status|entries|sessions|jobs|destinations|history|entries/'+ID+'|extract/'+ID+'|deliveries/'+ID+'|history/(?:recording|capture):'+ID+')$');
-const POST=new RegExp('^/api/pinespeak/(?:sync|extract/latest|jobs/transcribe|jobs/'+ID+'/(?:retry|cancel)|sessions/'+ID+'/sync|entries/'+ID+'/(?:transcript|session-reference|trash|restore)|deliveries|devices/Clip_B1FB/record/(?:start|stop)|devices/Clip_B1FB/sessions/[0-9]{14}/delete)$');
+const GET=new RegExp('^/api/pinespeak/(?:status|entries|sessions|jobs|destinations|history|tags|entries/'+ID+'|extract/'+ID+'|deliveries/'+ID+'|history/(?:recording|capture):'+ID+')$');
+const POST=new RegExp('^/api/pinespeak/(?:sync|tags|extract/latest|jobs/transcribe|jobs/'+ID+'/(?:retry|cancel)|sessions/'+ID+'/sync|entries/'+ID+'/(?:transcript|session-reference|trash|restore)|history/(?:recording|capture):'+ID+'/tags|deliveries|devices/Clip_B1FB/record/(?:start|stop)|devices/Clip_B1FB/sessions/[0-9]{14}/delete)$');
 function routeFor(method,value){
   if(typeof value!=='string'||value.length>3000||!value.startsWith('/api/pinespeak/')||
       /[\\#\x00-\x20]/.test(value)||/%(?:2f|5c|2e)/i.test(value.split('?')[0])||value.split('?')[0].includes('/../')||value.split('?')[0].includes('/./'))
@@ -129,6 +129,12 @@ function install({ipcMain,BrowserWindow,app,getScreen,getWindow,userData,get,pos
       win=created;generation++;rendererReady=false;paintReady=false;restoreMaximized=saved.maximized===true;
       created.setMenuBarVisibility?.(false);
       created.webContents.setWindowOpenHandler?.(()=>({action:'deny'}));
+      created.webContents.on?.('before-input-event',(event,input)=>{
+        if(input.type==='keyDown'&&input.key==='F5'&&!input.control&&!input.alt&&!input.meta){
+          event.preventDefault();
+          if(!input.isAutoRepeat&&!created.isDestroyed())created.webContents.reloadIgnoringCache?.();
+        }
+      });
       created.webContents.on('will-navigate',(event,url)=>{if(url!==sourceURL)event.preventDefault();});
       created.webContents.on('will-redirect',event=>event.preventDefault());
       created.webContents.on('will-attach-webview',event=>event.preventDefault());

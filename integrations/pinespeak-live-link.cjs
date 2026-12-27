@@ -52,12 +52,59 @@ function child(command,args,input,timeout=5000,signal) {
 }
 function makeNative({userData,source,platform=process.platform,run=child}) {
   let executable=null,preparing=null;const requests=new Set();
+  let daemon=null,daemonBuf='',daemonPending=null,daemonChain=Promise.resolve();
   const frameworks=['Framework64','Framework'].map(name=>path.join(process.env.WINDIR||'C:\\Windows','Microsoft.NET',name,'v4.0.30319'));
   const framework=frameworks.find(dir=>fs.existsSync(path.join(dir,'csc.exe')));
+  function killDaemon(reason='Native helper restarted.'){
+    const proc=daemon;daemon=null;daemonBuf='';
+    const pending=daemonPending;daemonPending=null;
+    if(pending)pending.reject(Error(reason));
+    if(proc)try{proc.kill();}catch{}
+  }
+  function ensureDaemon(){
+    if(run!==child||!executable)return null;
+    if(daemon&&!daemon.killed&&daemon.exitCode===null)return daemon;
+    const proc=spawn(executable,['--daemon'],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+    daemon=proc;daemonBuf='';
+    proc.stdout.on('data',chunk=>{
+      if(daemon!==proc)return;
+      daemonBuf+=chunk.toString('utf8');
+      let nl;
+      while((nl=daemonBuf.indexOf('\n'))>=0){
+        const line=daemonBuf.slice(0,nl).trim();daemonBuf=daemonBuf.slice(nl+1);
+        if(!line)continue;
+        const pending=daemonPending;daemonPending=null;
+        if(pending)pending.resolve(line);
+      }
+      if(daemonBuf.length>300000)killDaemon('Native output overflow.');
+    });
+    proc.on('error',()=>{if(daemon===proc)killDaemon('Native text helper could not start.');});
+    proc.on('close',()=>{if(daemon===proc)killDaemon('Native text helper exited.');});
+    proc.stdin.on('error',()=>{if(daemon===proc)killDaemon('Native text helper pipe closed.');});
+    return proc;
+  }
+  function daemonRequest(payload,timeout,signal){
+    const task=daemonChain.then(()=>new Promise((resolve,reject)=>{
+      if(signal?.aborted)return reject(Error('Native request cancelled.'));
+      const proc=ensureDaemon();
+      if(!proc)return reject(Error('Native daemon unavailable.'));
+      let done=false;
+      const timer=setTimeout(()=>{if(!done){done=true;killDaemon('Native text helper timed out.');reject(Error('Native text helper timed out.'));}},timeout);
+      const onAbort=()=>{if(!done){done=true;clearTimeout(timer);killDaemon('Native request cancelled.');reject(Error('Native request cancelled.'));}};
+      signal?.addEventListener('abort',onAbort,{once:true});
+      daemonPending={
+        resolve:val=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);resolve(val);},
+        reject:err=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);reject(err);}
+      };
+      try{proc.stdin.write(payload);}catch{if(!done){done=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);killDaemon('Native write failed.');reject(Error('Native write failed.'));}}
+    }));
+    daemonChain=task.catch(()=>{});
+    return task;
+  }
   function capability(){return {supported:platform==='win32'&&!!framework&&fs.existsSync(source),
     reason:platform!=='win32'?'Live link text insertion currently supports Windows.':!framework?'The Windows .NET compiler is unavailable.':!fs.existsSync(source)?'The Live link native helper is missing.':''};}
   async function prepare(){
-    if(executable)return;
+    if(executable){ensureDaemon();return;}
     if(preparing)return preparing;
     const support=capability();if(!support.supported)throw Error(support.reason);
     preparing=(async()=>{
@@ -74,6 +121,7 @@ function makeNative({userData,source,platform=process.platform,run=child}) {
       const check=JSON.parse(await run(exe,[],JSON.stringify({op:'selftest'})+'\n',3000));
       if(!check.ok||!check.rejects_newline||check.focus_policy_passed!==true||check.paste_policy_passed!==true)throw Error('Native text helper did not pass its self-check.');
       executable=exe;
+      ensureDaemon();
     })().finally(()=>{preparing=null;});
     return preparing;
   }
@@ -83,12 +131,24 @@ function makeNative({userData,source,platform=process.platform,run=child}) {
     if(signal?.aborted)throw Error('Native request cancelled.');
     const abort=new AbortController(),revoke=()=>abort.abort();requests.add(abort);
     signal?.addEventListener('abort',revoke,{once:true});
-    try{return JSON.parse(await run(executable,[],JSON.stringify(body)+'\n',body.op==='paste'?8000:2000,abort.signal));}
-    finally{signal?.removeEventListener('abort',revoke);requests.delete(abort);}
+    const payload=JSON.stringify(body)+'\n',timeout=body.op==='paste'?8000:body.op==='probe_paste'?5000:2000;
+    try{
+      let raw;
+      if(run===child){
+        try{raw=await daemonRequest(payload,timeout,abort.signal);}
+        catch(err){
+          if(abort.signal.aborted)throw err;
+          raw=await run(executable,[],payload,Math.max(timeout,5000),abort.signal);
+        }
+      }else{
+        raw=await run(executable,[],payload,timeout,abort.signal);
+      }
+      return JSON.parse(raw);
+    }finally{signal?.removeEventListener('abort',revoke);requests.delete(abort);}
   }
-  return {capability,prepare,probe:options=>request({op:'probe'},options?.signal),insert:(target,text,options)=>request({op:'insert',target,text},options?.signal),
+  return {capability,prepare,universalButtonPaste:true,probe:options=>request({op:options?.paste?'probe_paste':'probe'},options?.signal),insert:(target,text,options)=>request({op:'insert',target,text},options?.signal),
     paste:(target,text,options)=>request({op:'paste',target,text},options?.signal),
-    cancel:()=>{for(const abort of requests)abort.abort();requests.clear();}};
+    cancel:()=>{for(const abort of requests)abort.abort();requests.clear();killDaemon('Native request cancelled.');}};
 }
 function diagnosticWriter(directory){
   if(typeof directory!=='string'||!directory)return ()=>{};
@@ -126,14 +186,15 @@ function silenceValue(value,fallback=false){
   throw Error('Choose a silence delay from 0.02 to 4 seconds.');
 }
 class LiveLink {
-  constructor({get,post,native,clipboard,notify=()=>{},onTarget=()=>{},onHistory=null,diagnostic=()=>{},clientInstance=crypto.randomUUID(),historyWake=false,rememberHistory=null,readSilence=()=>1.5,writeSilence=()=>{},clock=()=>Date.now(),schedule=setTimeout,cancel=clearTimeout}) {
-    Object.assign(this,{get,post,native,clipboard,notify,onTarget,onHistory,diagnostic,writeSilence,clock,schedule,cancel});
+  constructor({get,post,native,clipboard,notify=()=>{},onTarget=()=>{},onHistory=null,diagnostic=()=>{},clientInstance=crypto.randomUUID(),historyWake=false,rememberHistory=null,getIdleSeconds=null,readSilence=()=>1.5,writeSilence=()=>{},clock=()=>Date.now(),schedule=setTimeout,cancel=clearTimeout}) {
+    Object.assign(this,{get,post,native,clipboard,notify,onTarget,onHistory,diagnostic,getIdleSeconds,writeSilence,clock,schedule,cancel});
     try{this.silenceSeconds=silenceValue(readSilence(),true);}catch{this.silenceSeconds=1.5;}this.settingsChain=Promise.resolve();
     this.enabled=false;this.finishing=false;this.mode=null;this.state='disabled';this.reason='';this.progress='';this.copied=false;this.focusCode='';this.focusReason='';
     this.epoch=0;this.cursor=0;this.lease=null;this.timer=null;this.busyTurn=null;this.uiBlocked=false;this.blockers=new Set();
     this.targets=new Map();this.seen=new Set();this.held=[];this.parts=[];this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.lastFocus=null;
     this.historyGestures=new Set();this.lastFieldPoint=null;this.captureGeneration=0;
-    this.observerInstance=crypto.randomUUID();this.historyWakeEnabled=historyWake===true;this.rememberHistory=rememberHistory;this.historyWakeTimer=null;this.historyWakeBusy=false;this.historyWakeClosed=false;this.historyWakeSerial=0;
+    this.observerInstance=crypto.randomUUID();this.historyWakeEnabled=historyWake===true;this.rememberHistory=rememberHistory;this.historyWakeTimer=null;this.historyWakeBusy=false;this.historyWakeClosed=false;this.historyWakeSerial=0;this.claimBusy=false;this.lastClaimAt=0;this.activateBusy=false;this.lastActivateSyncAt=0;
+    this.isServerRecipient=null;this.userWasIdle=false;this.transferredAwayAt=0;this.presenceTimer=null;this.presenceClosed=false;
     this.historyWarning='';this.clientInstance=clientInstance;this.buttonFocus=null;this.buttonActive=false;this.buttonRecording=false;
     this.buttonReceiptUntil=0;this.buttonWatchState='armed';this.nativeReady=true;
     this.heartbeatTimer=null;this.heartbeatBusyTurn=null;this.leaseExpiresAt=0;this.buttonPollFailedAt=null;this.lastCopiedButtonOrder=0;this.deliveryDiagnostic=null;
@@ -171,10 +232,16 @@ class LiveLink {
     if(!this.native.capability().supported||typeof this.native.paste!=='function')
       return fail('insertion_unavailable','Text insertion is unavailable here. Use the Copy icon instead.');
     let first;
-    try{await this.native.prepare();check();first=await this.native.probe({signal});}
-    catch{check();return fail('no_text_field','Select an editable text field, then click the card again, or use Copy.');}
+    try{await this.native.prepare();check();first=await this.native.probe({signal,paste:true});}
+    catch(err){
+      check();
+      const msg=String(err?.message||'');
+      const code=/timed out/i.test(msg)?'probe_timeout':/cancelled/i.test(msg)?'probe_cancelled':/self-check/i.test(msg)?'probe_selftest':/could not start/i.test(msg)?'probe_spawn':/exited|closed|failed/i.test(msg)?'probe_exit':'probe_error';
+      this.trace('history_paste_blocked',{reason:code});
+      return fail('no_text_field','Select an editable text field, then click the card again, or use Copy.');
+    }
     check();
-    if(!valid(first))return fail('no_text_field','Select an editable text field, then click the card again, or use Copy.');
+    if(!valid(first)){this.trace('history_paste_blocked',{reason:String(first?.code||'no_text_field')});return fail('no_text_field','Select an editable text field, then click the card again, or use Copy.');}
     let item;
     try{item=await this.get('/api/pinespeak/history/'+encodeURIComponent(id));}
     catch{check();return fail('transcript_unavailable','This transcript could not be loaded. Try again when PineSpeak is available.');}
@@ -189,11 +256,13 @@ class LiveLink {
     if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text))
       return fail('invalid_text','This transcript contains unsupported control characters. Use the Copy icon.');
     let latest;
-    try{latest=await this.native.probe({signal});}
-    catch{check();return fail('focus_changed','The text field changed or became unavailable. Select it again, or use Copy.');}
+    try{latest=await this.native.probe({signal,paste:true});}
+    catch{check();this.trace('history_paste_blocked',{reason:'reprobe_error'});return fail('focus_changed','The text field changed or became unavailable. Select it again, or use Copy.');}
     check();
-    if(!valid(latest)||latest.target!==first.target)
+    if(!valid(latest)||latest.target!==first.target){
+      this.trace('history_paste_blocked',{reason:valid(latest)?'focus_changed':String(latest?.code||'focus_changed')});
       return fail('focus_changed','The text field changed or became unavailable. Select it again, or use Copy.');
+    }
     let result;
     try{result=await this.native.paste(first.target,text,{signal});}
     catch{check();this.trace('history_paste',{chars:text.length,reason:'unconfirmed'});return fail('insertion_unconfirmed','Paste could not be confirmed. Check the text field before trying again.');}
@@ -211,9 +280,16 @@ class LiveLink {
   }
   async probeFocus(){
     const turn=this.epoch;
-    const probe=this.mode==='button'&&!this.nativeReady?{code:'focus_unavailable'}:this.uiBlocked?{code:'pinebox_ui_active'}:
+    let probe=this.mode==='button'&&!this.nativeReady?{code:'focus_unavailable'}:this.uiBlocked?{code:'pinebox_ui_active'}:
       await this.native.probe().catch(()=>({code:'accessibility_provider_error'}));
     if(turn!==this.epoch)return null;
+    if((!probe||!probe.ok||!probe.editable)&&this.mode==='button'&&this.nativeReady&&!this.uiBlocked&&
+      this.native?.universalButtonPaste===true&&typeof this.native.paste==='function'&&
+      !['password_field','modifier_held','no_foreground_window','disabled_field','readonly_field','pinebox_ui_active'].includes(probe?.code)){
+      const fallback=await this.native.probe({paste:true}).catch(()=>null);
+      if(turn!==this.epoch)return null;
+      if(fallback&&fallback.ok&&fallback.editable&&typeof fallback.target==='string'&&fallback.target)probe=fallback;
+    }
     if(probe&&probe.ok&&probe.editable&&typeof probe.target==='string'&&probe.target){
       this.focusCode='';this.focusReason='';
       if(Number.isFinite(probe.point?.x)&&Number.isFinite(probe.point?.y))this.lastFieldPoint={x:probe.point.x,y:probe.point.y};
@@ -273,16 +349,17 @@ class LiveLink {
         const focus=await this.probeFocus();if(turn!==this.epoch)return this.status();
         this.observeButtonFocus(focus);this.buttonWatchState=result.state==='waiting'?'waiting':'armed';
         this.buttonIdle();this.trace('watch_armed');
+        this.isServerRecipient=true;this.userWasIdle=false;this.transferredAwayAt=0;
         if(typeof this.rememberHistory==='function'){this.historyWakeEnabled=true;try{this.rememberHistory();}catch{}this.queueHistoryWake();}
       }
       this.emit();this.queueTick(turn);return this.status();
     }catch(error){if(turn===this.epoch){this.enabled=false;this.mode=mode==='button'?'button':null;this.state='error';this.reason=String(error.message||'Capture could not start.');this.progress='';this.emit();}throw error;}
   }
-  queueTick(turn){this.cancel(this.timer);this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},this.mode==='button'?100:300);}
-  async stop(reason='Live link disabled'){
+  queueTick(turn){this.cancel(this.timer);this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},this.mode==='button'?150:300);}
+  async stop(reason='Live link disabled',options={}){
     ++this.epoch;this.native.cancel?.();const endpoint=this.mode==='button'?BUTTON_BASE:BASE,lease=this.lease;this.lease=null;this.enabled=false;this.reset();this.mode=null;this.state='disabled';this.reason=reason;this.progress='';this.emit();
-    if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(120);
-    if(lease)await this.post(endpoint+'/'+lease+'/stop',{}).catch(()=>{});
+    if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(250);
+    if(lease)await this.post(endpoint+'/'+lease+'/stop',endpoint===BUTTON_BASE&&options?.keepWanted?{keep_wanted:true}:{}).catch(()=>{});
     return this.status();
   }
   async finish(){
@@ -342,10 +419,18 @@ class LiveLink {
     if(!wasWaiting&&active)this.buttonReceipt('waiting','Waiting for Clip','Still armed; reconnects automatically.',3500);
     else if(!this.buttonReceiptUntil)this.buttonIdle();
   }
+  triggerReturnSync(){
+    if(this.native?.universalButtonPaste!==true)return;
+    const now=this.clock();
+    if(this.lastActivateSyncAt&&now-this.lastActivateSyncAt<10000)return;
+    this.lastActivateSyncAt=now;
+    this.post('/api/pinespeak/sync',{}).catch(()=>{});
+  }
   buttonAvailable(){
     const returning=this.buttonWatchState==='waiting';this.buttonWatchState='armed';
     if(returning){
       this.trace('clip_returned',{pending:this.targets.size});
+      this.triggerReturnSync();
       if(this.state==='waiting'){
         this.buttonReceiptUntil=0;this.reason='';this.copied=false;
         if(this.buttonActive){this.state=this.buttonRecording?'listening':'transcribing';this.progress=this.buttonRecording?
@@ -359,14 +444,16 @@ class LiveLink {
     return error?.terminal===true||(code>=400&&code<500&&![408,429].includes(code))||
       /^(?:HTTP\s+)?(?:400|401|403|404|409|410|422)\b/i.test(String(error?.message||''));
   }
-  loseButtonLease(turn){
+  loseButtonLease(turn,reason=''){
     if(turn!==this.epoch||!this.enabled||this.mode!=='button')return;
-    const active=this.buttonActive,lease=this.lease;++this.epoch;this.native.cancel?.();
+    const active=this.buttonActive,lease=this.lease,transferred=reason==='transferred';++this.epoch;this.native.cancel?.();
     this.enabled=false;this.lease=null;this.buttonActive=false;this.buttonRecording=false;this.targets.clear();
     this.cancel(this.timer);this.timer=null;this.cancel(this.heartbeatTimer);this.heartbeatTimer=null;
-    this.state='unavailable';this.progress='';this.reason='Live Link connection lost. Saved recordings remain in History; enable again to link this computer.';
-    if(active)this.buttonReceipt('unavailable','',this.reason,4500);
-    this.trace('lease_closed',{reason:'connection_lost'});this.emit();if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(120);if(lease)this.post(BUTTON_BASE+'/'+lease+'/stop',{}).catch(()=>{});
+    this.state=transferred?'disabled':'unavailable';this.progress='';
+    if(transferred){this.isServerRecipient=false;this.userWasIdle=true;this.transferredAwayAt=this.clock();}
+    this.reason=transferred?'Live Link moved to another computer. Move the mouse or type here to bring it back.':'Live Link connection lost. Saved recordings remain in History; enable again to link this computer.';
+    if(active&&!transferred)this.buttonReceipt('unavailable','',this.reason,4500);
+    this.trace('lease_closed',{reason:transferred?'transferred':'connection_lost'});this.emit();if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(250);if(lease&&!transferred)this.post(BUTTON_BASE+'/'+lease+'/stop',{keep_wanted:true}).catch(()=>{});
   }
   queueButtonHeartbeat(turn){
     this.cancel(this.heartbeatTimer);
@@ -387,7 +474,7 @@ class LiveLink {
     try{
       const result=await this.post(BUTTON_BASE+'/'+lease+'/heartbeat',{});
       if(turn!==this.epoch||!this.enabled||lease!==this.lease)return;
-      if(result?.closed||['closed','error','expired'].includes(result?.state))return this.loseButtonLease(turn);
+      if(result?.closed||['closed','error','expired'].includes(result?.state))return this.loseButtonLease(turn,result?.reason);
       this.leaseExpiresAt=this.clock()+15000;this.heartbeatAt=this.clock()+5000;
     }catch(error){
       if(turn===this.epoch&&this.enabled){
@@ -430,8 +517,16 @@ class LiveLink {
         this.copied=false;this.trace('no_words',{chars:original.length,start_event_id:saved.order});
         this.buttonReceipt('finished','No words detected','Recording saved in History. Try again.');continue;
       }
-      if(!saved.target||this.uiBlocked||this.clock()-saved.seenAt>=1500||text.length>10000){this.copyButtonTranscript(original,saved.order,saved.recovered?'recovered_capture':'missing_target');continue;}
-      const result=await this.native.insert(saved.target,text+' ').catch(()=>({ok:false}));
+      let deliveryTarget=(saved.target&&this.clock()-saved.seenAt<1500)?saved.target:null;
+      if(!deliveryTarget&&this.native?.universalButtonPaste===true&&typeof this.native.paste==='function'&&
+        this.nativeReady&&!this.uiBlocked&&!saved.recovered&&text.length<=10000){
+        const liveProbe=await this.native.probe({paste:true}).catch(()=>null);
+        if(turn!==this.epoch||!this.enabled)return;
+        if(liveProbe?.ok&&liveProbe.editable&&typeof liveProbe.target==='string'&&liveProbe.target)deliveryTarget=liveProbe.target;
+      }
+      if(!deliveryTarget||this.uiBlocked||text.length>10000){this.copyButtonTranscript(original,saved.order,saved.recovered?'recovered_capture':'missing_target');continue;}
+      const usePaste=deliveryTarget.startsWith('hwnd:')&&typeof this.native.paste==='function';
+      const result=await (usePaste?this.native.paste(deliveryTarget,text+' '):this.native.insert(deliveryTarget,text+' ')).catch(()=>({ok:false}));
       if(turn!==this.epoch||!this.enabled)return;
       if(result?.ok){this.inserted++;this.copied=false;this.trace('inserted',{chars:original.length,start_event_id:saved.order,has_target:true});this.buttonReceipt('delivered','Words inserted on this computer');}
       else this.copyButtonTranscript(original,saved.order,'insertion_unconfirmed');
@@ -466,7 +561,7 @@ class LiveLink {
       else saved.seenAt=at;
     }
   }
-  queueHistoryWake(delay=120){
+  queueHistoryWake(delay=250){
     this.cancel(this.historyWakeTimer);this.historyWakeTimer=null;
     if(this.historyWakeClosed||!this.historyWakeEnabled)return;
     this.historyWakeTimer=this.schedule(()=>{this.historyWakeTimer=null;this.pollHistoryWake().catch(()=>{});},delay);
@@ -475,17 +570,102 @@ class LiveLink {
   closeHistoryWake(){
     this.historyWakeClosed=true;++this.historyWakeSerial;
     this.cancel(this.historyWakeTimer);this.historyWakeTimer=null;
+    this.stopPresenceWatch();
+  }
+  startPresenceWatch(delay=3000){
+    this.cancel(this.presenceTimer);this.presenceTimer=null;
+    if(this.presenceClosed||this.historyWakeClosed||typeof this.getIdleSeconds!=='function')return;
+    this.presenceTimer=this.schedule(()=>{this.presenceTimer=null;this.checkPresence().catch(()=>{});},delay);
+    this.presenceTimer?.unref?.();
+  }
+  stopPresenceWatch(){
+    this.presenceClosed=true;
+    this.cancel(this.presenceTimer);this.presenceTimer=null;
+  }
+  async checkPresence(){
+    if(this.presenceClosed||this.historyWakeClosed||typeof this.getIdleSeconds!=='function')return;
+    try{
+      const raw=this.getIdleSeconds();
+      const idle=typeof raw==='number'&&Number.isFinite(raw)&&raw>=0?raw:null;
+      if(idle===null)return;
+      if(idle>=2){this.userWasIdle=true;return;}
+      if(idle<=1&&!this.enabled&&!this.finishing&&this.state!=='starting'&&!this.claimBusy){
+        const now=this.clock();
+        if(this.transferredAwayAt&&(idle>0||now-this.transferredAwayAt<3000))return;
+        if((this.isServerRecipient!==true||this.userWasIdle)&&(!this.lastClaimAt||now-this.lastClaimAt>=2000)){
+          await this.claimDesktop();
+        }
+      }
+    }finally{
+      if(!this.presenceClosed&&!this.historyWakeClosed)this.startPresenceWatch(300);
+    }
+  }
+  async claimDesktop(){
+    if(this.historyWakeClosed||this.claimBusy)return null;
+    const now=this.clock();
+    if(this.lastClaimAt&&now-this.lastClaimAt<1000)return null;
+    this.claimBusy=true;
+    try{
+      const result=await this.post(BUTTON_BASE+'/claim',{client_instance:this.clientInstance});
+      this.lastClaimAt=this.clock();
+      if(result?.claimed!==true)return result;
+      this.isServerRecipient=true;this.userWasIdle=false;this.transferredAwayAt=0;
+      if(!this.historyWakeEnabled){
+        this.historyWakeEnabled=true;
+        if(typeof this.rememberHistory==='function')try{this.rememberHistory();}catch{}
+      }
+      if(!this.enabled&&!this.finishing&&this.state!=='starting'){
+        if(result.take_over===true){
+          await this.setEnabled(true).catch(()=>{});
+          this.triggerReturnSync();
+        }else{
+          this.pollHistoryWake().catch(()=>{});
+        }
+      }
+      return result;
+    }catch{return null;}
+    finally{this.claimBusy=false;}
+  }
+  async activateOnThisComputer(){
+    if(this.historyWakeClosed||this.activateBusy)return this.status();
+    this.activateBusy=true;
+    try{
+      try{
+        const claim=await this.post(BUTTON_BASE+'/claim',{client_instance:this.clientInstance});
+        this.lastClaimAt=this.clock();
+        if(claim?.claimed===true&&!this.historyWakeEnabled){
+          this.historyWakeEnabled=true;
+          if(typeof this.rememberHistory==='function')try{this.rememberHistory();}catch{}
+        }
+      }catch{}
+      if(!this.enabled&&!this.finishing&&this.state!=='starting'){
+        try{await this.setEnabled(true);}catch{}
+      }
+      const now=this.clock();
+      if(!this.lastActivateSyncAt||now-this.lastActivateSyncAt>=8000){
+        this.lastActivateSyncAt=now;
+        this.post('/api/pinespeak/sync',{}).catch(()=>{});
+      }
+      return this.status();
+    }finally{this.activateBusy=false;}
   }
   async pollHistoryWake(){
     if(this.historyWakeClosed||!this.historyWakeEnabled||this.historyWakeBusy)return;
-    this.historyWakeBusy=true;let delay=120;
+    this.historyWakeBusy=true;let delay=250;
     const serial=this.historyWakeSerial,turn=this.epoch,requestedAt=this.clock();
     const current=()=>!this.historyWakeClosed&&serial===this.historyWakeSerial&&turn===this.epoch&&
       !this.enabled&&!this.finishing&&this.state!=='starting';
     try{
       if(!current()){delay=500;return;}
       const result=await this.post(BUTTON_BASE+'/history-wake/poll',{client_instance:this.clientInstance,observer_instance:this.observerInstance});
-      if(!current()||result?.recipient!==true||result.state!=='ready'||!Array.isArray(result.events))return;
+      if(!current())return;
+      if(result&&typeof result.recipient==='boolean')this.isServerRecipient=result.recipient;
+      if(result?.recipient===true&&result?.live_link_wanted===true&&result?.clip_connected===true){
+        await this.setEnabled(true).catch(()=>{});
+        this.triggerReturnSync();
+        return;
+      }
+      if(result?.recipient!==true||result.state!=='ready'||!Array.isArray(result.events))return;
       for(const event of result.events.slice(0,20)){
         if(!current())break;
         if(event?.event==='history.requested')this.openRequestedHistory(event.payload,undefined,result.server_time,requestedAt,current,'last_recipient_gesture');
@@ -525,7 +705,7 @@ class LiveLink {
       this.observeButtonFocus(before);const requestedAt=this.clock();
       const events=await this.get(BUTTON_BASE+'/'+this.lease+'/events?after='+this.cursor);
       if(turn!==this.epoch||!this.enabled)return;
-      if(events.closed||events.state==='closed'||(events.items||[]).some(event=>event.event==='error'))throw Object.assign(Error('Physical-button link closed.'),{terminal:true});
+      if(events.closed||events.state==='closed'||(events.items||[]).some(event=>event.event==='error'))throw Object.assign(Error('Physical-button link closed.'),{terminal:true,reason:events.reason});
       this.buttonPollFailedAt=null;
       const serverTime=Number(events.server_time),items=events.items||[];
       const needsAfterFocus=this.targets.size>0||items.some(event=>Number(event.id)>this.cursor&&event.event==='recording.started');
@@ -568,8 +748,10 @@ class LiveLink {
           else if(['armed','ready','processing','recording'].includes(body.state))this.buttonAvailable();
         }else if(event.event==='recording.started'&&sid&&!this.targets.has(sid)&&!this.seen.has(sid)){
           const started=Number(body.started_at),age=(serverTime-started)*1000;
-          const pin=stable&&this.buttonFocus&&Number.isFinite(age)&&age>=0&&age<3000&&
+          const strictPin=stable&&this.buttonFocus&&Number.isFinite(age)&&age>=0&&age<3000&&
             this.buttonFocus.since<=requestedAt-age-(this.clock()-requestedAt)&&!this.uiBlocked;
+          const universalPin=!strictPin&&this.native?.universalButtonPaste===true&&!!after?.target&&!this.uiBlocked&&Number.isFinite(age)&&age>=0&&age<3000;
+          const pin=strictPin||universalPin;
           this.targets.set(sid,{target:pin?after.target:null,at:this.clock(),seenAt:this.clock(),recording:true,order:id});
           this.captureGeneration++;
           this.trace('recording_observed',{event_id:id,has_target:!!pin});
@@ -648,7 +830,7 @@ class LiveLink {
     }catch(error){
       if(turn===this.epoch&&this.enabled){
         if(this.buttonPollFailedAt===null)this.buttonPollFailedAt=this.clock();
-        if(this.terminalButtonError(error)||this.clock()>=this.leaseExpiresAt||this.clock()-this.buttonPollFailedAt>=45000)this.loseButtonLease(turn);
+        if(this.terminalButtonError(error)||this.clock()>=this.leaseExpiresAt||this.clock()-this.buttonPollFailedAt>=45000)this.loseButtonLease(turn,error?.reason);
         else{
           // A short transport failure is retried against the same lease/cursor.
           // Insertion pins become invalid if stable focus cannot be reverified.
@@ -763,12 +945,13 @@ class LiveLink {
 function createWidget(options){
   // Electron's screen export may be a lazy native-module getter. Do not even
   // read it, subscribe to it, or construct BrowserWindow until app is ready.
-  const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,copyHistory,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
+  const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,onSyncHistory,getTags,saveTags,tagHistory,copyText,copyHistory,deleteHistory,getHistoryAudio,openHistoryFolder,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
     schedule=setTimeout,cancel=clearTimeout,
     html=path.join(__dirname,'pinespeak-activity.html'),
     preload=path.join(__dirname,'pinespeak-activity-preload.cjs')}=options;
   let screen=null,ready=false,destroyed=false,pendingPoint=null;
   let win=null,timer=null,lastState=null,point=null,visible=false,historyOpen=false,historyPoint=null,historyEpoch=0;
+  let windowShown=false,searchFocused=false,lastBounds=null;
   let historyReads=0,copyBusy=false,insertBusy=false,historyInsertAbort=null,historyEnableAbort=null,enableBusy=false,dismissed=false,dismissedGeneration=null,historyGuard=null;
   const own=event=>{
     if(!win||win.isDestroyed()||event.sender!==win.webContents||!event.senderFrame||
@@ -787,6 +970,29 @@ function createWidget(options){
     update(lastState||getStatus());
     return historyState();
   }
+  function hideWindow(){
+    windowShown=false;searchFocused=false;lastBounds=null;
+    if(!win||win.isDestroyed())return;
+    const target=win;
+    try{target.setFocusable?.(false);}catch{}
+    try{target.setIgnoreMouseEvents?.(true);}catch{}
+    try{target.setOpacity?.(0);}catch{}
+    try{target.setAlwaysOnTop(false);}catch{}
+    target.hide();
+    if(typeof target.getNativeWindowHandle==='function'||typeof target.webContents?.getOSProcessId==='function'||typeof target.webContents?.getProcessId==='function'){
+      win=null;
+      setImmediate(()=>{try{if(!target.isDestroyed())target.destroy();}catch{}});
+    }
+  }
+  function showWindow(){
+    if(!win||win.isDestroyed())return;
+    if(windowShown&&win.isVisible?.()!==false)return;
+    windowShown=true;
+    try{win.setIgnoreMouseEvents?.(false);}catch{}
+    try{win.setOpacity?.(1);}catch{}
+    try{win.setAlwaysOnTop(true,'floating');}catch{}
+    win.showInactive();
+  }
   function dismissHistory(){
     if(destroyed)return {open:false,dismissed:true};
     const state=getStatus();
@@ -796,13 +1002,26 @@ function createWidget(options){
     if(historyOpen)setHistory(false);
     else {++historyEpoch;historyInsertAbort?.abort();historyEnableAbort?.abort();}
     cancel(timer);timer=null;visible=false;
-    if(win&&!win.isDestroyed())win.hide();
+    hideWindow();
     return {open:false,dismissed:true};
   }
   ipcMain.handle('pinespeak:activity-status',event=>{own(event);return getStatus();});
   ipcMain.handle('pinespeak:activity-history-open',event=>{own(event);return setHistory(true);});
   ipcMain.handle('pinespeak:activity-history-close',event=>{own(event);return setHistory(false);});
   ipcMain.handle('pinespeak:activity-history-dismiss',event=>{own(event);return dismissHistory();});
+  ipcMain.handle('pinespeak:activity-search-focus',(event,active)=>{
+    own(event);
+    if(!win||win.isDestroyed())return {focused:false};
+    const want=active===true&&historyOpen;
+    if(want===searchFocused)return {focused:searchFocused};
+    searchFocused=want;
+    if(want){
+      try{win.setFocusable?.(true);win.focus?.();}catch{}
+      return {focused:true};
+    }
+    try{if(win.isFocused?.())win.blur?.();win.setFocusable?.(false);}catch{}
+    return {focused:false};
+  });
   ipcMain.handle('pinespeak:activity-enable-live-link',async event=>{
     own(event);
     if(!historyOpen)throw Error('Open transcript history first.');
@@ -834,6 +1053,43 @@ function createWidget(options){
       return result;
     }finally{historyReads--;}
   });
+  ipcMain.handle('pinespeak:activity-history-sync',async event=>{
+    own(event);
+    if(!historyOpen)throw Error('Open transcript history first.');
+    if(typeof onSyncHistory!=='function')throw Error('Sync is unavailable.');
+    const epoch=historyEpoch;
+    const result=await onSyncHistory();
+    own(event);
+    if(!historyOpen||epoch!==historyEpoch)throw Error('Transcript history was closed.');
+    return result;
+  });
+  ipcMain.handle('pinespeak:activity-tags-get',async event=>{
+    own(event);
+    if(typeof getTags!=='function')return {tags:[]};
+    return await getTags();
+  });
+  ipcMain.handle('pinespeak:activity-tags-save',async(event,tags)=>{
+    own(event);
+    if(!Array.isArray(tags)||tags.length>60)throw Error('Invalid tag list.');
+    if(typeof saveTags!=='function')return {tags:[]};
+    return await saveTags(tags);
+  });
+  ipcMain.handle('pinespeak:activity-history-tag',async(event,payload)=>{
+    own(event);
+    if(!historyOpen)throw Error('Open transcript history first.');
+    const id=payload?.id,tags=payload?.tags,addToRules=payload?.addToRules!==false;
+    if(typeof id!=='string'||!/^(recording|capture):[A-Za-z0-9_-]{1,80}$/.test(id))throw Error('Choose a saved transcript.');
+    if(!Array.isArray(tags)||tags.length>60)throw Error('Invalid tag list.');
+    if(typeof tagHistory!=='function')throw Error('Tagging entries is unavailable.');
+    return await tagHistory(id,tags,addToRules);
+  });
+  ipcMain.handle('pinespeak:activity-history-copy-text',(event,text)=>{
+    own(event);
+    if(!historyOpen)throw Error('Open transcript history first.');
+    if(typeof text!=='string'||!text.trim()||text.length>2000000)throw Error('Nothing to copy.');
+    if(typeof copyText!=='function')throw Error('Clipboard is unavailable.');
+    return copyText(text);
+  });
   ipcMain.handle('pinespeak:activity-history-copy',async(event,id)=>{
     own(event);
     if(!historyOpen)throw Error('Open transcript history first.');
@@ -849,6 +1105,35 @@ function createWidget(options){
     try{return await copyHistory(id,current);}
     finally{copyBusy=false;}
   });
+  ipcMain.handle('pinespeak:activity-history-delete',async(event,id)=>{
+    own(event);
+    if(!historyOpen)throw Error('Open transcript history first.');
+    if(typeof id!=='string'||!/^(recording|capture):[A-Za-z0-9_-]{1,80}$/.test(id))throw Error('Choose a saved transcript.');
+    if(typeof deleteHistory!=='function')throw Error('Deleting history entries is unavailable.');
+    const epoch=historyEpoch;
+    const result=await deleteHistory(id);
+    own(event);
+    if(!historyOpen||epoch!==historyEpoch)throw Error('Transcript history was closed.');
+    return result;
+  });
+  ipcMain.handle('pinespeak:activity-history-audio',async(event,recordingId)=>{
+    own(event);
+    if(!historyOpen)throw Error('Open transcript history first.');
+    if(typeof recordingId!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(recordingId))throw Error('Choose a saved recording.');
+    if(typeof getHistoryAudio!=='function')throw Error('Audio playback is unavailable.');
+    const epoch=historyEpoch;
+    const result=await getHistoryAudio(recordingId);
+    own(event);
+    if(!historyOpen||epoch!==historyEpoch)throw Error('Transcript history was closed.');
+    return result;
+  });
+  ipcMain.handle('pinespeak:activity-history-folder',async(event,recordingId)=>{
+    own(event);
+    if(!historyOpen)throw Error('Open transcript history first.');
+    if(typeof recordingId!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(recordingId))throw Error('Choose a saved recording.');
+    if(typeof openHistoryFolder!=='function')throw Error('Opening the recording folder is unavailable.');
+    return await openHistoryFolder(recordingId);
+  });
   ipcMain.handle('pinespeak:activity-history-insert',async(event,id)=>{
     own(event);
     if(!historyOpen)throw Error('Open transcript history first.');
@@ -860,7 +1145,14 @@ function createWidget(options){
       own(event);
       if(abort.signal.aborted||!historyOpen||epoch!==historyEpoch)throw Error('Transcript history was closed before insertion.');
     };
-    try{return await insertHistory(id,current,abort.signal);}
+    try{
+      if(win&&!win.isDestroyed()&&win.isFocused?.()){
+        searchFocused=false;
+        try{win.blur?.();win.setFocusable?.(false);}catch{}
+        await new Promise(resolve=>setTimeout(resolve,40));
+      }
+      return await insertHistory(id,current,abort.signal);
+    }
     finally{insertBusy=false;if(historyInsertAbort===abort)historyInsertAbort=null;}
   });
   ipcMain.handle('pinespeak:activity-stop',event=>{
@@ -879,7 +1171,7 @@ function createWidget(options){
     dismissed=true;dismissedGeneration=Number.isSafeInteger(state.capture_generation)?state.capture_generation:null;
     if(historyOpen)setHistory(false);
     ++historyEpoch;cancel(timer);timer=null;visible=false;
-    if(win&&!win.isDestroyed())win.hide();
+    hideWindow();
     const pending=onDismiss();pending?.catch?.(()=>{});
     return getStatus();
   });
@@ -891,7 +1183,10 @@ function createWidget(options){
     const marginY=Math.min(20,Math.max(0,Math.floor(area.height/10)));
     const width=Math.max(1,Math.min(historyOpen?380:300,area.width-marginX*2));
     const height=Math.max(1,Math.min(historyOpen?430:58,area.height-marginY*2));
-    win.setBounds({x:Math.round(area.x+(area.width-width)/2),y:Math.round(area.y+area.height-height-marginY),width,height},false);
+    const next={x:Math.round(area.x+(area.width-width)/2),y:Math.round(area.y+area.height-height-marginY),width,height};
+    if(lastBounds&&lastBounds.x===next.x&&lastBounds.y===next.y&&lastBounds.width===next.width&&lastBounds.height===next.height)return;
+    lastBounds=next;
+    win.setBounds(next,false);
   }
   function releaseHistory(){
     if(!historyOpen)return;
@@ -900,7 +1195,7 @@ function createWidget(options){
   function ensure(){
     if(destroyed||!ready||win&&!win.isDestroyed())return;
     win=new BrowserWindow({width:300,height:58,show:false,frame:false,transparent:true,
-      resizable:false,movable:false,minimizable:false,maximizable:false,closable:false,
+      resizable:false,movable:false,minimizable:false,maximizable:false,closable:true,
       focusable:false,alwaysOnTop:true,skipTaskbar:true,hasShadow:false,
       webPreferences:{preload,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
     const created=win;let loaded=false;
@@ -916,10 +1211,10 @@ function createWidget(options){
       loaded=true;
       if(historyOpen&&historyGuard&&!historyGuard()){releaseHistory();notifyHistory();update(lastState||getStatus());return;}
       if(!destroyed&&ready&&win===created&&visible&&lastState&&!created.isDestroyed()){
-        win.webContents.send('pinespeak:activity-state',lastState);notifyHistory();position();win.showInactive();
+        win.webContents.send('pinespeak:activity-state',lastState);notifyHistory();position();showWindow();
       }
     });
-    win.on('closed',()=>{if(win!==created)return;releaseHistory();cancel(timer);timer=null;visible=false;win=null;});
+    win.on('closed',()=>{if(win!==created)return;releaseHistory();cancel(timer);timer=null;visible=false;windowShown=false;searchFocused=false;lastBounds=null;win=null;});
     created.loadFile(html).catch(()=>{if(win===created&&!created.isDestroyed())created.destroy();});
   }
   function update(state){
@@ -936,11 +1231,11 @@ function createWidget(options){
       ['copied','delivered','finished','error','unavailable','waiting_for_text_field'].includes(state.state);
     visible=historyOpen||!dismissed&&(active||outcome);
     if(!ready)return;
-    if(!visible){if(win&&!win.isDestroyed())win.hide();return;}
+    if(!visible){hideWindow();return;}
     ensure();if(!win||win.isDestroyed())return;
-    position();win.webContents.send('pinespeak:activity-state',state);win.showInactive();
+    position();win.webContents.send('pinespeak:activity-state',state);showWindow();
     if(!active&&!historyOpen)timer=schedule(()=>{
-      if(historyOpen)return;visible=false;if(win&&!win.isDestroyed())win.hide();
+      if(historyOpen)return;visible=false;hideWindow();
     },button?Math.max(1,Math.min(5000,Number(state.activity_ttl_ms)||1)):state.queued_chars?30000:5000);
   }
   function target(nativePoint){
@@ -982,8 +1277,13 @@ function install(options){
   const {ipcMain,getWindow,get,post,userData,clipboard,app,BrowserWindow,
     source=path.join(__dirname,'pinespeak-live-input.cs'),native,readSilence,writeSilence}=options;
   let widget=null;const identity=options.identity||desktopIdentity(userData);
+  const getIdleSeconds=typeof options.getIdleSeconds==='function'?options.getIdleSeconds:
+    (app&&typeof app.isReady==='function'?()=>{
+      if(!app.isReady())return null;
+      try{const pm=require('electron').powerMonitor;return typeof pm?.getSystemIdleTime==='function'?pm.getSystemIdleTime():null;}catch{return null;}
+    }:null);
   const controller=new LiveLink({get,post,clipboard,readSilence,writeSilence,clientInstance:identity.clientInstance,historyWake:identity.remembered,
-    rememberHistory:identity.persistent?()=>identity.remember():null,clock:options.clock,schedule:options.schedule,cancel:options.cancel,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
+    rememberHistory:identity.persistent?()=>identity.remember():null,getIdleSeconds,clock:options.clock,schedule:options.schedule,cancel:options.cancel,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
     onTarget:point=>widget?.target(point),onHistory:(point,current)=>widget?.openHistory(point,current),
     notify:state=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('pinespeak:live-state',state);widget?.update(state);}});
   if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,
@@ -1014,13 +1314,72 @@ function install(options){
           saved_at:typeof item.saved_at==='string'||typeof item.saved_at==='number'?item.saved_at:null,
           recording_id:typeof item.recording_id==='string'?item.recording_id:null,
           capture_id:typeof item.capture_id==='string'?item.capture_id:null,
+          tags:Array.isArray(item.tags)?item.tags.filter(t=>typeof t==='string'&&t.trim()).slice(0,60):[],
           audio_available:item.audio_available===true,transcript_ready:item.transcript_ready===true,
           status:['ready','pending','partial'].includes(item.status)?item.status:(item.transcript_ready?'ready':'pending'),
           completion:item.completion==='partial'?'partial':'complete'};
       });
       return {items,total:result.total,limit,offset};
     },
+    onSyncHistory:async()=>{
+      let syncQueued=false;
+      try{await post('/api/pinespeak/sync',{});syncQueued=true;}catch{}
+      let queuedTranscriptions=0;
+      try{
+        const recent=await get('/api/pinespeak/history?limit=10&offset=0&q=');
+        if(recent&&Array.isArray(recent.items)){
+          for(const item of recent.items){
+            if(item&&item.transcript_ready!==true&&typeof item.recording_id==='string'&&item.recording_id){
+              try{await post('/api/pinespeak/jobs/transcribe',{recording_id:item.recording_id,force:false});queuedTranscriptions++;}catch{}
+            }
+          }
+        }
+      }catch{}
+      return {ok:true,sync_queued:syncQueued,transcriptions_queued:queuedTranscriptions};
+    },
+    getTags:async()=>{
+      const result=await get('/api/pinespeak/tags');
+      return {tags:Array.isArray(result?.tags)?result.tags:[]};
+    },
+    saveTags:async tags=>{
+      const result=await post('/api/pinespeak/tags',{tags});
+      return {tags:Array.isArray(result?.tags)?result.tags:[]};
+    },
+    tagHistory:async(id,tags,addToRules=true)=>{
+      const result=await post('/api/pinespeak/history/'+encodeURIComponent(id)+'/tags',{tags,add_to_rules:addToRules!==false});
+      return {id,tags:Array.isArray(result?.tags)?result.tags:[],saved_tags:Array.isArray(result?.saved_tags)?result.saved_tags:null};
+    },
+    copyText:text=>{
+      if(!clipboard||typeof clipboard.writeText!=='function')throw Error('The local clipboard is unavailable.');
+      clipboard.writeText(text);
+      return {copied:true};
+    },
     insertHistory:(id,current,signal)=>controller.insertHistory(id,current,signal),
+    deleteHistory:async id=>{
+      const result=await post('/api/pinespeak/history/'+encodeURIComponent(id)+'/delete',{});
+      return {deleted:result?.deleted===true,id};
+    },
+    getHistoryAudio:async recordingId=>{
+      const result=await get('/api/pinespeak/recordings/'+encodeURIComponent(recordingId)+'/content');
+      if(!result||typeof result.data!=='string'||!result.data)throw Error('Recording audio is unavailable.');
+      return {data:result.data,mime:typeof result.mime==='string'?result.mime:'audio/ogg',
+        filename:typeof result.filename==='string'?result.filename:'pinespeak-'+recordingId+'.ogg'};
+    },
+    openHistoryFolder:async recordingId=>{
+      const result=await get('/api/pinespeak/recordings/'+encodeURIComponent(recordingId)+'/content');
+      if(!result||typeof result.data!=='string'||!result.data)throw Error('Recording audio is unavailable.');
+      const rawName=typeof result.filename==='string'&&result.filename?path.basename(result.filename):'pinespeak-'+recordingId+'.ogg';
+      const safeName=rawName.replace(/[^A-Za-z0-9._-]/g,'_')||('pinespeak-'+recordingId+'.ogg');
+      const baseDir=(typeof app?.getPath==='function'?(()=>{try{return app.getPath('downloads');}catch{return '';}})():'')||userData||require('node:os').tmpdir();
+      const dir=path.join(baseDir,'PineSpeak');
+      fs.mkdirSync(dir,{recursive:true});
+      const filePath=path.join(dir,safeName);
+      fs.writeFileSync(filePath,Buffer.from(result.data,'base64'));
+      const shell=options.shell||require('electron').shell;
+      if(typeof shell?.showItemInFolder==='function')shell.showItemInFolder(filePath);
+      else if(typeof shell?.openPath==='function')await shell.openPath(dir);
+      return {opened:true,path:filePath};
+    },
     copyHistory:async(id,current)=>{
       if(!clipboard||typeof clipboard.writeText!=='function')throw Error('The local clipboard is unavailable.');
       const item=await get('/api/pinespeak/history/'+encodeURIComponent(id));
@@ -1035,6 +1394,7 @@ function install(options){
     event.senderFrame!==main.webContents.mainFrame)throw Error('PineSpeak capture belongs to this desktop.');bind(main);}
   const handlers={
     'pinespeak:live-status':()=>controller.status(),
+    'pinespeak:live-activate':()=>controller.activateOnThisComputer(),
     'pinespeak:livespeak-set-enabled':value=>controller.setLiveSpeakEnabled(value),
     'pinespeak:live-set-enabled':value=>{if(typeof value!=='boolean')throw Error('Choose enabled or disabled.');return controller.setEnabled(value);},
     'pinespeak:live-ui-blocked':value=>controller.setUiBlocked(typeof value==='object'?value?.blocked===true:value===true,typeof value==='object'&&typeof value?.source==='string'?value.source.slice(0,40):'popup'),
@@ -1045,18 +1405,39 @@ function install(options){
   };
   for(const [name,handle]of Object.entries(handlers))ipcMain.handle(name,(event,arg)=>{own(event);return handle(arg);});
   const bound=new WeakSet();
-  const close=()=>{controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.').catch(()=>{});widget?.destroy();};
+  const close=()=>{localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
+  let localAsr=null;
+  if(options.localAsr!==false&&app&&typeof app.isReady==='function'&&fs.existsSync(path.join(__dirname,'pinespeak-local-asr.cjs'))){
+    try{
+      const {createLocalAsr}=require('./pinespeak-local-asr.cjs');
+      localAsr=createLocalAsr({
+        post,
+        clientInstance:identity.clientInstance,
+        isActive:()=>controller.enabled||controller.isServerRecipient===true,
+        isBusy:()=>controller.buttonActive===true||controller.state==='transcribing'||controller.state==='listening',
+        diagnostic:options.diagnostic||diagnosticWriter(userData),
+      });
+      localAsr.start(4000);
+    }catch{}
+  }
   function bind(main){
     if(!main||bound.has(main))return;bound.add(main);
     main.once('closed',close);
-    main.webContents.on('render-process-gone',()=>{widget?.closeHistory();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box renderer stopped.').catch(()=>{});});
+    main.on?.('focus',()=>{controller.claimDesktop().catch(()=>{});});
+    main.webContents.on('render-process-gone',()=>{widget?.closeHistory();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box renderer stopped.',{keepWanted:true}).catch(()=>{});});
     main.webContents.on('did-start-navigation',(_event,_url,inPlace,isMainFrame)=>{
-      if(isMainFrame&&!inPlace){widget?.closeHistory();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box reloaded; enable again to resume.').catch(()=>{});}
+      if(isMainFrame&&!inPlace){widget?.closeHistory();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box reloaded; enable again to resume.',{keepWanted:true}).catch(()=>{});}
     });
   }
   app?.once('before-quit',close);
   bind(getWindow());
-  controller.destroy=close;controller.queueHistoryWake();
+  controller.destroy=close;controller.queueHistoryWake(2500);
+  if(typeof getIdleSeconds==='function'){
+    if(typeof app?.isReady==='function'&&!app.isReady()){
+      if(typeof app.whenReady==='function')Promise.resolve(app.whenReady()).then(()=>controller.startPresenceWatch(3000)).catch(()=>{});
+      else app.once?.('ready',()=>controller.startPresenceWatch(3000));
+    }else controller.startPresenceWatch(3000);
+  }
   return controller;
 }
 module.exports={install,LiveLink,makeNative,plainText,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

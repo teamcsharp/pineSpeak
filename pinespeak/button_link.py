@@ -43,6 +43,7 @@ class ButtonLink:
         self.history_wake = None
         with self.worker.store.connection() as db:
             row = db.execute("SELECT value FROM library_metadata WHERE key='history_wake_recipient'").fetchone()
+            wanted_row = db.execute("SELECT value FROM library_metadata WHERE key='live_link_wanted'").fetchone()
         try:
             recipient = json.loads(row["value"]) if row else None
             self.history_recipient = recipient if (isinstance(recipient, dict)
@@ -50,6 +51,7 @@ class ButtonLink:
                 and re.fullmatch(r"[a-f0-9]{64}", recipient.get("client_hash", ""))) else None
         except (ValueError, TypeError):
             self.history_recipient = None
+        self.live_link_wanted = bool(wanted_row and wanted_row["value"] == "1")
 
     @property
     def active(self):
@@ -238,14 +240,40 @@ class ButtonLink:
         self.history_recipient = recipient
         self.history_wake = None
 
+    def set_live_link_wanted(self, wanted):
+        self.live_link_wanted = bool(wanted)
+        with self.worker.store.connection() as db:
+            db.execute("INSERT INTO library_metadata(key,value) VALUES('live_link_wanted',?) "
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("1" if self.live_link_wanted else "0",))
+
+    async def claim(self, actor, client_instance):
+        client_hash = self.instance_hash(client_instance)
+        async with self.start_lock:
+            self.expire()
+            self.select_history_recipient(actor, client_instance)
+            if self.active and self.current:
+                same_client = (self.current.get("owner") == actor
+                               and hmac.compare_digest(self.instance_hash(self.current["client_instance"]), client_hash))
+                if same_client:
+                    return {"claimed": True, "already_active": True, "take_over": False, "server_time": time.time()}
+                old = self.current
+                self.finish(old, "transferred")
+                if old.get("revoke_task"):
+                    await old["revoke_task"]
+                return {"claimed": True, "already_active": False, "take_over": True, "server_time": time.time()}
+            return {"claimed": True, "already_active": False, "take_over": bool(self.live_link_wanted and not self.live.active), "server_time": time.time()}
+
     async def poll_history_wake(self, actor, client_instance, observer_instance):
         client_hash = self.instance_hash(client_instance)
         observer_hash = self.instance_hash(observer_instance)
         async with self.start_lock:
+            self.expire()
             recipient = self.history_recipient
             selected = bool(recipient and recipient["actor"] == actor
                             and hmac.compare_digest(recipient["client_hash"], client_hash))
-            result = {"recipient": selected, "state": "waiting", "events": [], "server_time": time.time()}
+            result = {"recipient": selected, "state": "waiting", "events": [], "server_time": time.time(),
+                      "live_link_wanted": bool(selected and self.live_link_wanted and not self.active and not self.live.active),
+                      "clip_connected": False}
             if not selected:
                 return result
             # An active lease owns its own gesture stream. Passive polling must
@@ -264,6 +292,7 @@ class ButtonLink:
                 return result
             now, monotonic_now = time.time(), time.monotonic()
             result["server_time"] = now
+            result["clip_connected"] = snapshot.get("connected") is True
             # Only an already-connected, known-idle journal may wake a desktop.
             # Startup, delayed/restarted desktop polls, transport gaps, malformed
             # pages, and busy snapshots reset the cursor without replay.
@@ -341,6 +370,7 @@ class ButtonLink:
                  "last_stop_not_after": 0, "revoke_task": None}
             s["initial_store_cursor"] = s["store_cursor"]
             self.select_history_recipient(actor, client_instance)
+            self.set_live_link_wanted(True)
             self.sessions[s["id"]] = self.current = s
             # Request the usual device worker's next idle inventory promptly.
             # Arming itself still sends no recording or BLE command.
@@ -379,8 +409,10 @@ class ButtonLink:
         # permit before claiming disable is complete. No new stop can be sent.
         await asyncio.sleep(max(0, s.get("last_stop_not_after", 0) - time.time()) + .05)
 
-    async def stop(self, lease_id, actor):
+    async def stop(self, lease_id, actor, keep_wanted=False):
         s = self.owned(lease_id, actor)
+        if not keep_wanted:
+            self.set_live_link_wanted(False)
         self.finish(s, "disabled")
         if s.get("revoke_task"):
             await s["revoke_task"]

@@ -2154,3 +2154,73 @@ test('popup dismissal cancels only a newly pending enable and rejects its late l
     assert.deepEqual(f.clipboard,[]);assert.deepEqual(f.insertions,[]);
   }finally{f.controller.destroy();}
 });
+
+test('active-PC presence watcher claims desktop and takes over Live Link on user activity without ping-pong',async()=>{
+  let now=10000,idle=30,claims=0,starts=0,takeOver=true;
+  const scheduled=[];
+  const link=new LiveLink({
+    get:async()=>({state:'armed',events:[],next_cursor:0,server_time:now/1000}),
+    post:async(route)=>{
+      if(route===BUTTON_BASE+'/claim'){claims++;return {claimed:true,already_active:false,take_over:takeOver,server_time:now/1000};}
+      if(route===BUTTON_BASE+'/start'){starts++;return {id:'lease-'+starts,state:'armed'};}
+      return {};
+    },
+    native:{capability:()=>({supported:true}),prepare:async()=>{},probe:async()=>({ok:true,editable:true,target:'fieldA'}),insert:async()=>({ok:true}),cancel:()=>{}},
+    clipboard:{writeText:()=>{}},
+    getIdleSeconds:()=>idle,
+    clock:()=>now,
+    schedule:(fn,ms)=>{const id={fn,ms};scheduled.push(id);return id;},
+    cancel:()=>{},
+  });
+  await link.checkPresence();
+  assert.equal(claims,0);assert.equal(link.userWasIdle,true);
+  // User walks up and moves mouse on this PC
+  idle=0;now+=2000;
+  await link.checkPresence();
+  assert.equal(claims,1);assert.equal(starts,1);assert.equal(link.enabled,true);assert.equal(link.mode,'button');
+  // Another PC takes over the lease
+  link.loseButtonLease(link.epoch,'transferred');
+  assert.equal(link.enabled,false);assert.equal(link.isServerRecipient,false);
+  // Immediately after transfer, PC must NOT ping-pong steal back even if idle is 1s
+  idle=1;now+=1000;
+  await link.checkPresence();
+  assert.equal(claims,1);
+  // After cooldown AND fresh input (idle===0), PC can reclaim cleanly
+  idle=0;now+=4000;takeOver=false;
+  await link.checkPresence();
+  assert.equal(claims,2);assert.equal(link.isServerRecipient,true);
+  link.closeHistoryWake();
+});
+
+test('universal button paste delivers Live Link dictation into non-UIA text boxes while blocking password fields',async()=>{
+  let now=10000,uiaResult={ok:false,code:'unsupported_text_control'},pasteResult={ok:true,editable:true,target:'hwnd:4242',point:{x:100,y:200}};
+  const pastes=[],inserts=[],clipboard=[];
+  const pages=[
+    {state:'recording',server_time:10,next_cursor:1,items:[{id:1,event:'recording.started',payload:{segment_id:'20261226080001',started_at:10}}]},
+    {state:'armed',server_time:12,next_cursor:2,items:[{id:2,event:'transcript.final',payload:{segment_id:'20261226080001',session_id:'20261226080001',text:'hello any text box'}}]},
+  ];
+  const link=new LiveLink({
+    get:async()=>pages.shift()||{state:'armed',server_time:now/1000,next_cursor:2,items:[]},
+    post:async(route)=>route===BUTTON_BASE+'/start'?{id:'btn-1',state:'armed'}:{},
+    native:{
+      capability:()=>({supported:true}),prepare:async()=>{},universalButtonPaste:true,
+      probe:async(opts)=>opts?.paste?pasteResult:uiaResult,
+      insert:async(target,text)=>{inserts.push({target,text});return {ok:true};},
+      paste:async(target,text)=>{pastes.push({target,text});return {ok:true,copied:true,inputs_sent:4};},
+      cancel:()=>{},
+    },
+    clipboard:{writeText:text=>clipboard.push(text)},
+    clock:()=>now,schedule:()=>null,cancel:()=>{},
+  });
+  await link.setEnabled(true);
+  await link.tickButton(link.epoch);
+  now+=500;
+  await link.tickButton(link.epoch);
+  assert.equal(pastes.length,1);assert.equal(pastes[0].target,'hwnd:4242');assert.equal(pastes[0].text,'hello any text box ');
+  assert.deepEqual(inserts,[]);
+  // Password fields must still be blocked and NEVER fall back to hwnd paste
+  uiaResult={ok:false,code:'password_field'};
+  const pwFocus=await link.probeFocus();
+  assert.equal(pwFocus,null);assert.equal(link.focusCode,'password_field');
+  link.closeHistoryWake();
+});

@@ -119,6 +119,7 @@ require('./pinespeak-library.cjs').install({
   },
   pinespeakConversationDraftAck: value => ipcRenderer.invoke('pinespeak:conversation-draft-ack', value),
   pinespeakLiveStatus: () => ipcRenderer.invoke('pinespeak:live-status'),
+  pinespeakLiveActivate: () => ipcRenderer.invoke('pinespeak:live-activate'),
   pinespeakLiveSetSilence: seconds => ipcRenderer.invoke('pinespeak:live-set-silence', seconds),
   pinespeakLiveSpeakSetEnabled: value => ipcRenderer.invoke('pinespeak:livespeak-set-enabled', value),
   pinespeakRecordingBytes: id => ipcRenderer.invoke('pinespeak:recording-bytes', id),

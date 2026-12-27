@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; media-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>PineSpeak activity</title>
 <style>
 :root{color-scheme:dark;font:12px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -41,7 +41,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .stop:hover{background:#ffffff12;color:#fff}
 .stop:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
 .stop:disabled{opacity:.45;cursor:default}
-.stop svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+.stop svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;pointer-events:none}
 .activity[data-state="starting"],.activity[data-state="transcribing"]{--accent:#e4ce9a}
 .activity[data-state="waiting_for_text_field"]{--accent:#cfbd8d}
 .activity[data-state="error"],.activity[data-state="unavailable"]{--accent:#f0a58e}
@@ -62,10 +62,44 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 
 .history-panel{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;width:100%;overflow:hidden;border:1px solid #38594b;border-radius:14px;background:rgba(12,24,19,.98);box-shadow:0 3px 14px #0005;color:#e8f2ec;-webkit-app-region:no-drag}
 .history-panel[hidden]{display:none}
-.history-head{display:flex;align-items:center;gap:8px;flex:0 0 auto;padding:11px 12px 9px;border-bottom:1px solid #294237}
+.history-head{display:flex;flex-direction:column;gap:6px;flex:0 0 auto;padding:10px 12px 9px;border-bottom:1px solid #294237}
+.history-head-top{display:flex;align-items:center;gap:8px;min-width:0}
+.history-head-sub{display:flex;align-items:center;gap:6px;min-width:0}
 .history-heading{flex:1;min-width:0}
-.history-title{margin:0;font-size:13px;font-weight:650;line-height:1.4}
-.history-subtitle{margin-top:2px;color:#95b4a3;font-size:10px;line-height:1.4}
+.history-title{margin:0;font-size:13px;font-weight:650;line-height:1.4;white-space:nowrap}
+.history-search{flex:1 1 110px;min-width:0;height:26px;padding:3px 8px;border:1px solid #35533f;border-radius:7px;background:#0e1e16;color:#edf7f1;font:11px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;outline:none;user-select:text;-webkit-user-select:text}
+.history-search::placeholder{color:#7da18d}
+.history-search:focus{border-color:#91e8be;background:#12261c}
+.history-tag-add{flex:0 0 auto;height:26px;padding:0 7px;border:1px solid #3c6551;border-radius:7px;background:#183026;color:#c9f0db;font:10px/1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
+.history-tag-add:hover{background:#244838;border-color:#69b388}
+.history-tags{display:flex;flex-wrap:wrap;gap:4px;max-height:54px;overflow:auto;scrollbar-width:thin}
+.history-tags[hidden]{display:none}
+.history-tag-bubble{display:inline-flex;align-items:center;border:1px solid #3c6551;border-radius:999px;background:#162d23;color:#d6efe1;overflow:hidden}
+.history-tag-bubble.is-active{background:#2d5d45;border-color:#7fd4a8;color:#f3fff8}
+.history-tag-label{border:0;background:transparent;padding:2px 5px 2px 8px;color:inherit;font:10px/1.25 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer}
+.history-tag-remove{border:0;background:transparent;padding:1px 6px 1px 2px;color:#99bda9;font:12px/1 system-ui;cursor:pointer}
+.history-tag-remove:hover{color:#ffb9ad}
+.history-card-tags{position:relative;z-index:2;display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.history-card-tag{display:inline-flex;align-items:center;padding:1px 7px;border:1px solid #3a614e;border-radius:999px;background:#162d23;color:#9fe0be;font-size:9px;line-height:1.3;cursor:pointer}
+.history-card-tag:hover{background:#234636;border-color:#68b78b;color:#eefaf2}
+.history-set-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:5px;padding:4px 7px;border:1px solid #365c49;border-radius:7px;background:#142b20;font-size:10px;color:#bfe4ce}
+.history-set-bar[hidden]{display:none}
+.history-set-actions{display:flex;align-items:center;gap:4px}
+.history-set-btn{border:1px solid #45745b;border-radius:5px;background:#1d3c2c;color:#d6f5e3;font:600 10px/1.2 system-ui;padding:3px 7px;cursor:pointer}
+.history-set-btn:hover{background:#2a563f;border-color:#72c799}
+.history-ctx{position:fixed;z-index:99;min-width:190px;max-width:240px;padding:6px;border:1px solid #4c7d62;border-radius:10px;background:rgba(12,24,18,.98);box-shadow:0 10px 28px rgba(0,0,0,.6);color:#e4f2ea;font-size:11px}
+.history-ctx[hidden]{display:none}
+.history-ctx-head{padding:2px 4px 5px;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8db69e;border-bottom:1px solid #264133;margin-bottom:4px}
+.history-ctx-list{display:flex;flex-direction:column;gap:2px;max-height:150px;overflow:auto;margin-bottom:5px}
+.history-ctx-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:4px 7px;border:0;border-radius:6px;background:transparent;color:#d8ede0;font:11px/1.3 system-ui;text-align:left;cursor:pointer}
+.history-ctx-item:hover{background:#203c2d}
+.history-ctx-item.is-on{background:#1c3b2b;color:#9df0c2;font-weight:600}
+.history-ctx-form{display:flex;gap:4px;padding-top:4px;border-top:1px solid #264133}
+.history-ctx-input{flex:1 1 auto;min-width:0;height:24px;padding:0 7px;border:1px solid #3c644f;border-radius:6px;background:#0d1c15;color:#eef7f1;font:11px/1 system-ui;outline:none}
+.history-ctx-input:focus{border-color:#7fd8a8}
+.history-ctx-add{flex:0 0 auto;height:24px;padding:0 8px;border:1px solid #45745b;border-radius:6px;background:#1e3f2e;color:#d8f5e5;font:600 10px/1 system-ui;cursor:pointer}
+.history-ctx-add:hover{background:#2b5740}
+.history-subtitle{margin-top:0;color:#95b4a3;font-size:10px;line-height:1.4}
 .history-enable{display:inline-flex;align-items:center;margin:6px 0 0;padding:3px 7px;min-height:23px;border:1px solid #426451;border-radius:6px;background:#1d3a29;color:#c6eed4;font:10px/1.4 system-ui;cursor:pointer}
 .history-enable:hover:not(:disabled){background:#2b5037}
 .history-enable:disabled{border-color:transparent;background:transparent;color:#9ebdaa;cursor:default;padding-left:0}
@@ -74,7 +108,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .history-icon-button{display:grid;place-items:center;flex:0 0 28px;width:28px;height:28px;padding:5px;border:1px solid transparent;border-radius:7px;background:transparent;color:#abc9b8;cursor:pointer;font:inherit}
 .history-icon-button:hover:not(:disabled){color:#edf7f1;background:#243d30;border-color:#426451}
 .history-icon-button:disabled{opacity:.4;cursor:default}
-.history-icon-button svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.history-icon-button svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .history-icon-button:focus-visible,.history-page:focus-visible{outline:1px solid #91e8be;outline-offset:1px}
 .history-notice{flex:0 0 auto;margin:0;padding:7px 12px;font-size:11px;line-height:1.4;color:#b7d6c3;background:#13291d;overflow-wrap:anywhere}
 .history-notice[hidden]{display:none}
@@ -82,7 +116,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .history-save-warning{flex:0 0 auto;margin:0;padding:7px 12px;background:#302a1c;color:#e4ce9a;font-size:10px;line-height:1.4;overflow-wrap:anywhere}
 .history-save-warning[hidden]{display:none}
 .history-list{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px;scrollbar-width:thin;scrollbar-color:#426451 transparent}
-.history-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 30px;gap:9px;align-items:start;margin-bottom:7px;padding:10px;border:1px solid #2b4738;border-radius:10px;background:#14271d}
+.history-row{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start;margin-bottom:7px;padding:10px;border:1px solid #2b4738;border-radius:10px;background:#14271d}
 .history-row:last-child{margin-bottom:0}
 .history-row:hover{border-color:#42644f;background:#192e22}
 .history-insert{position:absolute;inset:0;z-index:1;width:100%;height:100%;padding:0;border:0;border-radius:inherit;background:transparent;cursor:pointer}
@@ -99,8 +133,11 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .history-meta{display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;color:#8fb39d;font-size:10px;line-height:1.35}
 .history-preview{margin:6px 0 0;font-size:12px;line-height:1.5;color:#d8e8dc;overflow-wrap:anywhere;white-space:pre-line;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
 .history-pending{color:#cbbb91}
-.history-copy{position:relative;z-index:2;margin-top:0;border-color:#35533f;background:#193224;color:#a7e0bd}
-.history-copy.is-copied{color:#e5f8e9;background:#2a5138}
+.history-row-actions{position:relative;z-index:2;display:grid;grid-template-columns:repeat(2,28px);gap:4px;flex:0 0 auto}
+.history-copy,.history-play,.history-folder{position:relative;z-index:2;margin-top:0;border-color:#35533f;background:#193224;color:#a7e0bd}
+.history-copy.is-copied,.history-play.is-playing{color:#e5f8e9;background:#2a5138;border-color:#69b388}
+.history-delete{position:relative;z-index:2;margin-top:0;border-color:#4b3532;background:#261a18;color:#dfa298}
+.history-delete:hover:not(:disabled){color:#ffd7d0;background:#44231e;border-color:#8a4d44}
 .history-empty{margin:0;padding:24px 10px;color:#a6c3b1;text-align:center;font-size:11px;line-height:1.6}
 .history-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:0 0 auto;padding:8px 11px;border-top:1px solid #294237;color:#a6c3b1;font-size:10px;line-height:1.4}
 .history-page{display:grid;place-items:center;width:28px;height:25px;padding:0;border:1px solid #35533f;border-radius:6px;background:#192e22;color:#bdd8c8;font:16px/1 system-ui;cursor:pointer}
@@ -115,9 +152,24 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 
 <section id="capture-history" class="history-panel" aria-label="PineSpeak clipboard history" hidden>
  <header class="history-head">
-  <div class="history-heading"><h1 class="history-title">Clipboard history</h1><div class="history-subtitle">Click an entry to insert &middot; Newest first</div><button class="history-enable" type="button" tabindex="-1" hidden>Enable Live Link</button></div>
-  <button class="history-icon-button history-refresh" type="button" title="Refresh capture history" aria-label="Refresh capture history" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.7-1L20 9M4 15l2.2 3A7 7 0 0 0 18 17"/></svg></button>
-  <button class="history-icon-button history-close" type="button" title="Close PineSpeak window" aria-label="Close PineSpeak window" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg></button>
+  <div class="history-head-top">
+   <h1 class="history-title">Clipboard history</h1>
+   <input class="history-search" type="search" placeholder="Filter entries…" aria-label="Filter clipboard history" autocomplete="off" spellcheck="false">
+   <button class="history-tag-add" type="button" title="Save search text as a tag bubble" tabindex="-1">+ Tag</button>
+  </div>
+  <div class="history-tags" aria-label="Saved search tags" hidden></div>
+  <div class="history-set-bar" hidden>
+   <span class="history-set-label"></span>
+   <div class="history-set-actions">
+    <button class="history-set-btn history-set-copy" type="button" tabindex="-1">Copy set</button>
+    <button class="history-set-btn history-set-clear" type="button" tabindex="-1">Clear</button>
+   </div>
+  </div>
+  <div class="history-head-sub">
+   <div class="history-heading"><div class="history-subtitle">Click to insert &middot; Right-click to tag &middot; Newest first</div><button class="history-enable" type="button" tabindex="-1" hidden>Enable Live Link</button></div>
+   <button class="history-icon-button history-refresh" type="button" title="Sync, transcribe, and refresh latest entries" aria-label="Refresh capture history" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.7-1L20 9M4 15l2.2 3A7 7 0 0 0 18 17"/></svg></button>
+   <button class="history-icon-button history-close" type="button" title="Close PineSpeak window" aria-label="Close PineSpeak window" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg></button>
+  </div>
  </header>
  <p class="history-save-warning" role="status" aria-live="polite" hidden>A transcript was not saved. Copy the current text to keep it.</p>
  <p class="history-notice" role="status" aria-live="polite" hidden></p>
@@ -127,6 +179,14 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
   <span class="history-range">No captures</span>
   <button class="history-page history-next" type="button" title="Next captures" aria-label="Next captures" tabindex="-1" disabled>&rsaquo;</button>
  </footer>
+ <div class="history-ctx" role="menu" aria-label="Tag entry" hidden>
+  <div class="history-ctx-head">Tag entry (auto-tags matches)</div>
+  <div class="history-ctx-list"></div>
+  <form class="history-ctx-form">
+   <input class="history-ctx-input" type="text" placeholder="New tag phrase…" maxlength="64" autocomplete="off" spellcheck="false">
+   <button class="history-ctx-add" type="submit">Add</button>
+  </form>
+ </div>
 </section>
 <section class="activity" data-state="starting" aria-label="PineSpeak voice activity">
  <button class="icon history-toggle" type="button" title="Capture history" aria-label="Capture history" aria-controls="capture-history" aria-expanded="false" tabindex="-1">
@@ -153,14 +213,22 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
  const historyPanel=document.querySelector('.history-panel'),historyToggle=document.querySelector('.history-toggle');
  const historyList=document.querySelector('.history-list'),historyNotice=document.querySelector('.history-notice');
  const historySaveWarning=document.querySelector('.history-save-warning');
- const historyRefresh=document.querySelector('.history-refresh'),historyClose=document.querySelector('.history-close'),historyEnable=document.querySelector('.history-enable');
+ const historyRefresh=document.querySelector('.history-refresh'),historyClose=document.querySelector('.history-close'),historyEnable=document.querySelector('.history-enable'),historySearch=document.querySelector('.history-search'),historyTagAdd=document.querySelector('.history-tag-add'),historyTagsEl=document.querySelector('.history-tags');
+ const historySetBar=document.querySelector('.history-set-bar'),historySetLabel=document.querySelector('.history-set-label'),historySetCopy=document.querySelector('.history-set-copy'),historySetClear=document.querySelector('.history-set-clear');
+ const historyCtx=document.querySelector('.history-ctx'),historyCtxList=document.querySelector('.history-ctx-list'),historyCtxForm=document.querySelector('.history-ctx-form'),historyCtxInput=document.querySelector('.history-ctx-input');
  const historyPrevious=document.querySelector('.history-previous'),historyNext=document.querySelector('.history-next'),historyRange=document.querySelector('.history-range');
  const PAGE=30,COPY_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>';
  const CHECK_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';
- let historyOpen=false,historyTransition=false,historyDismissPending=false,historyDismissSequence=0,historyBusy=false,historyOffset=0,historyTotal=0,historyRows=[];
+ const DELETE_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg>';
+ const SPEAKER_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+ const FOLDER_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
+ let historyOpen=false,historyTransition=false,historyDismissPending=false,historyDismissSequence=0,historyLastDismissAt=0,historyBusy=false,historyOffset=0,historyTotal=0,historyRows=[],historyQuery='',historySearchTimer=null,savedTags=[],ctxEntry=null;
  let historySequence=0,historyActionSequence=0,copyBusy=false,insertBusy=false,copyTimer=null,historyUnsubscribe=null,historyRefreshTimer=null,historyRequest=false,copyFeedbackUntil=0;
- let enableBusy=false,historyCopiedUntil=0,historyCopyPillTimer=null;
+ let enableBusy=false,historyCopiedUntil=0,historyCopyPillTimer=null,historyAudio=null,historyAudioUrl=null,historyAudioId=null,audioBusy=false;
  const historyEnableSupported=Boolean(api&&typeof api.enableLiveLink==='function');
+ const historyDeleteSupported=Boolean(api&&typeof api.deleteHistory==='function');
+ const historyAudioSupported=Boolean(api&&typeof api.audioHistory==='function');
+ const historyFolderSupported=Boolean(api&&typeof api.openHistoryFolder==='function');
  const historyInsertSupported=Boolean(api&&typeof api.insertHistory==='function');
  const historySupported=Boolean(api&&typeof api.openHistory==='function'&&typeof api.closeHistory==='function'&&typeof api.listHistory==='function'&&typeof api.copyHistory==='function');
  if(!historyInsertSupported)document.querySelector('.history-subtitle').textContent='PineSpeak voice transcripts \u00b7 Newest first';
@@ -173,6 +241,149 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
  function clearCopyReceipt(){
    historyCopiedUntil=0;clearTimeout(historyCopyPillTimer);historyCopyPillTimer=null;
  }
+ function normalizeTags(list){
+   const out=[],seen=new Set();
+   for(const raw of list||[]){
+     if(typeof raw!=='string')continue;
+     const tag=raw.replace(/\s+/g,' ').trim().slice(0,64),key=tag.toLowerCase();
+     if(tag&&!seen.has(key)){seen.add(key);out.push(tag);}
+     if(out.length>=60)break;
+   }
+   return out;
+ }
+ async function loadSavedTags(){
+   if(!api||typeof api.getTags!=='function')return;
+   try{const res=await api.getTags();if(res&&Array.isArray(res.tags)){savedTags=normalizeTags(res.tags);renderTags();if(historyRows.length)renderHistory();}}catch(_){}
+ }
+ async function persistSavedTags(next){
+   savedTags=normalizeTags(next);renderTags();if(historyRows.length)renderHistory();
+   if(!api||typeof api.saveTags!=='function')return;
+   try{const res=await api.saveTags(savedTags);if(res&&Array.isArray(res.tags)){savedTags=normalizeTags(res.tags);renderTags();if(historyRows.length)renderHistory();}}catch(_){}
+ }
+ function addSavedTag(raw){
+   const term=String(raw||'').replace(/\s+/g,' ').trim().slice(0,64);
+   if(!term)return;
+   if(savedTags.some(t=>t.toLowerCase()===term.toLowerCase())){toggleTagFilter(term);return;}
+   persistSavedTags([...savedTags,term]);
+ }
+ function removeSavedTag(tag){
+   const key=String(tag||'').toLowerCase();
+   const next=savedTags.filter(t=>t.toLowerCase()!==key);
+   if(historyQuery.trim().toLowerCase()===key){historyQuery='';if(historySearch)historySearch.value='';historyOffset=0;loadHistory(0,true);}
+   persistSavedTags(next);
+ }
+ function toggleTagFilter(tag){
+   const key=String(tag||'').toLowerCase(),active=historyQuery.trim().toLowerCase()===key;
+   historyQuery=active?'':tag;
+   if(historySearch)historySearch.value=historyQuery;
+   historyOffset=0;clearTimeout(historySearchTimer);renderTags();loadHistory(0,true);
+ }
+ function closeTagMenu(){
+   ctxEntry=null;
+   if(historyCtx)historyCtx.hidden=true;
+   if(historyCtxInput){historyCtxInput.value='';historyCtxInput.blur();}
+   if(api&&typeof api.setSearchFocus==='function')Promise.resolve(api.setSearchFocus(false)).catch(()=>{});
+ }
+ function entryTagsFor(entry){
+   const base=normalizeTags(Array.isArray(entry?.tags)?entry.tags:[]);
+   const hay=(String(entry?.title||'')+' '+String(entry?.text||'')).toLowerCase();
+   for(const tag of savedTags){
+     if(hay.includes(tag.toLowerCase())&&!base.some(t=>t.toLowerCase()===tag.toLowerCase()))base.push(tag);
+   }
+   return base;
+ }
+ async function saveEntryTags(entry,nextTags,addToRules=true){
+   if(!entry||!entry.id||!api||typeof api.tagHistory!=='function')return;
+   const cleaned=normalizeTags(nextTags);
+   try{
+     const res=await api.tagHistory(entry.id,cleaned,addToRules);
+     if(res&&Array.isArray(res.tags))entry.tags=normalizeTags(res.tags);
+     else entry.tags=cleaned;
+     if(res&&Array.isArray(res.saved_tags))savedTags=normalizeTags(res.saved_tags);
+     renderTags();renderHistory();
+     historyMessage('Updated tags for entry.');
+   }catch(_){historyMessage('Could not save tags for this entry.','error');}
+ }
+ function openTagMenu(entry,clientX,clientY){
+   if(!historyCtx||!historyCtxList||!entry||!entry.id)return;
+   ctxEntry=entry;
+   const current=entryTagsFor(entry),currentKeys=new Set(current.map(t=>t.toLowerCase()));
+   const allChoices=normalizeTags([...savedTags,...current]);
+   historyCtxList.replaceChildren();
+   for(const tag of allChoices){
+     const on=currentKeys.has(tag.toLowerCase());
+     const btn=document.createElement('button');btn.type='button';btn.className='history-ctx-item'+(on?' is-on':'');
+     const lbl=document.createElement('span');lbl.textContent=tag;
+     const mark=document.createElement('span');mark.textContent=on?'\u2713':'+';
+     btn.append(lbl,mark);
+     btn.addEventListener('click',async event=>{
+       event.stopPropagation();
+       const next=on?current.filter(t=>t.toLowerCase()!==tag.toLowerCase()):[...current,tag];
+       closeTagMenu();
+       await saveEntryTags(entry,next,true);
+     });
+     historyCtxList.append(btn);
+   }
+   if(!allChoices.length){
+     const hint=document.createElement('div');hint.style.cssText='padding:4px 6px;color:#8bb09a;font-size:10px';
+     hint.textContent='Add a phrase below (e.g. gbox, docbox, animu)';
+     historyCtxList.append(hint);
+   }
+   historyCtx.hidden=false;
+   const rect=historyCtx.getBoundingClientRect();
+   const left=Math.max(8,Math.min(clientX,window.innerWidth-rect.width-8));
+   const top=Math.max(8,Math.min(clientY,window.innerHeight-rect.height-8));
+   historyCtx.style.left=left+'px';historyCtx.style.top=top+'px';
+ }
+ async function copyIsolatedSet(){
+   const q=historyQuery.trim();
+   if(!q||!api||typeof api.copyText!=='function')return;
+   try{
+     let rows=historyRows;
+     if(historyTotal>historyRows.length&&typeof api.listHistory==='function'){
+       const page=await api.listHistory({limit:50,offset:0,q});
+       if(page&&Array.isArray(page.items))rows=page.items;
+     }
+     const parts=rows.map(r=>{
+       const t=String(r.text||'').trim();
+       if(!t)return '';
+       const when=dateLabel(r.saved_at);
+       return (when?'['+when+'] ':'')+t;
+     }).filter(Boolean);
+     if(!parts.length){historyMessage('No transcripts in this set to copy.','error');return;}
+     const combined='# '+q+' ('+parts.length+' entries)\n\n'+parts.join('\n\n---\n\n');
+     await api.copyText(combined);
+     historyMessage('Copied '+parts.length+' entries for \u201c'+q+'\u201d to clipboard.');
+   }catch(_){historyMessage('Could not copy this tag set.','error');}
+ }
+ function updateSetBar(){
+   if(!historySetBar||!historySetLabel)return;
+   const q=historyQuery.trim();
+   historySetBar.hidden=!q;
+   if(q)historySetLabel.textContent=historyTotal+' '+(historyTotal===1?'entry':'entries')+' in \u201c'+q+'\u201d';
+ }
+ function renderTags(){
+   if(!historyTagsEl)return;
+   historyTagsEl.replaceChildren();
+   historyTagsEl.hidden=!savedTags.length;
+   const activeKey=historyQuery.trim().toLowerCase();
+   for(const tag of savedTags){
+     const isActive=activeKey===tag.toLowerCase();
+     const pill=document.createElement('span');pill.className='history-tag-bubble'+(isActive?' is-active':'');
+     const label=document.createElement('button');label.type='button';label.className='history-tag-label';label.textContent=tag;label.tabIndex=-1;
+     label.addEventListener('click',()=>toggleTagFilter(tag));
+     const del=document.createElement('button');del.type='button';del.className='history-tag-remove';del.textContent='\u00d7';del.tabIndex=-1;del.setAttribute('aria-label','Remove tag '+tag);
+     del.addEventListener('click',event=>{event.stopPropagation();removeSavedTag(tag);});
+     pill.append(label,del);historyTagsEl.append(pill);
+   }
+   updateSetBar();
+ }
+ function stopHistoryAudio(){
+   if(historyAudio){try{historyAudio.pause();historyAudio.src='';}catch(_){}historyAudio=null;}
+   if(historyAudioUrl){try{URL.revokeObjectURL(historyAudioUrl);}catch(_){}historyAudioUrl=null;}
+   historyAudioId=null;
+   for(const btn of historyList.querySelectorAll('.history-play.is-playing'))btn.classList.remove('is-playing');
+ }
  function historyControls(){
    const armed=Boolean(snapshot&&snapshot.enabled&&snapshot.mode==='button');
    historyEnable.hidden=!historyEnableSupported;
@@ -180,20 +391,23 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    historyEnable.disabled=enableBusy||historyTransition||copyBusy||insertBusy||Boolean(snapshot&&snapshot.enabled);
    historyEnable.title=armed?'Live Link stays ready for the Clip button.':'Enable quiet Live Link on this computer. Recording starts only with the Clip button.';
    historyToggle.disabled=!historySupported||historyTransition;
-   historyClose.disabled=historyTransition;
+   historyClose.disabled=false;
    historyRefresh.disabled=historyBusy||historyTransition||copyBusy||insertBusy||enableBusy;
    historyPrevious.disabled=historyBusy||copyBusy||insertBusy||enableBusy||historyOffset<=0;
    historyNext.disabled=historyBusy||copyBusy||insertBusy||enableBusy||historyOffset+PAGE>=historyTotal;
    historyRange.textContent=historyTotal?(historyOffset+1)+'\u2013'+Math.min(historyOffset+historyRows.length,historyTotal)+' of '+historyTotal:'No captures';
+   updateSetBar();
    for(const control of historyList.querySelectorAll('.history-copy,.history-insert'))control.disabled=copyBusy||insertBusy||enableBusy||historyTransition||control.dataset.ready!=='true';
+   for(const control of historyList.querySelectorAll('.history-delete'))control.disabled=copyBusy||insertBusy||enableBusy||historyTransition;
+   for(const control of historyList.querySelectorAll('.history-play,.history-folder'))control.disabled=copyBusy||insertBusy||enableBusy||historyTransition||audioBusy||control.dataset.audio!=='true';
    render();
  }
  function historyVisible(value){
    const wasOpen=historyOpen;historyOpen=Boolean(value);historyPanel.hidden=!historyOpen;
    document.body.classList.toggle('history-open',historyOpen);
    historyToggle.setAttribute('aria-expanded',String(historyOpen));
-   if(!historyOpen){historySequence++;historyActionSequence++;historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;clearCopyReceipt();clearTimeout(historyRefreshTimer);historyRefreshTimer=null;historyMessage('');}
-   else if(!wasOpen)queueHistoryRefresh(5000);
+   if(!historyOpen){closeTagMenu();stopHistoryAudio();historySequence++;historyActionSequence++;historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;audioBusy=false;clearCopyReceipt();clearTimeout(historyRefreshTimer);historyRefreshTimer=null;clearTimeout(historySearchTimer);historySearchTimer=null;historyQuery='';if(historySearch)historySearch.value='';updateSetBar();historyMessage('');}
+   else if(!wasOpen){loadSavedTags();queueHistoryRefresh(5000);}
    historyControls();
  }
  function dateLabel(value){
@@ -207,7 +421,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    historyList.replaceChildren();
    if(!historyRows.length){
      const empty=document.createElement('p');empty.className='history-empty';
-     empty.textContent=historyBusy?'Loading your captures\u2026':'No previous captures yet. Your saved recordings and new voice captures will appear here.';
+     empty.textContent=historyBusy?'Loading your captures\u2026':historyQuery?'No entries match \u201c'+historyQuery+'\u201d.':'No previous captures yet. Your saved recordings and new voice captures will appear here.';
      historyList.append(empty);historyControls();return;
    }
    for(const entry of historyRows){
@@ -232,7 +446,20 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      const hint=document.createElement('span');hint.className='history-insert-hint';
      const hintText=document.createElement('span');hintText.textContent=ready?(historyInsertSupported?'Insert into text field':'Update PineBox to insert'):'Waiting for transcription';
      hint.innerHTML='<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h8v5H5m3-3L5 9l3 3"/></svg>';hint.append(hintText);
-     content.append(heading,meta,preview,hint);
+     content.append(heading,meta,preview);
+     const matched=entryTagsFor(entry).slice(0,6);
+     if(matched.length){
+       const cardTags=document.createElement('div');cardTags.className='history-card-tags';
+       for(const tag of matched){
+         const chip=document.createElement('button');chip.type='button';chip.className='history-card-tag';chip.textContent=tag;chip.tabIndex=-1;
+         chip.title='Isolate entries tagged '+tag;
+         chip.addEventListener('click',event=>{event.stopPropagation();toggleTagFilter(tag);});
+         cardTags.append(chip);
+       }
+       content.append(cardTags);
+     }
+     content.append(hint);
+     row.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();openTagMenu(entry,event.clientX,event.clientY);});
      const insert=document.createElement('button');insert.type='button';insert.className='history-insert';
      insert.title=!ready?'Transcript is not ready':historyInsertSupported?'Paste the full transcription into the active text field. It stays on your clipboard.':'Update and rebuild PineBox to insert transcriptions';
      insert.setAttribute('aria-label','Insert '+title+' into active text field');
@@ -243,7 +470,31 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      copy.title=ready?'Copy transcription':'Transcript is not ready';copy.setAttribute('aria-label','Copy '+title);
      copy.dataset.ready=String(ready);copy.disabled=!ready||copyBusy||insertBusy;copy.innerHTML=COPY_ICON;
      copy.addEventListener('click',event=>{event.stopPropagation();copyCapture(entry.id,copy);});
-     row.append(content,insert,copy);historyList.append(row);
+     const actionsWrap=document.createElement('div');actionsWrap.className='history-row-actions';
+     actionsWrap.append(copy);
+     if(historyDeleteSupported&&entry.id){
+       const del=document.createElement('button');del.type='button';del.className='history-icon-button history-delete';
+       del.title='Delete entry, recording, transcription, and file';del.setAttribute('aria-label','Delete '+title);
+       del.disabled=copyBusy||insertBusy||enableBusy||historyTransition;del.innerHTML=DELETE_ICON;
+       del.addEventListener('click',event=>{event.stopPropagation();deleteCapture(entry.id,del);});
+       actionsWrap.append(del);
+     }
+     const hasAudio=Boolean(entry.recording_id&&entry.audio_available);
+     if(historyAudioSupported){
+       const play=document.createElement('button');play.type='button';play.className='history-icon-button history-play'+(historyAudioId&&historyAudioId===entry.recording_id?' is-playing':'');
+       play.title=hasAudio?'Play / stop audio':'Audio file unavailable';play.setAttribute('aria-label','Play audio for '+title);
+       play.dataset.audio=String(hasAudio);play.disabled=!hasAudio||copyBusy||insertBusy||enableBusy||historyTransition||audioBusy;play.innerHTML=SPEAKER_ICON;
+       play.addEventListener('click',event=>{event.stopPropagation();playCaptureAudio(entry.recording_id,play);});
+       actionsWrap.append(play);
+     }
+     if(historyFolderSupported){
+       const folder=document.createElement('button');folder.type='button';folder.className='history-icon-button history-folder';
+       folder.title=hasAudio?'Show clip in File Explorer':'Audio file unavailable';folder.setAttribute('aria-label','Open folder for '+title);
+       folder.dataset.audio=String(hasAudio);folder.disabled=!hasAudio||copyBusy||insertBusy||enableBusy||historyTransition||audioBusy;folder.innerHTML=FOLDER_ICON;
+       folder.addEventListener('click',event=>{event.stopPropagation();openCaptureFolder(entry.recording_id,folder);});
+       actionsWrap.append(folder);
+     }
+     row.append(content,insert,actionsWrap);historyList.append(row);
    }
    historyList.scrollTop=savedScroll;historyControls();
  }
@@ -262,7 +513,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    const interrupted=()=>quiet&&(action!==historyActionSequence||copyBusy||insertBusy||enableBusy||historyTransition||Date.now()<copyFeedbackUntil);
    historyRequest=true;historyBusy=true;if(!quiet)historyMessage('Loading capture history\u2026');historyControls();
    try{
-     const result=await api.listHistory({limit:PAGE,offset:nextOffset,q:''});
+     const result=await api.listHistory({limit:PAGE,offset:nextOffset,q:historyQuery});
      if(!current()||interrupted())return;
      if(!result||result.ok===false||!Array.isArray(result.items))throw Error('History is unavailable');
      const offset=Math.max(0,Number.isFinite(Number(result.offset))?Number(result.offset):nextOffset);
@@ -296,8 +547,10 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    }finally{historyTransition=false;historyControls();}
  }
 
- async function dismissHistory(){
-   if(!historyOpen||historyTransition||!historySupported)return;
+ async function dismissHistory(fromMouseDown=false){
+   if(historyDismissPending||!api)return;
+   if(!fromMouseDown&&Date.now()-historyLastDismissAt<350)return;
+   historyLastDismissAt=Date.now();
    // Cancel receipts before the IPC round trip: a pending insert must not
    // collapse a newly reopened History panel after this explicit dismissal.
    historySequence++;historyActionSequence++;clearTimeout(historyRefreshTimer);
@@ -305,15 +558,79 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    const current=()=>sequence===historyDismissSequence;
    historyDismissPending=true;historyTransition=true;historyControls();
    try{
-     const result=await (typeof api.dismissHistory==='function'?api.dismissHistory():api.closeHistory());
+     let result=null;
+     if(typeof api.dismissHistory==='function'){
+       try{result=await api.dismissHistory();}
+       catch(err){if(typeof api.closeHistory==='function')result=await api.closeHistory();else throw err;}
+     }else if(typeof api.closeHistory==='function'){result=await api.closeHistory();}
+     else if(typeof api.stop==='function'){result=await api.stop();}
      if(!current())return;
      if(result&&result.ok===false)throw Error('Dismissal failed');
      historyVisible(false);
    }catch(_){
      if(!current())return;
      historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;
+     try{window.close();}catch{}
      historyMessage('Could not close PineSpeak. Try the X again.','error');
    }finally{if(current()){historyDismissPending=false;historyTransition=false;historyControls();if(historyOpen)queueHistoryRefresh(5000);}}
+ }
+
+ async function playCaptureAudio(recordingId,control){
+   if(!recordingId||!historyOpen||!historyAudioSupported||audioBusy)return;
+   if(historyAudioId===recordingId&&historyAudio){stopHistoryAudio();historyMessage('');return;}
+   stopHistoryAudio();
+   const sequence=++historyActionSequence,current=()=>sequence===historyActionSequence&&historyOpen;
+   audioBusy=true;historyControls();historyMessage('Loading audio\u2026');
+   try{
+     const result=await api.audioHistory(String(recordingId));
+     if(!current())return;
+     if(!result||typeof result.data!=='string'||!result.data)throw Error('Audio unavailable');
+     const raw=atob(result.data),bytes=new Uint8Array(raw.length);
+     for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+     const blob=new Blob([bytes],{type:result.mime||'audio/ogg'});
+     historyAudioUrl=URL.createObjectURL(blob);
+     historyAudio=new Audio(historyAudioUrl);
+     historyAudioId=String(recordingId);
+     historyAudio.addEventListener('ended',()=>{if(historyAudioId===recordingId){stopHistoryAudio();historyMessage('');}});
+     historyAudio.addEventListener('error',()=>{if(historyAudioId===recordingId){stopHistoryAudio();historyMessage('Could not play audio.','error');}});
+     if(control.isConnected)control.classList.add('is-playing');
+     historyMessage('Playing audio\u2026 Click speaker again to stop.');
+     await historyAudio.play();
+   }catch(_){
+     stopHistoryAudio();
+     if(current())historyMessage('Could not play audio for this entry.','error');
+   }finally{if(current()){audioBusy=false;historyControls();}}
+ }
+
+ async function openCaptureFolder(recordingId,control){
+   if(!recordingId||!historyOpen||!historyFolderSupported||audioBusy||control.disabled)return;
+   const sequence=++historyActionSequence,current=()=>sequence===historyActionSequence&&historyOpen;
+   audioBusy=true;historyControls();historyMessage('Opening clip in File Explorer\u2026');
+   try{
+     const result=await api.openHistoryFolder(String(recordingId));
+     if(!current())return;
+     if(!result||result.opened!==true)throw Error('Could not open folder');
+     historyMessage('Opened in File Explorer.');
+   }catch(_){
+     if(current())historyMessage('Could not open clip folder.','error');
+   }finally{if(current()){audioBusy=false;historyControls();}}
+ }
+
+ async function deleteCapture(id,control){
+   if(copyBusy||insertBusy||enableBusy||historyTransition||!historyOpen||!historyDeleteSupported||control.disabled)return;
+   const sequence=++historyActionSequence,current=()=>sequence===historyActionSequence&&historyOpen;
+   copyBusy=true;historyControls();historyMessage('Deleting entry\u2026');
+   try{
+     const result=await api.deleteHistory(String(id));
+     if(!current())return;
+     if(!result||result.deleted!==true)throw Error('Delete failed');
+     historyRows=historyRows.filter(entry=>String(entry.id)!==String(id));
+     historyTotal=Math.max(0,historyTotal-1);
+     renderHistory();
+     historyMessage('Deleted entry and files.');
+     queueHistoryRefresh(1200);
+   }catch(_){if(current())historyMessage('Could not delete this entry. Refresh and try again.','error');}
+   finally{if(current()){copyBusy=false;historyControls();}}
  }
 
  async function copyCapture(id,control){
@@ -402,11 +719,75 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      loadHistory(historyOffset,true);
    },Math.max(delay,copyFeedbackUntil-Date.now()+20));
  }
- document.addEventListener('mousedown',event=>{if(event.target.closest('button'))event.preventDefault();});
+ async function refreshAndSyncHistory(){
+   if(historyBusy||historyTransition||copyBusy||insertBusy||enableBusy||!historyOpen)return;
+   if(typeof api?.syncHistory==='function'){
+     const sequence=++historyActionSequence,current=()=>sequence===historyActionSequence&&historyOpen;
+     historyBusy=true;historyControls();historyMessage('Syncing and transcribing latest entries\u2026');
+     try{await api.syncHistory();}catch(_){}
+     if(!current())return;
+     historyBusy=false;historyControls();
+     historyOffset=0;historyList.scrollTop=0;
+     await loadHistory(0,true);
+     if(current()){historyMessage('Syncing latest entries\u2026');queueHistoryRefresh(1500);}
+     return;
+   }
+   loadHistory();
+ }
+ document.addEventListener('mousedown',event=>{
+   if(historyCtx&&!historyCtx.hidden&&!event.target.closest('.history-ctx'))closeTagMenu();
+   if(event.target.closest('button'))event.preventDefault();
+ });
+ if(historySetCopy)historySetCopy.addEventListener('click',copyIsolatedSet);
+ if(historySetClear)historySetClear.addEventListener('click',()=>{historyQuery='';if(historySearch)historySearch.value='';historyOffset=0;renderTags();loadHistory(0,true);});
+ if(historyCtxInput){
+   historyCtxInput.addEventListener('mousedown',()=>{
+     if(api&&typeof api.setSearchFocus==='function')Promise.resolve(api.setSearchFocus(true)).then(()=>{historyCtxInput.focus();}).catch(()=>{});
+   });
+   historyCtxInput.addEventListener('keydown',event=>{if(event.key==='Escape'){event.stopPropagation();closeTagMenu();}});
+ }
+ if(historyCtxForm)historyCtxForm.addEventListener('submit',async event=>{
+   event.preventDefault();
+   const term=String(historyCtxInput?.value||'').replace(/\s+/g,' ').trim().slice(0,64);
+   const target=ctxEntry;
+   closeTagMenu();
+   if(!term||!target)return;
+   const next=normalizeTags([...entryTagsFor(target),term]);
+   await saveEntryTags(target,next,true);
+ });
+ if(historySearch){
+   historySearch.addEventListener('mousedown',()=>{
+     if(api&&typeof api.setSearchFocus==='function')Promise.resolve(api.setSearchFocus(true)).then(()=>{historySearch.focus();}).catch(()=>{});
+   });
+   historySearch.addEventListener('focus',()=>{
+     if(api&&typeof api.setSearchFocus==='function')Promise.resolve(api.setSearchFocus(true)).catch(()=>{});
+   });
+   historySearch.addEventListener('blur',()=>{
+     if(api&&typeof api.setSearchFocus==='function')Promise.resolve(api.setSearchFocus(false)).catch(()=>{});
+   });
+   historySearch.addEventListener('keydown',event=>{
+     if(event.key==='Escape'){
+       if(historySearch.value){historySearch.value='';historyQuery='';historyOffset=0;loadHistory(0,true);}
+       historySearch.blur();
+     }else if(event.key==='Enter'){
+       clearTimeout(historySearchTimer);historyQuery=historySearch.value.trim().slice(0,200);historyOffset=0;loadHistory(0,true);
+       historySearch.blur();
+     }
+   });
+   historySearch.addEventListener('input',()=>{
+     historyQuery=historySearch.value.trim().slice(0,200);historyOffset=0;
+     renderTags();
+     clearTimeout(historySearchTimer);
+     historySearchTimer=setTimeout(()=>{historySearchTimer=null;loadHistory(0,true);},220);
+   });
+ }
+ if(historyTagAdd)historyTagAdd.addEventListener('click',()=>{if(historySearch&&historySearch.value.trim()){addSavedTag(historySearch.value);historySearch.blur();}});
  historyToggle.addEventListener('click',()=>changeHistory(!historyOpen));
- historyClose.addEventListener('click',dismissHistory);
+ historyClose.addEventListener('pointerdown',event=>{if(event.button===0){event.preventDefault();dismissHistory(true);}});
+ historyClose.addEventListener('mousedown',event=>{if(event.button===0){event.preventDefault();dismissHistory(true);}});
+ historyClose.addEventListener('click',()=>dismissHistory(false));
  historyEnable.addEventListener('click',enableLiveLink);
- historyRefresh.addEventListener('click',()=>loadHistory());
+ historyRefresh.addEventListener('click',refreshAndSyncHistory);
  historyPrevious.addEventListener('click',()=>{if(!historyBusy&&historyOffset>0)loadHistory(Math.max(0,historyOffset-PAGE));});
  historyNext.addEventListener('click',()=>{if(!historyBusy&&historyOffset+PAGE<historyTotal)loadHistory(historyOffset+PAGE);});
  if(api&&typeof api.onHistoryState==='function')historyUnsubscribe=api.onHistoryState(value=>{
@@ -493,7 +874,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    else if(physical)stop.setAttribute('aria-description','Press the Clip button to stop a recording; this only turns off the computer link.');
    else if(Number(snapshot.queued_chars)>0)stop.setAttribute('aria-description','Clear pending words and close activity. Saved history is kept.');
    else stop.removeAttribute('aria-description');
-   stop.disabled=historyOpen?historyTransition:Boolean(stopPending&&!canCancelFinish);
+   stop.disabled=historyOpen?false:Boolean(stopPending&&!canCancelFinish);
  }
  function update(value){
    if(!value||typeof value!=='object')return;
@@ -505,9 +886,11 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
       ['starting','listening','transcribing','reconnecting','unavailable','error','disabled'].includes(String(value.state)))clearCopyReceipt();
    lastInserted=inserted;snapshot=value;historyControls();if(completed)queueHistoryRefresh();
  }
- stop.addEventListener('mousedown',event=>event.preventDefault());
+ stop.addEventListener('pointerdown',event=>{event.preventDefault();if(event.button===0&&historyOpen)dismissHistory(true);});
+ stop.addEventListener('mousedown',event=>{event.preventDefault();if(event.button===0&&historyOpen)dismissHistory(true);});
  stop.addEventListener('click',async()=>{
-   if(historyOpen){await dismissHistory();return;}
+   if(historyOpen){await dismissHistory(false);return;}
+   if(Date.now()-historyLastDismissAt<350)return;
    const canCancelFinish=stopPending&&stopWasRecording&&Boolean(snapshot?.finishing||snapshot?.state==='transcribing');
    if((stopPending&&!canCancelFinish)||!api||typeof api.stop!=='function')return;
    const sequence=++stopSequence;
@@ -529,7 +912,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    if(typeof api.onState==='function')unsubscribe=api.onState(update);
    if(typeof api.getStatus==='function')Promise.resolve(api.getStatus()).then(update).catch(()=>{status.textContent='Connection unavailable';});
  }else{status.textContent='Desktop connection required';host.dataset.state='unavailable';stop.disabled=true;}
- window.addEventListener('unload',()=>{historyOpen=false;historySequence++;historyActionSequence++;clearTimeout(timer);clearTimeout(copyTimer);clearCopyReceipt();clearTimeout(historyRefreshTimer);if(typeof unsubscribe==='function')unsubscribe();if(typeof historyUnsubscribe==='function')historyUnsubscribe();});
+ window.addEventListener('unload',()=>{stopHistoryAudio();historyOpen=false;historySequence++;historyActionSequence++;clearTimeout(timer);clearTimeout(copyTimer);clearCopyReceipt();clearTimeout(historyRefreshTimer);if(typeof unsubscribe==='function')unsubscribe();if(typeof historyUnsubscribe==='function')historyUnsubscribe();});
 })();
 </script>
 </body>

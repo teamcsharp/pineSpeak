@@ -21,7 +21,9 @@ public static class PineSpeakLiveInput {
     [StructLayout(LayoutKind.Sequential)] struct HARDWAREINPUT {
         public uint message; public ushort low, high;
     }
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
@@ -161,23 +163,39 @@ public static class PineSpeakLiveInput {
     static INPUT KeyInput(ushort key, bool up) {
         INPUT input=new INPUT();input.type=1;input.data.keyboard.vk=key;input.data.keyboard.flags=up?2u:0u;return input;
     }
+    static string PasteFocus(out IntPtr window, out string target, out double x, out double y, out string reason, out string code) {
+        window=GetForegroundWindow(); target=""; x=0; y=0; reason=""; code="";
+        if (window==IntPtr.Zero) { code="no_foreground_window"; reason=Reason(code); return code; }
+        if (Modifiers()) { code="modifier_held"; reason=Reason(code); return code; }
+        RECT bounds;
+        if (GetWindowRect(window,out bounds)) {
+            x=(bounds.left+bounds.right)/2.0; y=(bounds.top+bounds.bottom)/2.0;
+        }
+        target="hwnd:"+window.ToInt64().ToString();
+        return "";
+    }
     static object Paste(string expected, string text) {
         uint sequence=0;
+        bool windowTarget=expected!=null && expected.StartsWith("hwnd:");
         Func<string> validate=()=>{
             try {
-                IntPtr window;string reason,code;AutomationElement element=Focus(out window,out reason,out code);
-                if(element==null)return code;
-                return Key(element,window)==expected?"":"focus_changed";
+                if (windowTarget) {
+                    IntPtr window;string target,reason,code;double x,y;
+                    string blocked=PasteFocus(out window,out target,out x,out y,out reason,out code);
+                    if(blocked!="")return blocked;
+                    return target==expected?"":"focus_changed";
+                }
+                IntPtr win;string r,c;AutomationElement element=Focus(out win,out r,out c);
+                if(element==null)return c;
+                return Key(element,win)==expected?"":"focus_changed";
             } catch { return "accessibility_provider_error"; }
         };
         return PasteFlow(text,validate,value=>{
             Clipboard.SetText(value,TextDataFormat.UnicodeText);sequence=GetClipboardSequenceNumber();
         },value=>{
-            uint before=GetClipboardSequenceNumber();
-            if(sequence==0||before!=sequence)return false;
             string actual=Clipboard.GetText(TextDataFormat.UnicodeText);
-            return actual==value&&GetClipboardSequenceNumber()==sequence;
-        },()=>sequence!=0&&GetClipboardSequenceNumber()==sequence,()=>{
+            return actual==value;
+        },()=>Clipboard.ContainsText(TextDataFormat.UnicodeText)&&Clipboard.GetText(TextDataFormat.UnicodeText)==text,()=>{
             INPUT[] inputs=new INPUT[] {KeyInput(0x11,false),KeyInput(0x56,false),KeyInput(0x56,true),KeyInput(0x11,true)};
             return SendInput((uint)inputs.Length,inputs,Marshal.SizeOf(typeof(INPUT)));
         },sent=>{
@@ -257,6 +275,12 @@ public static class PineSpeakLiveInput {
     static object Run(Dictionary<string,object> command) {
         string op=command.ContainsKey("op") ? Convert.ToString(command["op"]) : "";
         if (op=="selftest") return SelfTest();
+        if (op=="probe_paste") {
+            IntPtr win; string pasteTarget, pasteReason, pasteCode; double px, py;
+            if (PasteFocus(out win,out pasteTarget,out px,out py,out pasteReason,out pasteCode)!="")
+                return No(pasteReason,pasteCode);
+            return new {ok=true, editable=true, target=pasteTarget, point=new {x=px,y=py}};
+        }
         if (op=="paste") return Paste(command.ContainsKey("target")?Convert.ToString(command["target"]):"",
             command.ContainsKey("text")?Convert.ToString(command["text"]):"");
         IntPtr window; string reason, code; AutomationElement element=Focus(out window,out reason,out code);
@@ -284,10 +308,26 @@ public static class PineSpeakLiveInput {
             reason="Windows did not accept the complete phrase. It will not be retried automatically."};
         return new {ok=true, inserted_chars=text.Length};
     }
-    [STAThread] public static void Main() {
+    [STAThread] public static void Main(string[] args) {
         Console.InputEncoding=new System.Text.UTF8Encoding(false);
         Console.OutputEncoding=new System.Text.UTF8Encoding(false);
         var serializer=new JavaScriptSerializer(); serializer.MaxJsonLength=12001000;
+        bool daemon=args!=null && args.Length>0 && args[0]=="--daemon";
+        if (daemon) {
+            string line;
+            while ((line=Console.ReadLine())!=null) {
+                if (line.Length==0) continue;
+                try {
+                    if (line.Length>12001000) { Console.WriteLine(serializer.Serialize(No("Invalid native request."))); Console.Out.Flush(); continue; }
+                    var command=serializer.Deserialize<Dictionary<string,object>>(line);
+                    Console.WriteLine(serializer.Serialize(Run(command)));
+                } catch (Exception) {
+                    Console.WriteLine(serializer.Serialize(No("The focused application does not expose a writable text field.","accessibility_provider_error")));
+                }
+                Console.Out.Flush();
+            }
+            return;
+        }
         try {
             string line=Console.ReadLine();
             if(line==null || line.Length>12001000) { Console.WriteLine(serializer.Serialize(No("Invalid native request."))); return; }

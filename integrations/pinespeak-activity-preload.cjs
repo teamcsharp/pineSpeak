@@ -8,7 +8,16 @@ contextBridge.exposeInMainWorld('pinespeakActivity',Object.freeze({
   closeHistory:()=>ipcRenderer.invoke('pinespeak:activity-history-close'),
   dismissHistory:()=>ipcRenderer.invoke('pinespeak:activity-history-dismiss'),
   listHistory:options=>ipcRenderer.invoke('pinespeak:activity-history-list',options),
+  syncHistory:()=>ipcRenderer.invoke('pinespeak:activity-history-sync'),
+  getTags:()=>ipcRenderer.invoke('pinespeak:activity-tags-get'),
+  saveTags:tags=>ipcRenderer.invoke('pinespeak:activity-tags-save',tags),
+  tagHistory:(id,tags,addToRules=true)=>ipcRenderer.invoke('pinespeak:activity-history-tag',{id,tags,addToRules}),
+  copyText:text=>ipcRenderer.invoke('pinespeak:activity-history-copy-text',text),
+  setSearchFocus:active=>ipcRenderer.invoke('pinespeak:activity-search-focus',Boolean(active)),
   copyHistory:id=>ipcRenderer.invoke('pinespeak:activity-history-copy',id),
+  deleteHistory:id=>ipcRenderer.invoke('pinespeak:activity-history-delete',id),
+  audioHistory:recordingId=>ipcRenderer.invoke('pinespeak:activity-history-audio',recordingId),
+  openHistoryFolder:recordingId=>ipcRenderer.invoke('pinespeak:activity-history-folder',recordingId),
   insertHistory:id=>ipcRenderer.invoke('pinespeak:activity-history-insert',id),
   onHistoryState:callback=>{
     if(typeof callback!=='function')throw Error('A history callback is required.');
