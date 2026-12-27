@@ -759,9 +759,11 @@ class LiveLink {
     try{
       this.renewButtonLease(turn).catch(()=>{});
       if(turn!==this.epoch||!this.enabled)return;
-      const before=await this.probeFocus();
+      const fastIdle=this.native?.universalButtonPaste===true&&this.targets.size===0&&!this.buttonActive;
+      const before=fastIdle?null:await this.probeFocus();
       if(turn!==this.epoch||!this.enabled)return;
-      this.observeButtonFocus(before);const requestedAt=this.clock();
+      if(!fastIdle)this.observeButtonFocus(before);
+      const requestedAt=this.clock();
       const events=await this.get(BUTTON_BASE+'/'+this.lease+'/events?after='+this.cursor);
       if(turn!==this.epoch||!this.enabled)return;
       if(events.closed||events.state==='closed'||(events.items||[]).some(event=>event.event==='error'))throw Object.assign(Error('Physical-button link closed.'),{terminal:true,reason:events.reason});
@@ -1058,14 +1060,16 @@ function createWidget(options){
   };
   function historyState(){return {open:historyOpen};}
   function notifyHistory(){if(win&&!win.isDestroyed())win.webContents.send('pinespeak:activity-history-state',historyState());}
-  function setHistory(value,guard=null){
+  function setHistory(value,guard=null,useCursor=false){
     if(destroyed||value&&typeof guard==='function'&&!guard())return {open:false};
     if(value){dismissed=false;dismissedGeneration=null;}
     if(value===historyOpen)return historyState();
     historyOpen=value;historyGuard=value?guard:null;++historyEpoch;historyInsertAbort?.abort();historyEnableAbort?.abort();cancel(timer);timer=null;
-    historyPoint=value?(point||(ready?screen.getCursorScreenPoint():null)):null;
+    const cursorPt=ready&&typeof screen?.getCursorScreenPoint==='function'?screen.getCursorScreenPoint():null;
+    historyPoint=value?((useCursor&&cursorPt)||point||cursorPt):null;
     onHistoryOpen(value);notifyHistory();
     update(lastState||getStatus());
+    if(value)showWindow(true);
     return historyState();
   }
   function hideWindow(){
@@ -1082,9 +1086,9 @@ function createWidget(options){
       setImmediate(()=>{try{if(!target.isDestroyed())target.destroy();}catch{}});
     }
   }
-  function showWindow(){
+  function showWindow(force=false){
     if(!win||win.isDestroyed())return;
-    if(windowShown&&win.isVisible?.()!==false)return;
+    if(!force&&windowShown&&win.isVisible?.()!==false)return;
     windowShown=true;
     try{win.setIgnoreMouseEvents?.(false);}catch{}
     try{win.setOpacity?.(1);}catch{}
@@ -1282,7 +1286,10 @@ function createWidget(options){
     const marginY=Math.min(20,Math.max(0,Math.floor(area.height/10)));
     const width=Math.max(1,Math.min(historyOpen?380:300,area.width-marginX*2));
     const height=Math.max(1,Math.min(historyOpen?430:58,area.height-marginY*2));
-    const next={x:Math.round(area.x+(area.width-width)/2),y:Math.round(area.y+area.height-height-marginY),width,height};
+    const desiredX=(historyOpen&&historyPoint&&Number.isFinite(historyPoint.x)&&typeof win.getNativeWindowHandle==='function')
+      ?Math.max(area.x+marginX,Math.min(area.x+area.width-width-marginX,Math.round(historyPoint.x-width/2)))
+      :Math.round(area.x+(area.width-width)/2);
+    const next={x:desiredX,y:Math.round(area.y+area.height-height-marginY),width,height};
     if(lastBounds&&lastBounds.x===next.x&&lastBounds.y===next.y&&lastBounds.width===next.width&&lastBounds.height===next.height)return;
     lastBounds=next;
     win.setBounds(next,false);
@@ -1310,7 +1317,7 @@ function createWidget(options){
       loaded=true;
       if(historyOpen&&historyGuard&&!historyGuard()){releaseHistory();notifyHistory();update(lastState||getStatus());return;}
       if(!destroyed&&ready&&win===created&&visible&&lastState&&!created.isDestroyed()){
-        win.webContents.send('pinespeak:activity-state',lastState);notifyHistory();position();showWindow();
+        win.webContents.send('pinespeak:activity-state',lastState);notifyHistory();position();showWindow(true);
       }
     });
     win.on('closed',()=>{if(win!==created)return;releaseHistory();cancel(timer);timer=null;visible=false;windowShown=false;searchFocused=false;lastBounds=null;win=null;});
@@ -1373,7 +1380,11 @@ function createWidget(options){
   },toggleHistory:(nativePoint,current)=>{
     if(destroyed||typeof current==='function'&&!current())return {open:false};
     if(historyOpen){dismissHistory();return {open:false,toggled:true};}
-    if(nativePoint)target(nativePoint);return setHistory(true,current);
+    // Always open on the monitor where the user's cursor currently is on multi-monitor setups,
+    // rather than an older field target left behind on another display.
+    const liveDesktop=Boolean(ready&&typeof screen?.getCursorScreenPoint==='function'&&process.platform==='win32');
+    if(!liveDesktop&&nativePoint)target(nativePoint);
+    return setHistory(true,current,liveDesktop);
   },closeHistory:()=>setHistory(false),dismissHistory};
 }
 function install(options){

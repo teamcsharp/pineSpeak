@@ -881,7 +881,7 @@ class PineLinkService:
     @property
     def pinebox_connected(self) -> bool:
         with self._state_lock:
-            return (time.time() - self.pinebox_heartbeat_at) < 12.0
+            return (time.time() - self.pinebox_heartbeat_at) < 25.0
 
     def note_pinebox_heartbeat(self, data: dict[str, Any]) -> dict[str, Any]:
         cid = data.get("client_instance")
