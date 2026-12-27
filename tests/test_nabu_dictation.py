@@ -177,3 +177,60 @@ def test_nabu_endpoints_enforce_auth_scopes(nabu_app):
             client.post(f"{BASE}/dictations/ingest", headers=_auth("nabu-reader-tok"), json={"text": "hi"}).status_code
             == 403
         )
+
+
+def test_vocabulary_correction_updates_history_whisper_prompt_and_future_dictations(nabu_app):
+    app, _cfg = nabu_app
+    with TestClient(app) as client:
+        # 1. Seed both a Clip recording and a Nabu capture containing misspelled "Naboo"
+        ing1 = client.post(
+            f"{BASE}/dictations/ingest",
+            headers=_auth("nabu-voice-tok"),
+            json={"text": "Press the Naboo button three times to use naboo.", "source": "nabu", "inject": False},
+        )
+        assert ing1.status_code == 200
+        hid1 = ing1.json()["history_id"]
+
+        # Also configure an auto-tag rule for "Nabu" to prove correcting Naboo -> Nabu applies tags
+        assert client.post(f"{BASE}/tags", headers=_auth("pinebox-pip-tok"), json={"tags": ["Nabu"]}).status_code == 200
+
+        # 2. Correct "Naboo" -> "Nabu" via the vocabulary correction endpoint
+        corr = client.post(
+            f"{BASE}/vocabulary/corrections",
+            headers=_auth("pinebox-pip-tok"),
+            json={"wrong": "Naboo", "right": "Nabu", "history_id": hid1, "update_history": True},
+        )
+        assert corr.status_code == 200
+        cdata = corr.json()
+        assert cdata["ok"] is True
+        assert cdata["updated_count"] == 1
+        assert cdata["entry"]["text"] == "Press the Nabu button three times to use Nabu."
+        assert "Nabu" in cdata["entry"]["tags"]
+
+        # 3. Verify Whisper prompt now includes "Nabu"
+        vlist = client.get(f"{BASE}/vocabulary/corrections", headers=_auth("nabu-reader-tok")).json()
+        assert vlist["rules"] == [{"wrong": "Naboo", "right": "Nabu"}]
+        assert "Nabu" in vlist["prompt"]
+
+        # 4. Future dictations automatically rewrite "Naboo" -> "Nabu" on ingest!
+        ing2 = client.post(
+            f"{BASE}/dictations/ingest",
+            headers=_auth("nabu-voice-tok"),
+            json={"text": "Hey naboo start dictation please", "source": "nabu", "inject": True},
+        )
+        assert ing2.status_code == 200
+        assert ing2.json()["text"] == "Hey Nabu start dictation please"
+
+        # 5. Active PC receives the already-corrected spelling for text-box injection
+        poll = client.post(
+            f"{BASE}/dictations/poll",
+            headers=_auth("pinebox-pip-tok"),
+            json={"client_instance": "desktop_vocab_test_123456", "client_name": "DeskPC", "idle_seconds": 0.1, "after": 0},
+        )
+        assert poll.status_code == 200
+        assert poll.json()["items"][0]["text"] == "Hey Nabu start dictation please"
+
+        # 6. Deleting the correction removes it from rules
+        d = client.delete(f"{BASE}/vocabulary/corrections/Naboo", headers=_auth("pinebox-pip-tok"))
+        assert d.status_code == 200
+        assert d.json()["rules"] == []

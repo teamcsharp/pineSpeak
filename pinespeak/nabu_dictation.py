@@ -167,6 +167,8 @@ class ExternalDictationRouter:
             return {"ok": False, "skipped": True, "reason": "empty_text"}
         if len(cleaned) > 100000:
             cleaned = cleaned[:100000]
+        if hasattr(self.store, "apply_saved_vocabulary"):
+            cleaned = self.store.apply_saved_vocabulary(cleaned)
         clean_source = source if source in ("nabu", "live_link", "quick_clipboard") else "nabu"
         clean_dev = (str(device_id or "Nabu_09f8a8").strip()[:64]) or "Nabu_09f8a8"
         now = time.time()

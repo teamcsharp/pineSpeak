@@ -2055,6 +2055,7 @@ def make_handler(service: PineLinkService):
                     or sub.startswith("/sessions")
                     or sub.startswith("/wifi")
                     or sub.startswith("/nabu")
+                    or sub.startswith("/vocabulary")
                     or sub == "/gestures"
                 )
                 if not allowed:
@@ -2222,6 +2223,7 @@ def make_handler(service: PineLinkService):
                         or sub.startswith("/wifi/")
                         or sub.startswith("/nabu/")
                         or sub.startswith("/dictations/")
+                        or sub.startswith("/vocabulary/")
                     )
                     if not allowed:
                         self._send_json({"ok": False, "error": "route_not_proxied"}, 404)

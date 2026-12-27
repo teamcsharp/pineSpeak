@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('pinespeakActivity',Object.freeze({
   getTags:()=>ipcRenderer.invoke('pinespeak:activity-tags-get'),
   saveTags:tags=>ipcRenderer.invoke('pinespeak:activity-tags-save',tags),
   tagHistory:(id,tags,addToRules=true)=>ipcRenderer.invoke('pinespeak:activity-history-tag',{id,tags,addToRules}),
+  correctWord:payload=>ipcRenderer.invoke('pinespeak:activity-correct-word',payload),
   copyText:text=>ipcRenderer.invoke('pinespeak:activity-history-copy-text',text),
   setSearchFocus:active=>ipcRenderer.invoke('pinespeak:activity-search-focus',Boolean(active)),
   copyHistory:id=>ipcRenderer.invoke('pinespeak:activity-history-copy',id),

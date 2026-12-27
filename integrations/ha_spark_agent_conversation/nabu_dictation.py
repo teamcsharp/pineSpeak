@@ -6,10 +6,13 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from aiohttp import ClientError
 
 from homeassistant.components import conversation
+from homeassistant.components.assist_pipeline import pipeline as assist_pipeline_mod
+from homeassistant.components.assist_pipeline import vad as assist_vad_mod
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
@@ -19,35 +22,54 @@ from homeassistant.helpers.event import async_track_state_change_event
 _LOGGER = logging.getLogger(__name__)
 
 CONF_NABU_DICTATION_MODE = "nabu_dictation_mode"
+CONF_PRIOR_VAD_SENSITIVITY = "nabu_prior_vad_sensitivity"
 NABU_BUTTON_ENTITY = "event.home_assistant_voice_09f8a8_button_press"
 NABU_SATELLITE_ENTITY = "assist_satellite.home_assistant_voice_09f8a8_assist_satellite"
 NABU_LED_ENTITY = "light.home_assistant_voice_09f8a8_led_ring"
+NABU_VAD_SELECT_ENTITY = "select.home_assistant_voice_09f8a8_finished_speaking_detection"
 DEFAULT_NABU_DEVICE_ID = "a1bd33cc8ed13ad7fe50ef34d9e1955d"
 PINESPEAK_URL = "http://127.0.0.1:8179"
 PINESPEAK_TOKEN_PATH = Path("/config/.pinespeak_nabu.token")
 DICTATION_LED_RGB = [34, 211, 138]  # PineLink emerald green
 DICTATION_LED_BRIGHTNESS = 180
 
+# Dictation mode dead-air tolerance:
+# Double the silence wait before cutting to transcription + allow slightly more
+# natural breathing/dead-air pauses and up to 60s continuous dictation.
+DICTATION_SILENCE_MULTIPLIER = 2.0
+DICTATION_MIN_SILENCE_SECONDS = 2.0
+DICTATION_IN_COMMAND_SPEECH_THRESHOLD = 0.38
+DICTATION_RESET_SECONDS = 1.6
+DICTATION_TIMEOUT_SECONDS = 60.0
+
+_ORIG_SEGMENTER_CLS = assist_vad_mod.VoiceCommandSegmenter
+
 
 class NabuDictationController:
     """Switches the desk Nabu Voice PE between Assistant Mode and PineLink Dictation Mode.
 
     - Triple-pressing the physical Nabu button toggles dictation mode on/off.
-    - While dictation mode is active, single-pressing and speaking sends the
-      transcribed speech directly to PineSpeak/PineLink for history + text-box
-      injection, bypassing the Spark Agent LLM and staying silent.
-    - Keeps the Nabu LED ring glowing PineLink emerald green while in dictation mode.
+    - While dictation mode is active:
+      * Switches Voice PE finished-speaking detection to "relaxed" and doubles
+        the VAD silence cutoff (min 2.0s, ~2.5s when relaxed) with gentler
+        mid-sentence dead-air tolerance and a 60s utterance cap.
+      * Single-pressing and speaking sends transcribed speech directly to
+        PineSpeak/PineLink for history + active-PC text-box injection, bypassing
+        the Spark Agent LLM and staying silent.
+      * Keeps the Nabu LED ring glowing PineLink emerald green.
     """
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
         self.enabled: bool = bool(entry.options.get(CONF_NABU_DICTATION_MODE, False))
+        self.prior_vad_option: str = str(entry.options.get(CONF_PRIOR_VAD_SENSITIVITY, "default") or "default")
         self._listeners: set[Callable[[], None]] = set()
         self._unsubs: list[Callable[[], None]] = []
         self._last_toggle_mono: float = 0.0
         self._token_cache: str | None = None
         self._led_refresh_task: asyncio.Task | None = None
+        self._vad_patched: bool = False
 
     def add_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
         self._listeners.add(cb)
@@ -60,15 +82,20 @@ class NabuDictationController:
             except Exception:
                 _LOGGER.debug("Nabu dictation listener error", exc_info=True)
 
-    def _read_token(self) -> str:
+    async def _async_read_token(self) -> str:
         if self._token_cache:
             return self._token_cache
-        try:
+
+        def _load() -> str:
             if PINESPEAK_TOKEN_PATH.is_file():
-                tok = PINESPEAK_TOKEN_PATH.read_text(encoding="utf-8").strip()
-                if tok:
-                    self._token_cache = tok
-                    return tok
+                return PINESPEAK_TOKEN_PATH.read_text(encoding="utf-8").strip()
+            return ""
+
+        try:
+            tok = await self.hass.async_add_executor_job(_load)
+            if tok:
+                self._token_cache = tok
+                return tok
         except OSError as err:
             _LOGGER.warning("Could not read PineSpeak Nabu token: %s", err)
         return ""
@@ -91,14 +118,78 @@ class NabuDictationController:
         nabu_dev = self._nabu_device_id()
         if dev_id:
             return dev_id == nabu_dev
-        # Fallback if HA omitted device_id: check whether the Nabu satellite is active.
         sat_state = self.hass.states.get(NABU_SATELLITE_ENTITY)
         if sat_state and sat_state.state in ("listening", "processing", "responding"):
             return True
         return False
 
+    def _install_vad_hook(self) -> None:
+        """Extend Assist VAD silence tolerance only while Nabu dictation mode is active."""
+        if self._vad_patched:
+            return
+        controller = self
+
+        def _segmenter_factory(*args: Any, **kwargs: Any):
+            if controller.enabled:
+                base_silence = kwargs.get("silence_seconds")
+                if base_silence is None:
+                    base_silence = 1.25
+                kwargs["silence_seconds"] = max(
+                    DICTATION_MIN_SILENCE_SECONDS,
+                    round(float(base_silence) * DICTATION_SILENCE_MULTIPLIER, 2),
+                )
+                kwargs.setdefault(
+                    "in_command_speech_threshold",
+                    DICTATION_IN_COMMAND_SPEECH_THRESHOLD,
+                )
+                kwargs.setdefault("reset_seconds", DICTATION_RESET_SECONDS)
+                kwargs.setdefault("timeout_seconds", DICTATION_TIMEOUT_SECONDS)
+            return _ORIG_SEGMENTER_CLS(*args, **kwargs)
+
+        assist_pipeline_mod.VoiceCommandSegmenter = _segmenter_factory  # type: ignore[assignment]
+        self._vad_patched = True
+
+    def _uninstall_vad_hook(self) -> None:
+        if self._vad_patched:
+            assist_pipeline_mod.VoiceCommandSegmenter = _ORIG_SEGMENTER_CLS
+            self._vad_patched = False
+
+    async def _apply_vad_select(self, dictation_on: bool) -> None:
+        """Switch Nabu finished-speaking detection to relaxed in dictation mode, restore on exit."""
+        st = self.hass.states.get(NABU_VAD_SELECT_ENTITY)
+        if st is None:
+            return
+        options = st.attributes.get("options") or []
+        try:
+            if dictation_on:
+                cur = st.state
+                if cur in ("default", "aggressive") and cur != self.prior_vad_option:
+                    self.prior_vad_option = cur
+                    entry_opts = dict(self.entry.options)
+                    entry_opts[CONF_PRIOR_VAD_SENSITIVITY] = cur
+                    self.hass.config_entries.async_update_entry(self.entry, options=entry_opts)
+                if "relaxed" in options and st.state != "relaxed":
+                    await self.hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"entity_id": NABU_VAD_SELECT_ENTITY, "option": "relaxed"},
+                        blocking=False,
+                    )
+            else:
+                restore = self.prior_vad_option if self.prior_vad_option in options else "default"
+                if restore in options and st.state != restore:
+                    await self.hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {"entity_id": NABU_VAD_SELECT_ENTITY, "option": restore},
+                        blocking=False,
+                    )
+        except Exception as err:
+            _LOGGER.debug("Could not update Nabu finished-speaking sensitivity: %s", err)
+
     async def async_start(self) -> None:
         """Attach Home Assistant event listeners for Nabu button & satellite state."""
+        self._install_vad_hook()
         self._unsubs.append(
             async_track_state_change_event(
                 self.hass, [NABU_BUTTON_ENTITY], self._handle_button_state_change
@@ -109,9 +200,9 @@ class NabuDictationController:
                 self.hass, [NABU_SATELLITE_ENTITY], self._handle_satellite_state_change
             )
         )
-        # Sync persisted state to PineSpeak & LED ring on startup
         self.hass.async_create_task(self._sync_mode_to_pinespeak(self.enabled))
         if self.enabled:
+            self.hass.async_create_task(self._apply_vad_select(True))
             self._schedule_led_refresh(1.0)
         _LOGGER.info(
             "Nabu triple-press dictation controller active (mode=%s)",
@@ -119,6 +210,7 @@ class NabuDictationController:
         )
 
     async def async_stop(self) -> None:
+        self._uninstall_vad_hook()
         for unsub in self._unsubs:
             try:
                 unsub()
@@ -134,7 +226,6 @@ class NabuDictationController:
         new_state = event.data.get("new_state")
         if new_state is None or new_state.state in ("unknown", "unavailable"):
             return
-        # Ignore initial HA boot restoration (old_state is None or timestamp unchanged)
         if old_state is None or old_state.state == new_state.state:
             return
         event_type = new_state.attributes.get("event_type")
@@ -157,7 +248,6 @@ class NabuDictationController:
             return
         new_state = event.data.get("new_state")
         if new_state is not None and new_state.state == "idle":
-            # Restore PineLink green indicator after Voice PE clears its listening ring.
             self._schedule_led_refresh(0.5)
 
     def _schedule_led_refresh(self, delay_s: float) -> None:
@@ -218,7 +308,7 @@ class NabuDictationController:
             _LOGGER.debug("Could not announce Nabu mode change: %s", err)
 
     async def _sync_mode_to_pinespeak(self, enabled: bool) -> None:
-        token = self._read_token()
+        token = await self._async_read_token()
         if not token:
             return
         session = async_get_clientsession(self.hass)
@@ -247,6 +337,7 @@ class NabuDictationController:
         self.hass.config_entries.async_update_entry(self.entry, options=options)
         self._notify()
 
+        await self._apply_vad_select(self.enabled)
         await self._sync_mode_to_pinespeak(self.enabled)
         await self._set_led(self.enabled)
         if announce:
@@ -256,7 +347,7 @@ class NabuDictationController:
 
     async def async_send_dictation(self, text: str) -> tuple[bool, str | None]:
         """Deliver spoken text straight to PineSpeak for history + active-PC injection."""
-        token = self._read_token()
+        token = await self._async_read_token()
         if not token:
             return False, "PineSpeak Nabu token file is missing."
         session = async_get_clientsession(self.hass)

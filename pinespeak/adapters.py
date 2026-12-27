@@ -166,7 +166,19 @@ class Whisper:
     def __init__(self,config):
         self.config=config
         self.inference_lock=asyncio.Lock()
+        self.prompt_provider=None
         self.client=httpx.AsyncClient(base_url=config.whisper_url,timeout=360,trust_env=False)
+
+    def _whisper_data(self):
+        data={"response_format":"json","language":self.config.language}
+        if callable(self.prompt_provider):
+            try:
+                prompt=str(self.prompt_provider() or "").strip()
+                if prompt:
+                    data["prompt"]=prompt
+            except Exception:
+                pass
+        return data
 
     async def health(self):
         r=await self.client.get("/health",timeout=5)
@@ -187,7 +199,7 @@ class Whisper:
             wav.writeframes(pcm)
         response=await self.client.post("/inference",
             files={"file":("phrase.wav",buffer.getvalue(),"audio/wav")},
-            data={"response_format":"json","language":self.config.language},timeout=60)
+            data=self._whisper_data(),timeout=60)
         response.raise_for_status()
         result=response.json()
         if not isinstance(result,dict) or not isinstance(result.get("text"),str):
@@ -215,7 +227,7 @@ class Whisper:
             wav_bytes=_pcm_to_wav_bytes(pcm)
         on_transcribing()
         response=await self.client.post("/inference",files={"file":("audio.wav",wav_bytes,"audio/wav")},
-            data={"response_format":"json","language":self.config.language})
+            data=self._whisper_data())
         response.raise_for_status()
         result=response.json()
         if not isinstance(result,dict) or not isinstance(result.get("text"),str):

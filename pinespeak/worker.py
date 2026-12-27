@@ -141,6 +141,7 @@ class Worker:
         self.config,self.store=config,store
         self.media=Media(config,store)
         self.clip,self.whisper=Clip(config.clip_url,self.media.resume_file),Whisper(config)
+        self.whisper.prompt_provider=self.store.vocabulary_prompt
         self.local_asr=LocalAsrCoordinator()
         self.status={"state":"unknown"}
         self.error=None
@@ -698,7 +699,8 @@ class Worker:
                             self.local_asr.release(job["id"])
                     if await asyncio.to_thread(digest_file,path)!=row["digest"]:
                         raise ValueError("Recording changed during transcription")
-                    result={"text":provider_result["text"],"provider_response":provider_result,"digest":row["digest"],
+                    final_text=self.store.apply_saved_vocabulary(provider_result["text"])
+                    result={"text":final_text,"provider_response":provider_result,"digest":row["digest"],
                             "model":used_model,"language":self.config.language}
                     await asyncio.to_thread(atomic_json,artifact,result)
                 if result.get("digest")!=row["digest"]:

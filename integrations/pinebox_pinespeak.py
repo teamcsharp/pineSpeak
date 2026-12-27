@@ -534,6 +534,14 @@ def install(app, namespace):
     async def local_asr_submit(body: LocalAsrSubmitRequest, _=private):
         return await forward("POST", "/local-asr/submit", body=body.model_dump())
 
+    @app.get(PREFIX + "/vocabulary/corrections")
+    async def get_vocabulary_corrections(_=private):
+        return await forward("GET", "/vocabulary/corrections")
+
+    @app.post(PREFIX + "/vocabulary/corrections")
+    async def add_vocabulary_correction(body: dict, _=private):
+        return await forward("POST", "/vocabulary/corrections", body=body)
+
     @app.post(PREFIX + "/button-link/start")
     async def button_start(body: ButtonStartRequest, _=private):
         return await forward("POST", "/button-link/start", body=body.model_dump())

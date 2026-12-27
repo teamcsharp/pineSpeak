@@ -387,6 +387,8 @@ class LiveLink:
 
                 t_asr_done=time.time()
                 text=str(result.get("text") or "").strip()
+                if text and store is not None and hasattr(store,"apply_saved_vocabulary"):
+                    text=store.apply_saved_vocabulary(text)
                 if text:
                     await self.retain_history(s,phrase,text)
                 self.emit(s,"segment.final",{**phrase,"text":text,"model":used_model})

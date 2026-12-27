@@ -63,6 +63,13 @@ class HistoryTags(BaseModel):
     tags: list[str]=Field(default_factory=list,max_length=60)
     add_to_rules: bool=True
 
+class VocabularyCorrection(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    wrong: str=Field(min_length=1,max_length=80)
+    right: str=Field(min_length=1,max_length=80)
+    history_id: str|None=Field(default=None,max_length=100)
+    update_history: bool=True
+
 class HistoryWakePoll(BaseModel):
     model_config=ConfigDict(extra="forbid")
     client_instance: str=Field(min_length=16,max_length=128,pattern=r"^[A-Za-z0-9_-]+$")
@@ -770,6 +777,24 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     @app.get(BASE+"/nabu/status")
     def nabu_status(client=read):
         return nabu.status()
+
+    @app.get(BASE+"/vocabulary/corrections")
+    def get_vocabulary_corrections(client=read):
+        return {"rules":store.get_vocabulary(),"prompt":store.vocabulary_prompt()}
+
+    @app.post(BASE+"/vocabulary/corrections")
+    def add_vocabulary_correction(req:VocabularyCorrection,client=write):
+        return store.add_vocabulary_correction(
+            req.wrong,
+            req.right,
+            history_id=req.history_id,
+            update_history=req.update_history,
+            actor=client["name"],
+        )
+
+    @app.delete(BASE+"/vocabulary/corrections/{wrong}")
+    def delete_vocabulary_correction(wrong:str,client=write):
+        return store.delete_vocabulary_correction(wrong)
 
     @app.post(BASE+"/nabu/mode")
     def nabu_set_mode(req:NabuModeUpdate,client=device):

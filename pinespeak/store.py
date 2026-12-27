@@ -232,9 +232,10 @@ class Store:
             if old and old["source"] != source:
                 raise StoreConflict("Capture source cannot change")
             parts = json.loads(old["segments"]) if old else {}
+            vocab_rules = self._read_vocab(db)
             for segment_id, text in incoming.items():
-                parts.setdefault(segment_id, text)
-            text = " ".join(parts.values())
+                parts.setdefault(segment_id, self.apply_vocabulary(text, vocab_rules))
+            text = self.apply_vocabulary(" ".join(parts.values()), vocab_rules)
             completion = "complete" if complete or (old and old["completion"] == "complete") else "partial"
             changed = not old or old["text"] != text or old["completion"] != completion
             if changed:
@@ -345,6 +346,218 @@ class Store:
     def get_tags(self):
         with self.connection() as db:
             return self._read_tags(db)
+
+    @staticmethod
+    def _clean_vocab_term(value):
+        if not isinstance(value, str):
+            return ""
+        return re.sub(r"\s+", " ", value).strip()[:80]
+
+    @staticmethod
+    def _parse_vocab_json(raw):
+        if not raw:
+            return []
+        try:
+            items = json.loads(raw) if isinstance(raw, str) else raw
+        except (ValueError, TypeError):
+            return []
+        if not isinstance(items, list):
+            return []
+        out, seen = [], set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            w = Store._clean_vocab_term(item.get("wrong"))
+            r = Store._clean_vocab_term(item.get("right"))
+            if not w or not r or w == r:
+                continue
+            key = w.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"wrong": w, "right": r})
+            if len(out) >= 200:
+                break
+        return out
+
+    @staticmethod
+    def _read_vocab(db):
+        row = db.execute("SELECT value FROM library_metadata WHERE key='vocabulary_corrections'").fetchone()
+        return Store._parse_vocab_json(row["value"]) if row else []
+
+    @staticmethod
+    def _replace_term(text, wrong, right):
+        if not text or not wrong or not right or wrong == right:
+            return text
+        left_b = r"(?<!\w)" if re.match(r"\w", wrong[0]) else ""
+        right_b = r"(?!\w)" if re.match(r"\w", wrong[-1]) else ""
+        pattern = re.compile(left_b + re.escape(wrong) + right_b, re.IGNORECASE)
+        explicit_case = any(ch.isupper() for ch in right)
+
+        def repl(match):
+            matched = match.group(0)
+            if explicit_case:
+                return right
+            if matched.isupper() and len(matched) > 1:
+                return right.upper()
+            if matched[0].isupper():
+                return right[0].upper() + right[1:]
+            return right
+
+        return pattern.sub(repl, text)
+
+    @classmethod
+    def apply_vocabulary(cls, text, rules=None):
+        if not isinstance(text, str) or not text:
+            return text
+        if not rules:
+            return text
+        ordered = sorted(rules, key=lambda r: len(r.get("wrong", "")), reverse=True)
+        out = text
+        for rule in ordered:
+            out = cls._replace_term(out, rule.get("wrong", ""), rule.get("right", ""))
+        return out
+
+    def apply_saved_vocabulary(self, text):
+        if not isinstance(text, str) or not text:
+            return text
+        with self.connection() as db:
+            rules = self._read_vocab(db)
+        return self.apply_vocabulary(text, rules)
+
+    def get_vocabulary(self):
+        with self.connection() as db:
+            return self._read_vocab(db)
+
+    def vocabulary_prompt(self):
+        rules = self.get_vocabulary()
+        if not rules:
+            return ""
+        terms, seen, total = [], set(), 0
+        for rule in rules:
+            term = rule.get("right", "").strip()
+            key = term.lower()
+            if not term or key in seen:
+                continue
+            if total + len(term) + 2 > 220:
+                break
+            seen.add(key)
+            terms.append(term)
+            total += len(term) + 2
+        return ", ".join(terms)
+
+    def add_vocabulary_correction(self, wrong, right, *, history_id=None, update_history=True, actor="user"):
+        w = self._clean_vocab_term(wrong)
+        r = self._clean_vocab_term(right)
+        if not w or not r:
+            raise ValueError("Both original and corrected words are required")
+        if w == r:
+            raise ValueError("Corrected word must differ from original")
+        if history_id is not None and not re.fullmatch(r"(?:recording|capture):[A-Za-z0-9_-]{1,80}", history_id):
+            raise ValueError("Invalid history identifier")
+        now = time.time()
+        updated_count = 0
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = self._read_vocab(db)
+            next_rules = [item for item in existing if item["wrong"].lower() != w.lower()]
+            next_rules.insert(0, {"wrong": w, "right": r})
+            next_rules = next_rules[:200]
+            db.execute(
+                "INSERT INTO library_metadata(key,value) VALUES('vocabulary_corrections',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps(next_rules),),
+            )
+            tag_rules = self._read_tags(db)
+            single_rule = [{"wrong": w, "right": r}]
+            target_kind, target_raw = history_id.split(":", 1) if history_id else (None, None)
+
+            # Update recordings (either all matching entries or just the targeted entry)
+            rec_rows = (
+                db.execute("SELECT id, machine_text, edited_text, tags FROM recordings WHERE trashed_at IS NULL").fetchall()
+                if update_history
+                else (
+                    db.execute("SELECT id, machine_text, edited_text, tags FROM recordings WHERE id=? AND trashed_at IS NULL", (target_raw,)).fetchall()
+                    if target_kind == "recording"
+                    else []
+                )
+            )
+            for row in rec_rows:
+                cur_text = row["edited_text"] if row["edited_text"] is not None else row["machine_text"]
+                if not cur_text:
+                    continue
+                new_text = self.apply_vocabulary(cur_text, single_rule)
+                if new_text != cur_text:
+                    old_tags = self._parse_tags_json(row["tags"])
+                    merged_tags = self.merge_auto_tags(old_tags, new_text, tag_rules)
+                    db.execute(
+                        "INSERT INTO revisions(recording_id,machine_text,edited_text,actor,created_at) VALUES(?,?,?,?,?)",
+                        (row["id"], row["machine_text"], row["edited_text"], actor, now),
+                    )
+                    db.execute(
+                        "UPDATE recordings SET edited_text=?, tags=?, version=version+1 WHERE id=?",
+                        (new_text, json.dumps(merged_tags), row["id"]),
+                    )
+                    updated_count += 1
+
+            # Update capture_history (Nabu, Live Link, Quick clipboard)
+            cap_rows = (
+                db.execute("SELECT id, text, segments, coalesce(tags,'[]') AS tags FROM capture_history").fetchall()
+                if update_history
+                else (
+                    db.execute("SELECT id, text, segments, coalesce(tags,'[]') AS tags FROM capture_history WHERE id=?", (target_raw,)).fetchall()
+                    if target_kind == "capture"
+                    else []
+                )
+            )
+            for row in cap_rows:
+                cur_text = row["text"] or ""
+                if not cur_text:
+                    continue
+                new_text = self.apply_vocabulary(cur_text, single_rule)
+                if new_text != cur_text:
+                    try:
+                        segs = json.loads(row["segments"]) if row["segments"] else {}
+                        if isinstance(segs, dict):
+                            segs = {k: self.apply_vocabulary(v, single_rule) for k, v in segs.items()}
+                    except (ValueError, TypeError):
+                        segs = {}
+                    old_tags = self._parse_tags_json(row["tags"])
+                    merged_tags = self.merge_auto_tags(old_tags, new_text, tag_rules)
+                    db.execute(
+                        "UPDATE capture_history SET text=?, segments=?, tags=? WHERE id=?",
+                        (new_text, json.dumps(segs), json.dumps(merged_tags), row["id"]),
+                    )
+                    updated_count += 1
+
+            self.event(
+                db,
+                "vocabulary.updated",
+                {"wrong": w, "right": r, "updated_count": updated_count, "actor": actor},
+            )
+        entry = self.get_history(history_id) if history_id else None
+        return {
+            "ok": True,
+            "rule": {"wrong": w, "right": r},
+            "rules": next_rules,
+            "updated_count": updated_count,
+            "entry": entry,
+        }
+
+    def delete_vocabulary_correction(self, wrong):
+        key = self._clean_vocab_term(wrong).lower()
+        if not key:
+            raise ValueError("Correction key is required")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = self._read_vocab(db)
+            next_rules = [item for item in existing if item["wrong"].lower() != key]
+            db.execute(
+                "INSERT INTO library_metadata(key,value) VALUES('vocabulary_corrections',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps(next_rules),),
+            )
+        return {"ok": True, "rules": next_rules}
 
     def set_tags(self, tags):
         cleaned = self.clean_tags(tags)
@@ -747,6 +960,9 @@ class Store:
             row=db.execute("SELECT * FROM recordings WHERE id=?",(job["recording_id"],)).fetchone()
             if row is None or row["trashed_at"] is not None or row["digest"] != job["payload"]["digest"] or json.loads(row["metadata"]).get("verification_error"):
                 raise ValueError("Audio changed during transcription; result was not published")
+            vocab_rules = self._read_vocab(db)
+            if vocab_rules and isinstance(text, str):
+                text = self.apply_vocabulary(text, vocab_rules)
             db.execute("INSERT INTO revisions(recording_id,machine_text,edited_text,actor,created_at) VALUES(?,?,?,?,?)",
                        (row["id"],row["machine_text"],row["edited_text"],"whisper",time.time()))
             rules = self._read_tags(db)

@@ -1048,7 +1048,7 @@ class LiveLink {
 function createWidget(options){
   // Electron's screen export may be a lazy native-module getter. Do not even
   // read it, subscribe to it, or construct BrowserWindow until app is ready.
-  const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,onSyncHistory,getTags,saveTags,tagHistory,copyText,copyHistory,deleteHistory,getHistoryAudio,openHistoryFolder,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
+  const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,onSyncHistory,getTags,saveTags,tagHistory,correctWord,copyText,copyHistory,deleteHistory,getHistoryAudio,openHistoryFolder,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
     schedule=setTimeout,cancel=clearTimeout,
     html=path.join(__dirname,'pinespeak-activity.html'),
     preload=path.join(__dirname,'pinespeak-activity-preload.cjs')}=options;
@@ -1188,6 +1188,18 @@ function createWidget(options){
     if(!Array.isArray(tags)||tags.length>60)throw Error('Invalid tag list.');
     if(typeof tagHistory!=='function')throw Error('Tagging entries is unavailable.');
     return await tagHistory(id,tags,addToRules);
+  });
+  ipcMain.handle('pinespeak:activity-correct-word',async(event,payload)=>{
+    own(event);
+    if(!historyOpen)throw Error('Open transcript history first.');
+    const wrong=typeof payload?.wrong==='string'?payload.wrong.trim():'';
+    const right=typeof payload?.right==='string'?payload.right.trim():'';
+    const historyId=typeof payload?.history_id==='string'&&payload.history_id?payload.history_id:null;
+    const updateHistory=payload?.update_history!==false;
+    if(!wrong||!right||wrong.length>80||right.length>80)throw Error('Enter both the original and corrected spelling.');
+    if(historyId&&!/^(recording|capture):[A-Za-z0-9_-]{1,80}$/.test(historyId))throw Error('Invalid history entry.');
+    if(typeof correctWord!=='function')throw Error('Word correction is unavailable.');
+    return await correctWord({wrong,right,history_id:historyId,update_history:updateHistory});
   });
   ipcMain.handle('pinespeak:activity-history-copy-text',(event,text)=>{
     own(event);
@@ -1545,6 +1557,11 @@ function install(options){
     tagHistory:async(id,tags,addToRules=true)=>{
       const result=await post('/api/pinespeak/history/'+encodeURIComponent(id)+'/tags',{tags,add_to_rules:addToRules!==false});
       return {id,tags:Array.isArray(result?.tags)?result.tags:[],saved_tags:Array.isArray(result?.saved_tags)?result.saved_tags:null};
+    },
+    correctWord:async({wrong,right,history_id,update_history=true})=>{
+      return await post('/api/pinespeak/vocabulary/corrections',{
+        wrong,right,history_id:history_id||null,update_history:update_history!==false
+      });
     },
     copyText:text=>{
       if(!clipboard||typeof clipboard.writeText!=='function')throw Error('The local clipboard is unavailable.');
