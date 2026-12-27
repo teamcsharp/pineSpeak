@@ -160,7 +160,7 @@ function makeNative({userData,source,platform=process.platform,run=child}) {
     if(signal?.aborted)throw Error('Native request cancelled.');
     const abort=new AbortController(),revoke=()=>abort.abort();requests.add(abort);
     signal?.addEventListener('abort',revoke,{once:true});
-    const payload=JSON.stringify(body)+'\n',timeout=body.op==='paste'?12000:body.op==='probe_paste'?10000:4000;
+    const payload=JSON.stringify(body)+'\n',timeout=body.op==='paste'?8000:body.op==='probe_paste'?5000:2000;
     try{
       let raw;
       if(run===child){
