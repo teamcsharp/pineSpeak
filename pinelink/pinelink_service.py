@@ -80,7 +80,7 @@ def load_config() -> dict[str, Any]:
     cfg_file = pinelink_data_dir() / "config.json"
     if cfg_file.is_file():
         try:
-            saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+            saved = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
             if isinstance(saved, dict):
                 for key in (
                     "host", "port", "spark_url", "api_key", "api_prefix",
@@ -97,7 +97,7 @@ def load_config() -> dict[str, Any]:
     pinebox_cfg = _appdata_dir() / "pinebox-desktop" / "pinebox-desktop.json"
     if (not cfg["spark_url"] or not cfg["api_key"]) and pinebox_cfg.is_file():
         try:
-            pb = json.loads(pinebox_cfg.read_text(encoding="utf-8"))
+            pb = json.loads(pinebox_cfg.read_text(encoding="utf-8-sig"))
             if not cfg["spark_url"] and isinstance(pb.get("baseUrl"), str) and pb["baseUrl"].strip():
                 cfg["spark_url"] = pb["baseUrl"].strip().rstrip("/")
             if not cfg["api_key"] and isinstance(pb.get("apiKey"), str) and pb["apiKey"].strip():
