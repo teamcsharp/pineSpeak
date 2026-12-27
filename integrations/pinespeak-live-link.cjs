@@ -1374,8 +1374,55 @@ function createWidget(options){
   },closeHistory:()=>setHistory(false),dismissHistory};
 }
 function install(options){
-  const {ipcMain,getWindow,get,post,userData,clipboard,app,BrowserWindow,
+  const {ipcMain,getWindow,userData,clipboard,app,BrowserWindow,
     source=path.join(__dirname,'pinespeak-live-input.cs'),native,readSilence,writeSilence}=options;
+  const fallbackGet=options.get,fallbackPost=options.post;
+  // Route fast-path PineSpeak calls through local PineLink (127.0.0.1:8189 -> direct Spark :8179)
+  // when running in the live desktop app so double-tap Clipboard History & Live Link stay ~15ms
+  // even when spark-agent (:8096) is saturated with broadcast/LLM work.
+  const usePineLinkFastPath=Boolean(options.pineLinkDirect!==false&&app&&typeof app.isReady==='function'&&process.platform==='win32');
+  const pineLinkBase=(process.env.PINELINK_URL||'http://127.0.0.1:8189').replace(/\/+$/,'');
+  let pineLinkDownUntil=0;
+  function pineLinkRequest(method,route,body,timeoutMs){
+    return new Promise((resolve,reject)=>{
+      const parsed=new URL(pineLinkBase+route);
+      const payload=body!==undefined?JSON.stringify(body):null;
+      const headers={Accept:'application/json'};
+      if(payload!==null){headers['Content-Type']='application/json';headers['Content-Length']=Buffer.byteLength(payload);}
+      const req=http.request({hostname:parsed.hostname,port:parsed.port,path:parsed.pathname+parsed.search,method,headers,timeout:timeoutMs},res=>{
+        let raw='';res.setEncoding('utf8');
+        res.on('data',c=>{if(raw.length<8*1024*1024)raw+=c;});
+        res.on('end',()=>{
+          let data={};
+          try{data=raw?JSON.parse(raw):{};}catch{return reject(Object.assign(Error('Invalid PineLink JSON'),{fallback:true}));}
+          if(res.statusCode>=200&&res.statusCode<300)return resolve(data);
+          if(res.statusCode===404&&data?.error==='route_not_proxied')return reject(Object.assign(Error('Route not proxied'),{fallback:true}));
+          const err=Error(typeof data?.detail==='string'?data.detail:('HTTP '+res.statusCode));
+          err.status=res.statusCode;err.httpStatus=res.statusCode;
+          reject(err);
+        });
+      });
+      req.on('timeout',()=>{req.destroy(Object.assign(Error('PineLink request timed out'),{fallback:true}));});
+      req.on('error',err=>{err.fallback=true;reject(err);});
+      if(payload!==null)req.write(payload);
+      req.end();
+    });
+  }
+  const canFastPath=route=>usePineLinkFastPath&&typeof route==='string'&&route.startsWith('/api/pinespeak/')&&!route.startsWith('/api/pinespeak/recordings/')&&Date.now()>=pineLinkDownUntil;
+  const get=async route=>{
+    if(canFastPath(route)){
+      try{return await pineLinkRequest('GET',route,undefined,6000);}
+      catch(err){if(err?.fallback){pineLinkDownUntil=Date.now()+4000;}else throw err;}
+    }
+    return fallbackGet(route);
+  };
+  const post=async(route,body)=>{
+    if(canFastPath(route)){
+      try{return await pineLinkRequest('POST',route,body||{},route.includes('/live-link/')?40000:8000);}
+      catch(err){if(err?.fallback){pineLinkDownUntil=Date.now()+4000;}else throw err;}
+    }
+    return fallbackPost(route,body);
+  };
   let widget=null;const identity=options.identity||desktopIdentity(userData);
   const getIdleSeconds=typeof options.getIdleSeconds==='function'?options.getIdleSeconds:
     (app&&typeof app.isReady==='function'?()=>{

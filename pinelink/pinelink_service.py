@@ -109,8 +109,10 @@ def load_config() -> dict[str, Any]:
         except Exception as exc:
             log.warning("Could not read PineBox config %s: %s", pinebox_cfg, exc)
 
-    # Direct PineSpeak service mode override if pinespeak_url + token provided
-    if cfg["pinespeak_url"] and cfg["pinespeak_token"] and not cfg["spark_url"]:
+    # Direct PineSpeak service mode (:8179) — bypasses overloaded spark-agent (:8096)
+    # whenever pinespeak_url + pinespeak_token are configured so double-tap, Live Link,
+    # and local ASR always respond in ~15ms even during heavy TV/LLM load on Spark.
+    if cfg["pinespeak_url"] and cfg["pinespeak_token"]:
         cfg["spark_url"] = cfg["pinespeak_url"]
         cfg["api_key"] = cfg["pinespeak_token"]
         cfg["api_prefix"] = "/api/v1/pinespeak"
@@ -467,6 +469,13 @@ class SparkClient:
                 if attempt == 0:
                     continue
         return 503, {"detail": f"Spark unreachable: {last_err}"}
+
+    @property
+    def is_direct_pinespeak(self) -> bool:
+        return self.prefix.endswith("/v1/pinespeak")
+
+    def status_route(self) -> str:
+        return "/devices" if self.is_direct_pinespeak else "/status"
 
     def get(self, route: str, timeout: float = 8.0) -> tuple[int, dict[str, Any]]:
         return self.request("GET", route, None, timeout=timeout)
@@ -1165,8 +1174,7 @@ class PineLinkService:
                         in_backoff = now < self._rtc_retry_after
                     if not already_streaming and not paused_manually and not in_backoff:
                         # Check if Clip is online & IDLE on Spark before claiming RTC
-                        # Note: spark-agent bridge exposes device list at /status (not /devices)
-                        st, dev = self.spark.get("/status", timeout=2.5)
+                        st, dev = self.spark.get(self.spark.status_route(), timeout=2.5)
                         items = (dev.get("items") or []) if (st == 200 and isinstance(dev, dict)) else []
                         clip = items[0] if items else {}
                         clip_connected = bool(clip.get("connected"))
@@ -1491,10 +1499,50 @@ def make_handler(service: PineLinkService):
             if path == "/status":
                 payload = service.status_payload()
                 if service.spark.configured:
-                    st, dev = service.spark.get("/status", timeout=3.0)
+                    st, dev = service.spark.get(service.spark.status_route(), timeout=3.0)
                     if st == 200:
+                        if service.spark.is_direct_pinespeak and isinstance(dev, dict) and isinstance(dev.get("items"), list):
+                            dev = {
+                                **dev,
+                                "service_connected": True,
+                                "connected": any(isinstance(i, dict) and i.get("connected") is True for i in dev["items"]),
+                            }
                         payload["clip"] = dev
                 self._send_json(payload)
+                return
+
+            if path.startswith("/api/pinespeak/"):
+                sub = path[len("/api/pinespeak"):]
+                allowed = (
+                    sub == "/status"
+                    or sub == "/devices"
+                    or sub == "/tags"
+                    or sub == "/history"
+                    or sub.startswith("/history/")
+                    or sub.startswith("/button-link")
+                    or sub.startswith("/live-link")
+                    or sub.startswith("/profiler/")
+                    or sub.startswith("/entries")
+                    or sub.startswith("/jobs")
+                    or sub.startswith("/sessions")
+                )
+                if not allowed:
+                    self._send_json({"ok": False, "error": "route_not_proxied"}, 404)
+                    return
+                target_sub = service.spark.status_route() if sub == "/status" else sub
+                if parsed.query:
+                    target_sub = target_sub + "?" + parsed.query
+                st, data = service.spark.get(target_sub, timeout=8.0)
+                if sub == "/status" and st == 200 and service.spark.is_direct_pinespeak and isinstance(data, dict) and isinstance(data.get("items"), list):
+                    data = {
+                        **data,
+                        "service_connected": True,
+                        "connected": any(isinstance(i, dict) and i.get("connected") is True for i in data["items"]),
+                    }
+                    clip = next((i for i in data["items"] if isinstance(i, dict) and i.get("id") == "Clip_B1FB"), None)
+                    if clip and isinstance(clip.get("automation"), dict):
+                        data["automation"] = clip["automation"]
+                self._send_json(data, st)
                 return
 
             if path == "/models":
@@ -1607,6 +1655,30 @@ def make_handler(service: PineLinkService):
             path = parsed.path.rstrip("/") or "/"
 
             try:
+                if path.startswith("/api/pinespeak/"):
+                    sub = path[len("/api/pinespeak"):]
+                    allowed = (
+                        sub == "/sync"
+                        or sub == "/tags"
+                        or sub.startswith("/history/")
+                        or sub.startswith("/button-link/")
+                        or sub.startswith("/live-link/")
+                        or sub.startswith("/profiler/")
+                        or sub.startswith("/local-asr/")
+                        or sub.startswith("/jobs/")
+                        or sub.startswith("/sessions/")
+                        or sub.startswith("/devices/")
+                    )
+                    if not allowed:
+                        self._send_json({"ok": False, "error": "route_not_proxied"}, 404)
+                        return
+                    body = self._read_json()
+                    target_sub = sub + ("?" + parsed.query if parsed.query else "")
+                    timeout = 40.0 if sub.startswith("/live-link/") else 10.0
+                    st, data = service.spark.post(target_sub, body, timeout=timeout)
+                    self._send_json(data, st)
+                    return
+
                 if path == "/pinebox/heartbeat":
                     body = self._read_json()
                     self._send_json(service.note_pinebox_heartbeat(body))
