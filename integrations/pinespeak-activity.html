@@ -223,7 +223,18 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
  const SPEAKER_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
  const FOLDER_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
  let historyOpen=false,historyTransition=false,historyDismissPending=false,historyDismissSequence=0,historyLastDismissAt=0,historyBusy=false,historyOffset=0,historyTotal=0,historyRows=[],historyQuery='',historySearchTimer=null,savedTags=[],ctxEntry=null;
- let historySequence=0,historyActionSequence=0,copyBusy=false,insertBusy=false,copyTimer=null,historyUnsubscribe=null,historyRefreshTimer=null,historyRequest=false,copyFeedbackUntil=0;
+ let historySequence=0,historyActionSequence=0,copyBusy=false,insertBusy=false,copyTimer=null,historyUnsubscribe=null,historyRefreshTimer=null,historyIdleTimer=null,historyRequest=false,copyFeedbackUntil=0;
+ const HISTORY_IDLE_CLOSE_MS=45000;
+ function resetHistoryIdleTimer(){
+   clearTimeout(historyIdleTimer);historyIdleTimer=null;
+   if(!historyOpen)return;
+   historyIdleTimer=setTimeout(()=>{
+     historyIdleTimer=null;
+     if(!historyOpen)return;
+     if(copyBusy||insertBusy||enableBusy||historyBusy||audioBusy||historyAudio){resetHistoryIdleTimer();return;}
+     dismissHistory(true);
+   },HISTORY_IDLE_CLOSE_MS);
+ }
  let enableBusy=false,historyCopiedUntil=0,historyCopyPillTimer=null,historyAudio=null,historyAudioUrl=null,historyAudioId=null,audioBusy=false;
  const historyEnableSupported=Boolean(api&&typeof api.enableLiveLink==='function');
  const historyDeleteSupported=Boolean(api&&typeof api.deleteHistory==='function');
@@ -406,8 +417,8 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    const wasOpen=historyOpen;historyOpen=Boolean(value);historyPanel.hidden=!historyOpen;
    document.body.classList.toggle('history-open',historyOpen);
    historyToggle.setAttribute('aria-expanded',String(historyOpen));
-   if(!historyOpen){closeTagMenu();stopHistoryAudio();historySequence++;historyActionSequence++;historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;audioBusy=false;clearCopyReceipt();clearTimeout(historyRefreshTimer);historyRefreshTimer=null;clearTimeout(historySearchTimer);historySearchTimer=null;historyQuery='';if(historySearch)historySearch.value='';updateSetBar();historyMessage('');}
-   else if(!wasOpen){loadSavedTags();queueHistoryRefresh(5000);}
+   if(!historyOpen){closeTagMenu();stopHistoryAudio();historySequence++;historyActionSequence++;historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;audioBusy=false;clearCopyReceipt();clearTimeout(historyRefreshTimer);historyRefreshTimer=null;clearTimeout(historyIdleTimer);historyIdleTimer=null;clearTimeout(historySearchTimer);historySearchTimer=null;historyQuery='';if(historySearch)historySearch.value='';updateSetBar();historyMessage('');}
+   else if(!wasOpen){loadSavedTags();queueHistoryRefresh(5000);resetHistoryIdleTimer();}
    historyControls();
  }
  function dateLabel(value){
@@ -557,6 +568,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    const sequence=++historyDismissSequence;
    const current=()=>sequence===historyDismissSequence;
    historyDismissPending=true;historyTransition=true;historyControls();
+   const hardClose=setTimeout(()=>{if(current()&&historyDismissPending){try{window.close();}catch{}}},450);
    try{
      let result=null;
      if(typeof api.dismissHistory==='function'){
@@ -572,7 +584,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;
      try{window.close();}catch{}
      historyMessage('Could not close PineSpeak. Try the X again.','error');
-   }finally{if(current()){historyDismissPending=false;historyTransition=false;historyControls();if(historyOpen)queueHistoryRefresh(5000);}}
+   }finally{clearTimeout(hardClose);if(current()){historyDismissPending=false;historyTransition=false;historyControls();if(historyOpen)queueHistoryRefresh(5000);}}
  }
 
  async function playCaptureAudio(recordingId,control){
@@ -735,8 +747,23 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    loadHistory();
  }
  document.addEventListener('mousedown',event=>{
+   resetHistoryIdleTimer();
    if(historyCtx&&!historyCtx.hidden&&!event.target.closest('.history-ctx'))closeTagMenu();
    if(event.target.closest('button'))event.preventDefault();
+ });
+ for(const evName of ['pointermove','wheel','input']){
+   document.addEventListener(evName,()=>{if(historyOpen)resetHistoryIdleTimer();},{passive:true});
+ }
+ document.addEventListener('keydown',event=>{
+   if(!historyOpen)return;
+   resetHistoryIdleTimer();
+   if(event.key==='Escape'){
+     if(historyCtx&&!historyCtx.hidden){event.preventDefault();closeTagMenu();return;}
+     if(historySearch&&document.activeElement===historySearch&&historySearch.value){
+       event.preventDefault();historySearch.value='';historyQuery='';historyOffset=0;loadHistory(0,true);return;
+     }
+     event.preventDefault();dismissHistory(true);
+   }
  });
  if(historySetCopy)historySetCopy.addEventListener('click',copyIsolatedSet);
  if(historySetClear)historySetClear.addEventListener('click',()=>{historyQuery='';if(historySearch)historySearch.value='';historyOffset=0;renderTags();loadHistory(0,true);});
@@ -767,7 +794,8 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    });
    historySearch.addEventListener('keydown',event=>{
      if(event.key==='Escape'){
-       if(historySearch.value){historySearch.value='';historyQuery='';historyOffset=0;loadHistory(0,true);}
+       if(historySearch.value){event.stopPropagation();historySearch.value='';historyQuery='';historyOffset=0;loadHistory(0,true);}
+       else {event.stopPropagation();dismissHistory(true);}
        historySearch.blur();
      }else if(event.key==='Enter'){
        clearTimeout(historySearchTimer);historyQuery=historySearch.value.trim().slice(0,200);historyOffset=0;loadHistory(0,true);

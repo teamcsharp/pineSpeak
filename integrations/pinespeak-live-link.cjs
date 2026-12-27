@@ -186,8 +186,8 @@ function silenceValue(value,fallback=false){
   throw Error('Choose a silence delay from 0.02 to 4 seconds.');
 }
 class LiveLink {
-  constructor({get,post,native,clipboard,notify=()=>{},onTarget=()=>{},onHistory=null,diagnostic=()=>{},clientInstance=crypto.randomUUID(),historyWake=false,rememberHistory=null,getIdleSeconds=null,readSilence=()=>1.5,writeSilence=()=>{},clock=()=>Date.now(),schedule=setTimeout,cancel=clearTimeout}) {
-    Object.assign(this,{get,post,native,clipboard,notify,onTarget,onHistory,diagnostic,getIdleSeconds,writeSilence,clock,schedule,cancel});
+  constructor({get,post,native,clipboard,notify=()=>{},onTarget=()=>{},onHistory=null,onRecordingStarted=null,diagnostic=()=>{},clientInstance=crypto.randomUUID(),historyWake=false,rememberHistory=null,getIdleSeconds=null,readSilence=()=>1.5,writeSilence=()=>{},clock=()=>Date.now(),schedule=setTimeout,cancel=clearTimeout}) {
+    Object.assign(this,{get,post,native,clipboard,notify,onTarget,onHistory,onRecordingStarted,diagnostic,getIdleSeconds,writeSilence,clock,schedule,cancel});
     try{this.silenceSeconds=silenceValue(readSilence(),true);}catch{this.silenceSeconds=1.5;}this.settingsChain=Promise.resolve();
     this.enabled=false;this.finishing=false;this.mode=null;this.state='disabled';this.reason='';this.progress='';this.copied=false;this.focusCode='';this.focusReason='';
     this.epoch=0;this.cursor=0;this.lease=null;this.timer=null;this.busyTurn=null;this.uiBlocked=false;this.blockers=new Set();
@@ -694,8 +694,8 @@ class LiveLink {
     this.historyGestures.add(gesture);while(this.historyGestures.size>256)this.historyGestures.delete(this.historyGestures.values().next().value);
     try{
       const result=typeof this.onHistory==='function'?this.onHistory(this.lastFieldPoint?{...this.lastFieldPoint}:null,current):null;
-      if(result?.open!==true){this.trace('history_ignored',{event_id:eventId,reason:'popup_unavailable'});return;}
-      this.trace('history_requested',{event_id:eventId,reason});
+      if(result?.open!==true&&result?.toggled!==true){this.trace('history_ignored',{event_id:eventId,reason:'popup_unavailable'});return;}
+      this.trace(result?.toggled&&!result?.open?'history_dismissed':'history_requested',{event_id:eventId,reason});
     }catch{this.trace('history_ignored',{event_id:eventId,reason:'popup_unavailable'});}
   }
   async tickButton(turn){
@@ -751,18 +751,27 @@ class LiveLink {
           if(body.state==='waiting')this.clearButtonRouting(body.retained_segments||(resetIndex>=0?items[resetIndex].payload?.retained_segments:events.retained_segments));
           else if(['armed','ready','processing','recording'].includes(body.state))this.buttonAvailable();
         }else if(event.event==='recording.started'&&sid&&!this.targets.has(sid)&&!this.seen.has(sid)){
+          if(this.uiBlocked&&this.blockers.has('activity-history')&&typeof this.onRecordingStarted==='function'){
+            try{this.onRecordingStarted();}catch{}
+          }
+          let focusAfter=after;
+          if(!focusAfter&&!this.uiBlocked&&this.native?.universalButtonPaste===true){
+            focusAfter=await this.probeFocus();
+            if(turn!==this.epoch||!this.enabled)return;
+            if(focusAfter)this.observeButtonFocus(focusAfter);
+          }
           const started=Number(body.started_at),age=(serverTime-started)*1000;
           const strictPin=stable&&this.buttonFocus&&Number.isFinite(age)&&age>=0&&age<3000&&
             this.buttonFocus.since<=requestedAt-age-(this.clock()-requestedAt)&&!this.uiBlocked;
-          const universalPin=!strictPin&&this.native?.universalButtonPaste===true&&!!after?.target&&!this.uiBlocked&&Number.isFinite(age)&&age>=0&&age<3000;
+          const universalPin=!strictPin&&this.native?.universalButtonPaste===true&&!!focusAfter?.target&&!this.uiBlocked&&Number.isFinite(age)&&age>=0&&age<3000;
           const pin=strictPin||universalPin;
-          this.targets.set(sid,{target:pin?after.target:null,at:this.clock(),seenAt:this.clock(),recording:true,order:id});
+          this.targets.set(sid,{target:pin?focusAfter.target:null,at:this.clock(),seenAt:this.clock(),recording:true,order:id});
           this.captureGeneration++;
           this.trace('recording_observed',{event_id:id,has_target:!!pin});
           while(this.targets.size>128)this.targets.delete(this.targets.keys().next().value);
           this.buttonActive=true;this.buttonRecording=true;this.buttonReceiptUntil=0;this.copied=false;this.state='listening';
           this.progress='Recording on Clip; pause or press its button again to transcribe';this.reason='';
-          if(pin)this.onTarget(after.point);
+          if(pin)this.onTarget(focusAfter.point);
           else this.reason='The transcript will be copied to this computer when ready.';
         }else if(event.event==='capture.pending'){
           const order=body.order_event_id,claimed=body.claimed_at;
@@ -1275,6 +1284,10 @@ function createWidget(options){
   return {update,target,destroy,openHistory:(nativePoint,current)=>{
     if(destroyed||typeof current==='function'&&!current())return {open:false};
     if(nativePoint)target(nativePoint);return setHistory(true,current);
+  },toggleHistory:(nativePoint,current)=>{
+    if(destroyed||typeof current==='function'&&!current())return {open:false};
+    if(historyOpen){dismissHistory();return {open:false,toggled:true};}
+    if(nativePoint)target(nativePoint);return setHistory(true,current);
   },closeHistory:()=>setHistory(false),dismissHistory};
 }
 function install(options){
@@ -1288,7 +1301,8 @@ function install(options){
     }:null);
   const controller=new LiveLink({get,post,clipboard,readSilence,writeSilence,clientInstance:identity.clientInstance,historyWake:identity.remembered,
     rememberHistory:identity.persistent?()=>identity.remember():null,getIdleSeconds,clock:options.clock,schedule:options.schedule,cancel:options.cancel,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
-    onTarget:point=>widget?.target(point),onHistory:(point,current)=>widget?.openHistory(point,current),
+    onTarget:point=>widget?.target(point),onHistory:(point,current)=>widget?.toggleHistory(point,current),
+    onRecordingStarted:()=>widget?.closeHistory(),
     notify:state=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('pinespeak:live-state',state);widget?.update(state);}});
   if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,
     getScreen:()=>typeof options.getScreen==='function'?options.getScreen():options.screen,
