@@ -227,7 +227,7 @@ class Worker:
         prior_state=self.status.get("state")
         was_recording=prior_state in ("RECORDING","PAUSED") or (
             self.status.get("recording") and prior_state!="STREAMING")
-        if was_recording and status.get("state")=="IDLE" and not status.get("recording"):
+        if was_recording and status.get("state") in ("IDLE","WIFI_SYNC") and not status.get("recording"):
             self.next_poll=0
         self.status=status
         self.connected=True
@@ -314,8 +314,8 @@ class Worker:
                 # Avoid repeated GSTAT/LIST traffic during a physical utterance.
                 status={**self.status,"connected":True,"state":snapshot["state"],
                         "recording":True,"session":snapshot.get("session_id")}
-            elif allow_cached_idle and self.connected and connected and snapshot.get("state")=="IDLE":
-                status={**self.status,"connected":True,"state":"IDLE","recording":False,"sync":False}
+            elif allow_cached_idle and self.connected and connected and snapshot.get("state") in ("IDLE","WIFI_SYNC"):
+                status={**self.status,"connected":True,"state":snapshot.get("state","IDLE"),"recording":False,"sync":False}
             else:
                 status=await self.clip.status()
             if not isinstance(status,dict) or not status.get("state") or status.get("connected") is False:
@@ -392,7 +392,7 @@ class Worker:
         self.discovering=True
         try:
             await self.refresh_status(allow_cached_idle=True)
-            if self.status.get("recording") or self.status.get("state")!="IDLE" or self.status.get("sync"):
+            if self.status.get("recording") or self.status.get("state") not in ("IDLE","WIFI_SYNC") or self.status.get("sync"):
                 return False
             recent=await self.clip.recent_sessions(per_page=12)
             self.note_status(self.status)
@@ -437,7 +437,7 @@ class Worker:
     def publish_inventory_receipt(self,before,after,started,sessions):
         def stable_key(value):
             if (not isinstance(value,dict) or value.get("connected") is not True
-                    or value.get("state")!="IDLE" or not isinstance(value.get("boot_id"),str)
+                    or value.get("state") not in ("IDLE","WIFI_SYNC") or not isinstance(value.get("boot_id"),str)
                     or not value["boot_id"]):
                 return None
             numbers=[value.get("connection_epoch"),value.get("cursor"),value.get("errors",0)]
@@ -457,7 +457,7 @@ class Worker:
 
     async def _discover(self):
         await self.refresh_status()
-        if self.status.get("recording") or self.status.get("state")!="IDLE" or self.status.get("sync"):
+        if self.status.get("recording") or self.status.get("state") not in ("IDLE","WIFI_SYNC") or self.status.get("sync"):
             return False
         started=time.monotonic()
         before=await self.inventory_observation()
@@ -522,7 +522,7 @@ class Worker:
             elif job["kind"]=="sync":
                 urgent=int(job.get("priority") or 0)>=10
                 status=await self.refresh_status(allow_cached_idle=urgent)
-                if status.get("recording") or status.get("state")!="IDLE" or status.get("sync"):
+                if status.get("recording") or status.get("state") not in ("IDLE","WIFI_SYNC") or status.get("sync"):
                     self.store.transition(job["id"],"awaiting_retry","Device is busy",1,refund_attempt=True)
                     return
                 self.store.trace_upsert(job["session_id"],sync_started_at=time.time(),status="syncing")

@@ -101,7 +101,7 @@ class ButtonLink:
                 continue
             at = ev.get("observed_at")
             if (ev.get("connected") is not True or ev.get("source") != "device"
-                    or ev.get("state") != "IDLE"
+                    or ev.get("state") not in ("IDLE", "WIFI_SYNC")
                     or isinstance(at, bool) or not isinstance(at, (int, float))
                     or not math.isfinite(at)):
                 continue
@@ -258,7 +258,7 @@ class ButtonLink:
         if snapshot.get("connected") is not True:
             self.wait(s, "disconnected")
             return
-        if snapshot.get("state") != "IDLE":
+        if snapshot.get("state") not in ("IDLE", "WIFI_SYNC"):
             self.wait(s, "waiting_for_idle")
             return
         s["journal_cursor"] = snapshot["cursor"]
@@ -350,7 +350,7 @@ class ButtonLink:
             # Only an already-connected, known-idle journal may wake a desktop.
             # Startup, delayed/restarted desktop polls, transport gaps, malformed
             # pages, and busy snapshots reset the cursor without replay.
-            valid = (snapshot.get("connected") is True and snapshot.get("state") == "IDLE"
+            valid = (snapshot.get("connected") is True and snapshot.get("state") in ("IDLE", "WIFI_SYNC")
                      and re.fullmatch(r"[a-f0-9]{32}", snapshot["boot_id"]) is not None
                      and type(snapshot.get("cursor")) is int and snapshot["cursor"] >= 0
                      and type(snapshot.get("connection_epoch")) is int and snapshot["connection_epoch"] >= 0
@@ -380,7 +380,7 @@ class ButtonLink:
                         or isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at)):
                     return result
                 if (item.get("type") == "button.double_tap" and item.get("source") == "device"
-                        and item.get("state") == "IDLE" and 0 <= now - at <= self.HISTORY_GESTURE_SECONDS):
+                        and item.get("state") in ("IDLE", "WIFI_SYNC") and 0 <= now - at <= self.HISTORY_GESTURE_SECONDS):
                     events.append({"event": "history.requested", "payload": {
                         "requested_at": at, "source": "device_double_tap",
                         "gesture_id": snapshot["boot_id"] + ":" + str(expected)}})
@@ -733,8 +733,8 @@ class ButtonLink:
                 # A UI request is useful only while the same live connection
                 # and lease remain current. Never recover it from an old epoch.
                 now = time.time()
-                if (not connection_lost and snapshot.get("state") == "IDLE"
-                        and event.get("state") == "IDLE" and event.get("source") == "device"
+                if (not connection_lost and snapshot.get("state") in ("IDLE", "WIFI_SYNC")
+                        and event.get("state") in ("IDLE", "WIFI_SYNC") and event.get("source") == "device"
                         and re.fullmatch(r"[a-f0-9]{32}", s["boot_id"])
                         and at >= s["armed_at"] and 0 <= now - at <= self.HISTORY_GESTURE_SECONDS):
                     self.emit(s, "history.requested", {"requested_at": at,

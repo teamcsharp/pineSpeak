@@ -1192,7 +1192,35 @@ namespace PineLinkTrayApp
             Controls.Add(_status);
             Controls.Add(_joinBtn);
 
-            Shown += (s, e) => ScanNetworksAsync();
+            Shown += (s, e) => CheckExistingOrScanAsync();
+        }
+
+        private void CheckExistingOrScanAsync()
+        {
+            _status.Text = "Checking Clip 5 GHz Wi-Fi status...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var st = PineApi.Get("/wifi/status", 3000);
+                bool up = st != null && PineApi.Bool(st, "sta_up");
+                string curSsid = st != null ? PineApi.Str(st, "ssid") : "";
+                string curIp = st != null ? PineApi.Str(st, "sta_ip") : "";
+                if (!IsDisposed)
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (up && !string.IsNullOrEmpty(curSsid))
+                        {
+                            if (!_ssidBox.Items.Contains(curSsid)) _ssidBox.Items.Add(curSsid);
+                            _ssidBox.Text = curSsid;
+                            _status.Text = string.Format("Already LIVE on {0} ({1})! Clips sync over 5G UDP.", curSsid, curIp);
+                        }
+                        else
+                        {
+                            ScanNetworksAsync();
+                        }
+                    }));
+                }
+            });
         }
 
         private void ScanNetworksAsync()
@@ -1245,7 +1273,7 @@ namespace PineLinkTrayApp
                 return;
             }
             _joinBtn.Enabled = false;
-            _status.Text = "Joining Clip to " + ssid + " (takes ~5-10s)...";
+            _status.Text = "Joining Clip to " + ssid + " (takes ~10-20s)...";
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var res = PineApi.Post("/wifi/join", new Dictionary<string, object>
@@ -1253,7 +1281,7 @@ namespace PineLinkTrayApp
                     { "ssid", ssid },
                     { "password", pass },
                     { "auto", true }
-                }, 40000);
+                }, 65000);
                 bool ok = PineApi.Bool(res, "ok");
                 string ip = PineApi.Str(res, "sta_ip");
                 bool verified = PineApi.Bool(res, "udp_verified");

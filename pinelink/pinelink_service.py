@@ -1957,7 +1957,7 @@ def make_handler(service: PineLinkService):
 
                 if path == "/wifi/join":
                     body = self._read_json()
-                    st, data = service.spark.post("/wifi/join", body, timeout=40.0)
+                    st, data = service.spark.post("/wifi/join", body, timeout=65.0)
                     self._send_json(data, st)
                     return
 
