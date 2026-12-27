@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO="/home/ehm_eckx/pineSpeak"
+LOCK="/tmp/pinespeak-deploy-sync.lock"
+RESTART_PENDING="/tmp/pinespeak-restart-pending"
+LOG_TAG="pinespeak-deploy-sync"
+
+log() {
+  echo "[$LOG_TAG] $(date -Is) $*"
+}
+
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  exit 0
+fi
+
+cd "$REPO"
+
+# Ensure git uses Spark's configured credentials / SSH without hanging on prompts
+export GIT_TERMINAL_PROMPT=0
+
+try_restart_pinespeak() {
+  if "$REPO/bin/pinespeak_restart"; then
+    rm -f "$RESTART_PENDING"
+    log "pinespeak.service restarted cleanly"
+  else
+    touch "$RESTART_PENDING"
+    log "pinespeak_restart deferred (likely active recording/Live Link); will retry when idle"
+  fi
+}
+
+deploy_changed() {
+  local old_rev="$1"
+  local new_rev="$2"
+  if [[ -z "$old_rev" || -z "$new_rev" || "$old_rev" == "$new_rev" ]]; then
+    return 0
+  fi
+
+  local changed
+  changed="$(git diff --name-only "$old_rev" "$new_rev" || true)"
+  if [[ -z "$changed" ]]; then
+    return 0
+  fi
+  log "Deploying changes $old_rev -> $new_rev:"
+  echo "$changed" | sed 's/^/  /'
+
+  # 1. Mirror PineSpeak desktop integration files into PineStack & spark-agent desktop trees
+  local sync_desktop=0
+  local desktop_files=(
+    "integrations/pinespeak-live-link.cjs"
+    "integrations/pinespeak-activity.html"
+    "integrations/pinespeak-activity-preload.cjs"
+    "integrations/pinespeak-live-input.cs"
+    "integrations/pinespeak-local-asr.cjs"
+    "integrations/pinespeak-local-asr.py"
+    "integrations/pinespeak-pip.js"
+    "integrations/pinespeak-library.cjs"
+    "integrations/pinespeak-menu.cjs"
+    "integrations/pinespeak-manager.cjs"
+    "integrations/pinespeak-manager.html"
+    "integrations/pinespeak-manager.js"
+    "integrations/pinespeak-manager-preload.cjs"
+  )
+  for f in "${desktop_files[@]}"; do
+    if echo "$changed" | grep -qx "$f"; then
+      local base
+      base="$(basename "$f")"
+      for target_dir in "/home/ehm_eckx/PineStack/desktop" "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop"; do
+        if [[ -d "$target_dir" ]]; then
+          cp -f "$REPO/$f" "$target_dir/$base"
+          sync_desktop=1
+        fi
+      done
+    fi
+  done
+  if echo "$changed" | grep -q '^pinelink/'; then
+    for target_dir in "/home/ehm_eckx/PineStack/desktop/pinelink" "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinelink"; do
+      if [[ -d "$target_dir" ]]; then
+        cp -f "$REPO/pinelink/pinelink_service.py" "$target_dir/" 2>/dev/null || true
+        cp -f "$REPO/pinelink/profiler.html" "$target_dir/" 2>/dev/null || true
+        cp -f "$REPO/pinelink/windows/PineLinkTray.cs" "$target_dir/" 2>/dev/null || true
+        cp -f "$REPO/pinelink/windows/install-pinelink.ps1" "$target_dir/" 2>/dev/null || true
+        sync_desktop=1
+      fi
+    done
+  fi
+  if [[ "$sync_desktop" -eq 1 ]]; then
+    log "Synced updated PineSpeak desktop files to Spark mirrors"
+  fi
+
+  # 2. Mirror ReSpeaker Clip bridge files if updated
+  local respeaker_changed=0
+  local tools_dir="/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/tests/tools"
+  if [[ -d "$tools_dir" ]]; then
+    for pair in \
+      "integrations/pinespeak_button_events.py:pinespeak_button_events.py" \
+      "integrations/pinespeak_wifi_bridge.py:pinespeak_wifi_bridge.py" \
+      "integrations/clip_rtc_owner.py:pinespeak_rtc.py"; do
+      local src="${pair%%:*}"
+      local dst="${pair##*:}"
+      if echo "$changed" | grep -qx "$src"; then
+        cp -f "$REPO/$src" "$tools_dir/$dst"
+        respeaker_changed=1
+      fi
+    done
+  fi
+  if [[ "$respeaker_changed" -eq 1 ]]; then
+    # Only restart respeaker.service if Clip is not actively recording
+    local clip_rec
+    clip_rec="$(curl -sf --max-time 2 http://127.0.0.1:5000/api/status | grep -o '"recording":true' || true)"
+    if [[ -z "$clip_rec" ]]; then
+      sudo -n systemctl restart respeaker.service && log "Restarted respeaker.service" || log "Skipped respeaker.service restart"
+    else
+      log "Skipped respeaker.service restart (Clip is recording)"
+    fi
+  fi
+
+  # 3. Restart pinespeak.service cleanly if backend code changed
+  if echo "$changed" | grep -qE '^(pinespeak/|pyproject\.toml|requirements\.lock|services/pinespeak\.service)'; then
+    try_restart_pinespeak
+  fi
+}
+
+mode="${1:---pull}"
+
+if [[ "$mode" == "--post-receive" ]]; then
+  deploy_changed "${2:-}" "${3:-}"
+  exit 0
+fi
+
+# Retry any previously deferred restart first if Clip is now idle
+if [[ -f "$RESTART_PENDING" ]]; then
+  try_restart_pinespeak
+fi
+
+# Never clobber uncommitted local changes on Spark
+if [[ -n "$(git status --porcelain)" ]]; then
+  log "Skipping auto-pull: working tree on Spark has uncommitted changes"
+  exit 0
+fi
+
+# Fast remote head check (~50ms, no fetch when unchanged)
+local_sha="$(git rev-parse HEAD)"
+remote_sha="$(timeout 10 git ls-remote origin refs/heads/main 2>/dev/null | awk '{print $1}' || true)"
+
+if [[ -z "$remote_sha" || "$remote_sha" == "$local_sha" ]]; then
+  exit 0
+fi
+
+log "Detected new origin/main commit ($local_sha -> $remote_sha); pulling..."
+git fetch origin main --quiet
+if git merge --ff-only origin/main --quiet; then
+  new_sha="$(git rev-parse HEAD)"
+  deploy_changed "$local_sha" "$new_sha"
+else
+  log "Fast-forward merge failed (diverged branches); manual intervention needed"
+  exit 1
+fi

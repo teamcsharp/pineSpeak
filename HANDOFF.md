@@ -220,6 +220,12 @@ node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pine
 
 ### Deploying PineSpeak Desktop / PineLink Updates on Windows (CRITICAL GOTCHAS!)
 
+0. **Local Windows Git Workflow (Auto-Sync to Spark + GitHub):**
+   - Do **NOT** add `\\10.89.1.246\ehm_eckx\pineSpeak` directly to GitHub Desktop (SMB `git status -uall` stalls Samba). Instead, use the local Windows clone **`C:\_tools\pineSpeak`** (or run `scripts/setup-local-spark-push.ps1` on any new Windows clone).
+   - **Two-layer automatic Spark sync:**
+     1. **Instant push hook (`.git/hooks/pre-push` on local clone → `spark` remote):** Whenever you push `main` to `origin` in GitHub Desktop on LAN, it pushes directly to `ssh://ehm_eckx@10.89.1.246/home/ehm_eckx/pineSpeak` (`receive.denyCurrentBranch=updateInstead`) and fires Spark's `.git/hooks/post-receive` → `bin/pinespeak_deploy_sync --post-receive`.
+     2. **20-second GitHub fallback timer on Spark (`pinespeak-git-sync.timer`):** Polls `git ls-remote origin refs/heads/main` every 20 s; if `origin/main` moved ahead (from another PC, off-LAN push, or GitHub web), Spark fast-forwards cleanly (`--ff-only`, skips if dirty) and deploys.
+   - `bin/pinespeak_deploy_sync` automatically mirrors updated PineSpeak desktop files to Spark's `PineStack` / `spark-agent` trees, mirrors ReSpeaker bridge files, and runs `bin/pinespeak_restart` safely when backend Python files change (deferring automatically if the Clip is recording and retrying when idle).
 1. **Avoid SMB `Copy-Item` stalls (`\\10.89.1.246`):** Windows SMB copies from `\\10.89.1.246` occasionally stall for 1–4 minutes (and can also stall Electron's main loop). Use fast SSH `scp -q -o BatchMode=yes ehm_eckx@10.89.1.246:...` instead.
 2. **4 PineBox Desktop Sync Mirrors** (when modifying `integrations/pinespeak-*.{cjs,html,js,cs,py}`):
    - Local Windows runner: `%LOCALAPPDATA%\PineBoxDesktop\runner\desktop\`

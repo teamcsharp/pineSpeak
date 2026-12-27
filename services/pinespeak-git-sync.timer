@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll GitHub origin/main every 20s to keep Spark PineSpeak synced
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=20s
+AccuracySec=2s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

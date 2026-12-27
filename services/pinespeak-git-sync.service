@@ -1,0 +1,10 @@
+[Unit]
+Description=PineSpeak automatic GitHub main sync and safe deploy
+After=network-online.target pinespeak.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ehm_eckx
+WorkingDirectory=/home/ehm_eckx/pineSpeak
+ExecStart=/home/ehm_eckx/pineSpeak/bin/pinespeak_deploy_sync --pull
