@@ -157,7 +157,7 @@ def test_nabu_ingest_saves_history_auto_tags_trace_and_routes_to_active_pc_once(
             },
         )
         assert deliv.status_code == 200
-        traces = client.get(f"{BASE}/profiler/traces?limit=5", headers=_auth("nabu-reader-tok")).json()["items"]
+        traces = client.get(f"{BASE}/profiler/traces?limit=5", headers=_auth("nabu-reader-tok")).json()["traces"]
         assert traces[0]["session_id"] == ing_data["session_id"]
         assert traces[0]["device_id"] == "Nabu_09f8a8"
         assert traces[0]["delivery_mode"] == "nabu_inserted"
