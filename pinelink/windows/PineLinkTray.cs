@@ -565,9 +565,9 @@ namespace PineLinkTrayApp
             _rtcBtn.Text = rtcActive ? "\u26A1 RTC ON" : "Live Stream";
             _rtcBtn.BackColor = rtcActive ? Color.FromArgb(28, 88, 54) : Color.FromArgb(20, 44, 33);
             _rtcBtn.ForeColor = rtcActive ? Color.FromArgb(148, 255, 192) : Color.FromArgb(196, 232, 212);
-            _wifiBtn.Text = wifiUp ? "\u26A1 5G ON" : "Link 5G";
-            _wifiBtn.BackColor = wifiUp ? Color.FromArgb(22, 82, 58) : Color.FromArgb(18, 46, 58);
-            _wifiBtn.ForeColor = wifiUp ? Color.FromArgb(148, 255, 192) : Color.FromArgb(164, 224, 248);
+            _wifiBtn.Text = wifiUp ? "WiFi OFF" : (string.IsNullOrEmpty(_wifiSsid) ? "Link 5G" : "5G Ready");
+            _wifiBtn.BackColor = wifiUp ? Color.FromArgb(92, 52, 24) : (string.IsNullOrEmpty(_wifiSsid) ? Color.FromArgb(18, 46, 58) : Color.FromArgb(20, 56, 42));
+            _wifiBtn.ForeColor = wifiUp ? Color.FromArgb(255, 214, 152) : Color.FromArgb(164, 234, 206);
             UpdateStatusLine();
         }
 
@@ -1631,17 +1631,19 @@ namespace PineLinkTrayApp
 
         private void AutoLinkWifiOneClick()
         {
-            ShowTip("1-Click linking Clip to this PC's 5 GHz Wi-Fi...");
+            ShowTip(_wifiUp ? "Turning Clip Wi-Fi OFF so recording works..." : "Linking Clip 5 GHz Wi-Fi (auto-off for recording)...");
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 var res = PineApi.Post("/wifi/auto-join", new Dictionary<string, object>(), 65000);
                 bool ok = PineApi.Bool(res, "ok");
+                bool turnedOff = PineApi.Bool(res, "turned_off_for_recording");
                 string ssid = PineApi.Str(res, "ssid");
-                string ip = PineApi.Str(res, "sta_ip");
                 string err = PineApi.Str(res, "error", "Could not auto-link Wi-Fi");
-                string msg = ok
-                    ? string.Format("5 GHz Wi-Fi LIVE on {0} ({1})!", ssid, ip)
-                    : ("5 GHz auto-link failed: " + err);
+                string msg = !ok
+                    ? ("5 GHz link failed: " + err)
+                    : (turnedOff
+                        ? "Clip Wi-Fi OFF — ready to record & double-tap!"
+                        : string.Format("5 GHz Wi-Fi saved ({0}) — Clip in IDLE ready to record!", ssid));
                 try
                 {
                     if (_historyForm != null && !_historyForm.IsDisposed && _historyForm.IsHandleCreated)
@@ -1707,11 +1709,11 @@ namespace PineLinkTrayApp
 
             _wifiItem.Enabled = _running;
             if (!_running)
-                _wifiItem.Text = "5 GHz Wi-Fi Fast Sync: Service offline";
+                _wifiItem.Text = "5 GHz Wi-Fi Burst Sync: Service offline";
             else if (_wifiUp)
-                _wifiItem.Text = "5 GHz Wi-Fi Sync: LIVE (" + _wifiSsid + " · " + _wifiIp + ")";
+                _wifiItem.Text = "Turn Clip Wi-Fi OFF (Unlock Record Button)";
             else if (_wifiConfigured)
-                _wifiItem.Text = "1-Click Wake 5 GHz Wi-Fi (" + _wifiSsid + ")";
+                _wifiItem.Text = "5 GHz Burst Sync: Ready (" + _wifiSsid + " · Wi-Fi Off for Recording)";
             else
                 _wifiItem.Text = "1-Click Link Clip to PC 5 GHz Wi-Fi";
 

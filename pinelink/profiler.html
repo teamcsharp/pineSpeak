@@ -1410,13 +1410,13 @@
     }
     if (w && w.ok) wifiState = w;
     if (wifiState.sta_up) {
-      btn.textContent = `5G Wi-Fi: ${wifiState.ssid || "LIVE"} (${wifiState.sta_ip || "UDP"})`;
+      btn.textContent = `Turn Clip Wi-Fi OFF (Unlock Record)`;
+      btn.style.borderColor = "#fbbf24";
+      btn.style.background = "linear-gradient(180deg,#5c3a12,#362109)";
+    } else if (wifiState.router_configured && wifiState.ssid) {
+      btn.textContent = `5G Burst Ready (${wifiState.ssid} · IDLE)`;
       btn.style.borderColor = "#34d399";
       btn.style.background = "linear-gradient(180deg,#14533b,#0c3022)";
-    } else if (wifiState.router_configured && wifiState.ssid) {
-      btn.textContent = `1-Click Wake 5G (${wifiState.ssid})`;
-      btn.style.borderColor = "#38bdf8";
-      btn.style.background = "linear-gradient(180deg,#144056,#0c2533)";
     } else {
       btn.textContent = "1-Click Link PC 5G Wi-Fi";
       btn.style.borderColor = "#38bdf8";
@@ -1436,7 +1436,7 @@
       });
       const d = await r.json();
       if (r.ok && d.ok) {
-        renderWifiButton({ ok: true, sta_up: d.sta_up !== false, router_configured: true, ssid: d.ssid || "", sta_ip: d.sta_ip || "" });
+        renderWifiButton({ ok: true, sta_up: Boolean(d.sta_up), router_configured: true, ssid: d.ssid || "", sta_ip: d.sta_ip || "" });
       } else {
         renderWifiButton(null, "5G Link failed: " + (d.error || "retry"));
         setTimeout(() => loadHealth(), 3500);

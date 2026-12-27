@@ -527,7 +527,40 @@ class Worker:
                     return
                 self.store.trace_upsert(job["session_id"],sync_started_at=time.time(),status="syncing")
                 transfer_pending=True
-                sync_resp=await self.clip.sync(job["session_id"])
+                wifi_burst_woke=False
+                try:
+                    # Smart auto-off 5 GHz Wi-Fi burst ONLY for huge recordings (>=120KB / >30s)
+                    # or multi-clip away backlogs (>=3 queued syncs). Everyday clips stay on BLE
+                    # so the Clip remains in IDLE and physical recording is NEVER blocked!
+                    sess_row=self.store.session(job["session_id"])
+                    sess_size=int(((sess_row or {}).get("metadata") or {}).get("size") or 0)
+                    with self.store.connection() as db:
+                        queued_syncs=db.execute(
+                            "SELECT count(*) FROM jobs WHERE kind='sync' AND state IN ('queued','awaiting_retry')"
+                        ).fetchone()[0]
+                    if sess_size>=120000 or queued_syncs>=2:
+                        try:
+                            ws=await self.clip.request("GET","/api/wifi/status")
+                            if ws.get("router_configured") and not ws.get("sta_up"):
+                                woke=await self.clip.request("POST","/api/wifi/wake",{})
+                                wifi_burst_woke=bool(woke.get("sta_up"))
+                        except Exception:
+                            wifi_burst_woke=False
+                    sync_resp=await self.clip.sync(job["session_id"])
+                finally:
+                    # Always turn Wi-Fi OFF immediately once no more big/queued syncs remain
+                    # so press-and-hold recording & double-tap work 100% of the time!
+                    if wifi_burst_woke:
+                        with self.store.connection() as db:
+                            rem_syncs=db.execute(
+                                "SELECT count(*) FROM jobs WHERE kind='sync' AND id!=? AND state IN ('queued','awaiting_retry')",
+                                (job["id"],),
+                            ).fetchone()[0]
+                        if rem_syncs==0:
+                            try:
+                                await self.clip.request("POST","/api/wifi/off",{})
+                            except Exception:
+                                pass
                 transfer_pending=False
                 t_sync_done=time.time()
                 self.note_status(self.status)

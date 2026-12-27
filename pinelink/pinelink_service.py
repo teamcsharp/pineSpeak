@@ -1056,20 +1056,22 @@ class PineLinkService:
         conn_auth = str(pc_info.get("authentication") or "")
         req_ssid = (preferred_ssid or "").strip() or None
 
-        # 1. Check current Clip Wi-Fi status first for instant reuse / wake
+        # 1. Check current Clip Wi-Fi status first
         st_w, cur = self.spark.get("/wifi/status", timeout=8.0)
         if st_w == 200 and isinstance(cur, dict) and cur.get("ok"):
             cur_ssid = str(cur.get("ssid") or "").strip()
-            if cur.get("sta_up") and not force_rejoin and (not req_ssid or cur_ssid == req_ssid):
+            # Never leave Wi-Fi stuck ON blocking recording! If Wi-Fi is currently up,
+            # turn it OFF immediately back to IDLE (credentials remain saved in Clip flash).
+            if cur.get("sta_up") and not force_rejoin and not req_ssid:
+                self.spark.post("/wifi/off", {}, timeout=15.0)
                 out = {
                     "ok": True,
-                    "already_connected": True,
+                    "turned_off_for_recording": True,
                     "ssid": cur_ssid,
                     "sta_ip": cur.get("sta_ip"),
-                    "sta_port": cur.get("sta_port", 8089),
-                    "sta_up": True,
-                    "auto_sync": bool(cur.get("auto_sync", True)),
-                    "router_configured": True,
+                    "sta_up": False,
+                    "auto_sync": False,
+                    "router_configured": bool(cur.get("router_configured")),
                 }
                 self.events.publish("wifi.status", out)
                 return out
@@ -1077,20 +1079,18 @@ class PineLinkService:
                 (req_ssid and cur_ssid == req_ssid)
                 or (not req_ssid and (not conn_ssid or cur_ssid == conn_ssid or cur_ssid in profiles))
             ):
-                wst, wres = self.spark.post("/wifi/wake", {}, timeout=30.0)
-                if wst == 200 and isinstance(wres, dict) and wres.get("ok") and wres.get("sta_up"):
-                    out = {
-                        "ok": True,
-                        "woke_saved": True,
-                        "ssid": cur_ssid,
-                        "sta_ip": wres.get("sta_ip"),
-                        "sta_port": wres.get("sta_port", 8089),
-                        "sta_up": True,
-                        "auto_sync": True,
-                        "router_configured": True,
-                    }
-                    self.events.publish("wifi.status", out)
-                    return out
+                # Already linked & safely idle (Wi-Fi OFF) for on-demand burst sync!
+                out = {
+                    "ok": True,
+                    "already_configured": True,
+                    "ssid": cur_ssid,
+                    "sta_ip": cur.get("sta_ip"),
+                    "sta_up": False,
+                    "auto_sync": False,
+                    "router_configured": True,
+                }
+                self.events.publish("wifi.status", out)
+                return out
 
         if not pc_info.get("supported") or not profiles:
             return {"ok": False, "error": "No saved Windows Wi-Fi profiles found on this PC."}
@@ -1124,7 +1124,7 @@ class PineLinkService:
         try:
             jst, jres = self.spark.post(
                 "/wifi/join",
-                {"ssid": target_ssid, "password": key, "auto": True},
+                {"ssid": target_ssid, "password": key, "auto": False},
                 timeout=65.0,
             )
         finally:
@@ -1136,8 +1136,8 @@ class PineLinkService:
                 "ssid": jres.get("ssid") or target_ssid,
                 "sta_ip": jres.get("sta_ip"),
                 "sta_port": jres.get("sta_port", 8089),
-                "sta_up": bool(jres.get("sta_up", True)),
-                "auto_sync": bool(jres.get("auto_sync", True)),
+                "sta_up": bool(jres.get("sta_up", False)),
+                "auto_sync": False,
                 "udp_verified": bool(jres.get("udp_verified", False)),
                 "udp_ping_ms": jres.get("udp_ping_ms"),
                 "router_configured": True,
