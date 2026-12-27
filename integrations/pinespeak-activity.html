@@ -223,8 +223,16 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
  const SPEAKER_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
  const FOLDER_ICON='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
  let historyOpen=false,historyTransition=false,historyDismissPending=false,historyDismissSequence=0,historyLastDismissAt=0,historyBusy=false,historyOffset=0,historyTotal=0,historyRows=[],historyQuery='',historySearchTimer=null,savedTags=[],ctxEntry=null;
- let historySequence=0,historyActionSequence=0,copyBusy=false,insertBusy=false,copyTimer=null,historyUnsubscribe=null,historyRefreshTimer=null,historyIdleTimer=null,historyRequest=false,copyFeedbackUntil=0;
+ let historySequence=0,historyActionSequence=0,copyBusy=false,insertBusy=false,copyTimer=null,historyUnsubscribe=null,historyRefreshTimer=null,historyIdleTimer=null,historyRequest=false,copyFeedbackUntil=0,historyFastPollUntil=0,historyLastAutoSyncAt=0;
  const HISTORY_IDLE_CLOSE_MS=45000;
+ function triggerAutoSyncOnOpen(){
+   if(!api||typeof api.syncHistory!=='function')return;
+   const now=Date.now();
+   if(now-historyLastAutoSyncAt<3500)return;
+   historyLastAutoSyncAt=now;
+   historyFastPollUntil=now+20000;
+   Promise.resolve(api.syncHistory()).then(()=>{if(historyOpen)queueHistoryRefresh(700);}).catch(()=>{});
+ }
  function resetHistoryIdleTimer(){
    clearTimeout(historyIdleTimer);historyIdleTimer=null;
    if(!historyOpen)return;
@@ -418,7 +426,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    document.body.classList.toggle('history-open',historyOpen);
    historyToggle.setAttribute('aria-expanded',String(historyOpen));
    if(!historyOpen){closeTagMenu();stopHistoryAudio();historySequence++;historyActionSequence++;historyBusy=false;copyBusy=false;insertBusy=false;enableBusy=false;audioBusy=false;clearCopyReceipt();clearTimeout(historyRefreshTimer);historyRefreshTimer=null;clearTimeout(historyIdleTimer);historyIdleTimer=null;clearTimeout(historySearchTimer);historySearchTimer=null;historyQuery='';if(historySearch)historySearch.value='';updateSetBar();historyMessage('');}
-   else if(!wasOpen){loadSavedTags();queueHistoryRefresh(5000);resetHistoryIdleTimer();}
+   else if(!wasOpen){loadSavedTags();triggerAutoSyncOnOpen();queueHistoryRefresh(1000);resetHistoryIdleTimer();}
    historyControls();
  }
  function dateLabel(value){
@@ -541,7 +549,8 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    }finally{
      historyRequest=false;
      if(current()){historyBusy=false;historyControls();}
-     queueHistoryRefresh(5000);
+     const hasPending=historyRows.some(r=>r&&r.transcript_ready!==true);
+     queueHistoryRefresh(hasPending||Date.now()<historyFastPollUntil?1000:5000);
    }
  }
  async function changeHistory(open){

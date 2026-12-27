@@ -36,20 +36,28 @@ class Clip:
     async def status(self):
         return (await self.request("GET","/api/status"))["data"]
 
-    async def session_info(self,sid):
-        session_id(sid)
-        response=await self.request("GET","/api/sessions?page=1&per_page=12")
+    async def recent_sessions(self,per_page=12):
+        response=await self.request("GET",f"/api/sessions?page=1&per_page={int(per_page)}")
         data=response.get("data",{})
         batch=data if isinstance(data,list) else data.get("sessions",[])
-        if isinstance(batch,list):
-            for item in batch:
-                if isinstance(item,dict) and str(item.get("id"))==sid:
-                    return item
+        if not isinstance(batch,list):
+            raise RuntimeError("Invalid session list")
+        return batch
+
+    async def session_info(self,sid):
+        session_id(sid)
+        batch=await self.recent_sessions(per_page=12)
+        for item in batch:
+            if isinstance(item,dict) and str(item.get("id"))==sid:
+                return item
         return None
 
     async def sessions(self):
         rows,seen=[],set()
+        should_yield=getattr(self,"_should_yield",None)
         for page in range(1,10001):
+            if page>1 and callable(should_yield) and should_yield():
+                return None
             response=await self.request("GET",f"/api/sessions?page={page}&per_page=12")
             data=response.get("data",{})
             batch=data if isinstance(data,list) else data.get("sessions",[])

@@ -489,15 +489,16 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         return {"items":[store.decode(x) for x in rows],"total":total}
 
     @app.post(BASE+"/sync",status_code=202)
-    def sync(client=device):
+    def sync(full:bool=Query(False),client=device):
         if not config.device_operations:
             raise HTTPException(409,"Synchronization is owned by respeaker-sync; PineSpeak imports its completed output")
-        # One pending discovery request at a time.
-        with store.connection() as db:
-            row=db.execute("SELECT id FROM jobs WHERE kind='discover' AND state IN ('queued','synchronizing','awaiting_retry','waiting_for_device') LIMIT 1").fetchone()
-        if row:
-            return store.job(row["id"])
-        return store.enqueue("discover","discover:"+uuid.uuid4().hex)
+        # Default to fast Page-1-only recent sync at top priority so double-tap,
+        # hover, and Refresh finish in seconds instead of blocking BLE for 45s.
+        payload={} if full else {"recent_only":True}
+        priority=0 if full else 10
+        job_row=store.enqueue("discover","discover:"+uuid.uuid4().hex,payload=payload,priority=priority)
+        worker.wake_device()
+        return job_row
 
     @app.post(BASE+"/sessions/{sid}/sync",status_code=202)
     def sync_session(sid:str,client=device):

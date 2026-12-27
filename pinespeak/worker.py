@@ -153,6 +153,8 @@ class Worker:
         self.discovering=False
         self.inventory_ready=False
         self.last_discovered=None
+        self.last_full_discover=0.0
+        self.FULL_DISCOVER_INTERVAL=600.0
         self.last_inventory=[]
         self.inventory_receipt=None
         self.inventory_sequence=0
@@ -254,7 +256,7 @@ class Worker:
                     "fresh_inventory_after_transfer_failure" if fresh_inventory else "device_returned_after_transfer_failure"})
         return len(rows)
 
-    def reconcile_local_transcriptions(self):
+    def reconcile_local_transcriptions(self,priority=0):
         # Covers interruption after a verified import but before enqueueing its
         # transcript. The deterministic job key preserves failed/cancelled work.
         with self.store.connection() as db:
@@ -262,7 +264,7 @@ class Worker:
         for raw in rows:
             row=self.store.decode(raw)
             if not row["metadata"].get("verification_error"):
-                self.queue_transcription(row)
+                self.queue_transcription(row,priority=priority)
 
     def note_unavailable(self,error):
         changed=self.connected or self.last_checked is None
@@ -277,18 +279,32 @@ class Worker:
                 self.store.event(db,"device.disconnected",{"device_id":"Clip_B1FB","last_seen":self.last_seen})
                 away_metadata.disconnected(db,"Clip_B1FB",self.last_seen,self.last_checked)
 
-    async def refresh_status(self):
+    def _fresh_ble_connected(self,max_age=2.0):
+        observer=getattr(self,"button_link",None)
+        snapshot=getattr(observer,"last_snapshot",None)
+        recent=time.time()-getattr(observer,"last_snapshot_at",0)
+        return bool(snapshot and 0<=recent<=max_age and snapshot.get("connected") is True),snapshot
+
+    def _should_yield_discovery(self):
+        connected,snapshot=self._fresh_ble_connected(2.0)
+        if connected and snapshot.get("state") in ("RECORDING","PAUSED"):
+            return True
+        try:
+            return self.store.has_urgent_device_job()
+        except Exception:
+            return False
+
+    async def refresh_status(self,allow_cached_idle=False):
         self.checking=True
         try:
-            observer=getattr(self,"button_link",None)
-            snapshot=getattr(observer,"last_snapshot",None)
-            recent=time.time()-getattr(observer,"last_snapshot_at",0)
-            if (snapshot and 0<=recent<=1.5 and snapshot.get("connected") is True
-                    and snapshot.get("state") in ("RECORDING","PAUSED")):
+            connected,snapshot=self._fresh_ble_connected(1.5)
+            if connected and snapshot.get("state") in ("RECORDING","PAUSED"):
                 # Fresh notifications already prove the SD recorder is busy.
                 # Avoid repeated GSTAT/LIST traffic during a physical utterance.
                 status={**self.status,"connected":True,"state":snapshot["state"],
                         "recording":True,"session":snapshot.get("session_id")}
+            elif allow_cached_idle and self.connected and connected and snapshot.get("state")=="IDLE":
+                status={**self.status,"connected":True,"state":"IDLE","recording":False,"sync":False}
             else:
                 status=await self.clip.status()
             if not isinstance(status,dict) or not status.get("state") or status.get("connected") is False:
@@ -302,7 +318,9 @@ class Worker:
             raise DeviceUnavailable(self.error) from exc
         finally:
             self.checking=False
-            self.next_presence=time.time()+self.config.presence_interval
+            ble_up,_=self._fresh_ble_connected(2.0)
+            retry_in=1.5 if (not self.connected and ble_up) else self.config.presence_interval
+            self.next_presence=time.time()+retry_in
 
     async def poll_presence(self):
         # This task continues during local Whisper inference. All Bluetooth
@@ -358,11 +376,39 @@ class Worker:
         self.wake_device()
         return job
 
+    async def discover_recent(self,priority=10):
+        """Fast Page-1-only sync check (newest 12 sessions) that avoids a 45s multi-page BLE crawl."""
+        self.discovering=True
+        try:
+            await self.refresh_status(allow_cached_idle=True)
+            if self.status.get("recording") or self.status.get("state")!="IDLE" or self.status.get("sync"):
+                return False
+            recent=await self.clip.recent_sessions(per_page=12)
+            self.note_status(self.status)
+            for item in recent:
+                sid=session_id(str(item["id"]))
+                if item.get("recording") or item.get("state") in ("RECORDING","PAUSED"):
+                    continue
+                self.store.session(sid,item)
+                row=self.store.session(sid)
+                if row["state"] not in ("complete","deleting","device_deleted","delete_unconfirmed") and not self.store.is_trashed_session(sid):
+                    self.queue_sync(sid,priority=priority)
+            self.reconcile_local_transcriptions(priority=priority)
+            self.last_discovered=time.time()
+            return True
+        finally:
+            self.discovering=False
+
     async def discover(self):
         self.discovering=True
+        was_ready=self.inventory_ready
         self.inventory_ready=False
         try:
-            return await self._discover()
+            result=await self._discover()
+            if result is None:
+                self.inventory_ready=was_ready
+                return False
+            return result
         finally:
             self.discovering=False
 
@@ -408,7 +454,13 @@ class Worker:
                 and before.get("state") in ("RECORDING","PAUSED")):
             self.note_status({**self.status,"state":before["state"],"recording":True})
             return False
-        sessions=await self.clip.sessions()
+        self.clip._should_yield=self._should_yield_discovery
+        try:
+            sessions=await self.clip.sessions()
+        finally:
+            self.clip._should_yield=None
+        if sessions is None:
+            return None
         after=await self.inventory_observation() if before is not None else None
         self.store.reconcile_device_deletions(sessions)
         self.note_status(self.status)
@@ -422,6 +474,7 @@ class Worker:
                 self.queue_sync(sid)
         self.last_inventory=copy.deepcopy(sessions)
         self.last_discovered=time.time()
+        self.last_full_discover=self.last_discovered
         self.inventory_ready=True
         previous_receipt=self.inventory_receipt
         self.publish_inventory_receipt(before,after,started,sessions)
@@ -449,25 +502,38 @@ class Worker:
         transfer_pending=False
         try:
             if job["kind"]=="discover":
-                if await self.discover() is False:
-                    self.store.transition(job["id"],"awaiting_retry","Device is busy",3,refund_attempt=True)
+                recent_only=bool(job.get("payload",{}).get("recent_only"))
+                ok=await (self.discover_recent(priority=max(10,int(job.get("priority") or 10))) if recent_only else self.discover())
+                if ok is False:
+                    self.store.transition(job["id"],"awaiting_retry","Device is busy",1 if recent_only else 3,refund_attempt=True)
                 else:
                     self.store.transition(job["id"],"completed")
             elif job["kind"]=="sync":
-                status=await self.refresh_status()
+                urgent=int(job.get("priority") or 0)>=10
+                status=await self.refresh_status(allow_cached_idle=urgent)
                 if status.get("recording") or status.get("state")!="IDLE" or status.get("sync"):
                     self.store.transition(job["id"],"awaiting_retry","Device is busy",1,refund_attempt=True)
                     return
-                if not self.store.session(job["session_id"]):
-                    fast_item=await self.clip.session_info(job["session_id"])
-                    if fast_item is not None:
-                        self.store.session(job["session_id"],fast_item)
-                    else:
-                        await self.discover()
                 transfer_pending=True
-                await self.clip.sync(job["session_id"])
+                sync_resp=await self.clip.sync(job["session_id"])
                 transfer_pending=False
                 self.note_status(self.status)
+                if not self.store.session(job["session_id"]):
+                    if (isinstance(sync_resp,dict)
+                            and isinstance(sync_resp.get("file_count"),int) and sync_resp["file_count"]>0
+                            and isinstance(sync_resp.get("total_size"),int) and sync_resp["total_size"]>0):
+                        self.store.session(job["session_id"],{
+                            "id":job["session_id"],
+                            "files":sync_resp["file_count"],
+                            "size":sync_resp["total_size"],
+                            "bookmarks":0,
+                        })
+                    else:
+                        fast_item=await self.clip.session_info(job["session_id"])
+                        if fast_item is not None:
+                            self.store.session(job["session_id"],fast_item)
+                        else:
+                            await self.discover()
                 row=await asyncio.to_thread(self.media.import_synced,job["session_id"])
                 self.store.session(job["session_id"],state="complete")
                 if row["machine_text"] is None:
@@ -555,7 +621,14 @@ class Worker:
             raise
         except Exception as exc:
             offline=isinstance(exc,DeviceUnavailable)
+            ble_up,_=self._fresh_ble_connected(2.0)
             if job["kind"] in ("sync","discover") and not offline and not isinstance(exc,ValueError):
+                if ble_up:
+                    # BLE link is still live (single transient AT command timeout
+                    # on a weak signal); retry quickly without blacking out the Clip.
+                    self.store.transition(job["id"],"awaiting_retry",str(exc)[:300],1.5,refund_attempt=True)
+                    self.wake_device()
+                    return
                 # A partial transfer can mean a lost link or an actual source
                 # error. Confirm absence before suspending its retry budget.
                 try:
@@ -587,22 +660,22 @@ class Worker:
                 live=bool(self.live_link and self.live_link.active)
                 if not live and not self.config.legacy_scheduler and not self.operation.locked() and self.presence()["connected"]:
                     async with self.operation:
-                        # Priority fast-path: run queued direct sync jobs BEFORE
-                        # full multi-page BLE inventory discovery so live pendant
-                        # recordings download immediately.
+                        # Priority fast-path: run urgent (priority >= 10) direct
+                        # sync or recent-only checks BEFORE multi-page BLE inventory
+                        # discovery so live recordings & double-tap syncs run instantly.
                         ran_fast=False
                         if self.connected:
-                            fast_job=self.store.claim(device_ready=True,kind="device")
-                            if fast_job and fast_job["kind"]=="sync" and (fast_job.get("priority") or 0)>=10:
-                                await self.execute(fast_job)
-                                ran_fast=True
-                            elif fast_job:
+                            fast_job=self.store.claim(device_ready=True,kind="device",min_priority=10)
+                            if fast_job:
                                 await self.execute(fast_job)
                                 ran_fast=True
                         if not ran_fast and self.config.scheduler and time.time()>=self.next_poll:
                             discovered=False
                             try:
-                                discovered=await self.discover()
+                                if self.inventory_ready and (time.time()-self.last_full_discover)<self.FULL_DISCOVER_INTERVAL:
+                                    discovered=await self.discover_recent(priority=5)
+                                else:
+                                    discovered=await self.discover()
                                 self.failures=0
                             except Exception as exc:
                                 self.error=str(exc)[:300]

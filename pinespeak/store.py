@@ -594,6 +594,11 @@ class Store:
                 active=db.execute("SELECT * FROM jobs WHERE kind='discover' AND state IN ("+
                     ",".join("?" for _ in ACTIVE)+")",ACTIVE).fetchone()
                 if active:
+                    if active["state"] in ("queued","awaiting_retry") and priority>active["priority"]:
+                        next_payload=json.dumps(payload) if payload else active["payload"]
+                        db.execute("UPDATE jobs SET priority=?,available_at=?,updated_at=?,payload=? WHERE id=?",
+                                   (priority,now,now,next_payload,active["id"]))
+                        return self.decode(db.execute("SELECT * FROM jobs WHERE id=?",(active["id"],)).fetchone())
                     return self.decode(active)
             if recording_id:
                 active=db.execute("SELECT * FROM jobs WHERE recording_id=? AND kind=? AND state IN ("+
@@ -633,7 +638,15 @@ class Store:
                            (time.time(),time.time(),"Recovered after service restart",row["id"]))
                 self.event(db,"job.recovered",{"job_id":row["id"]})
 
-    def claim(self, device_ready=True, kind=None):
+    def has_urgent_device_job(self):
+        with self.connection() as db:
+            return db.execute(
+                "SELECT 1 FROM jobs WHERE kind IN ('sync','discover') AND priority>=10 "
+                "AND state IN ('queued','awaiting_retry') AND available_at<=? LIMIT 1",
+                (time.time(),),
+            ).fetchone() is not None
+
+    def claim(self, device_ready=True, kind=None, min_priority=None):
         if kind not in (None,"device","transcribe"):
             raise ValueError("Unknown worker queue")
         with self.connection() as db:
@@ -641,6 +654,7 @@ class Store:
             row=db.execute("""SELECT * FROM jobs WHERE state IN ('queued','awaiting_retry') AND available_at<=?
                   AND (? OR kind='transcribe')
                   AND (? IS NULL OR (?='transcribe' AND kind='transcribe') OR (?='device' AND kind IN ('sync','discover')))
+                  AND (? IS NULL OR priority>=?)
                   AND NOT EXISTS (SELECT 1 FROM recordings r WHERE r.trashed_at IS NOT NULL
                     AND (r.id=jobs.recording_id OR r.session_id=jobs.session_id))
                   AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=jobs.session_id
@@ -651,7 +665,7 @@ class Store:
                         OR (jobs.session_id IS NOT NULL AND coalesce(other.session_id,source.session_id)=jobs.session_id)
                         OR (other.session_id IS NOT NULL AND other.session_id=
                           (SELECT session_id FROM recordings WHERE id=jobs.recording_id))))
-                  ORDER BY priority DESC,created_at LIMIT 1""",(time.time(),device_ready,kind,kind,kind)).fetchone()
+                  ORDER BY priority DESC,created_at LIMIT 1""",(time.time(),device_ready,kind,kind,kind,min_priority,min_priority)).fetchone()
             if row is None:
                 return None
             state="preprocessing" if row["kind"]=="transcribe" else "synchronizing"

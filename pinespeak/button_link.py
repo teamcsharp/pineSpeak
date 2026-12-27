@@ -709,7 +709,11 @@ class ButtonLink:
                     self.emit(s, "processing", {"segment_id": sid, "session_id": sid})
                     # Fast path: sync this exact session_id directly at top priority
                     # instead of paginating all 100+ sessions over BLE first.
-                    self.worker.queue_sync(sid, priority=10)
+                    if hasattr(self.worker, "queue_sync"):
+                        self.worker.queue_sync(sid, priority=10)
+                    else:
+                        self.worker.next_poll = 0
+                        self.worker.store.enqueue("discover", "discover:physical-stop:" + sid, priority=10)
                 elif kind in ("recording.paused", "recording.resumed"):
                     self.emit(s, kind, {"segment_id": sid, "session_id": sid})
         # Consume the contiguous owned-epoch prefix before a reconnect reset.
