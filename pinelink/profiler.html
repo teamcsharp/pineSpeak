@@ -232,6 +232,7 @@
       <option value="1.5">Pause 1.5s</option>
     </select>
     <button class="btn" id="btn-walkup" title="Automatically activate Real-Time Stream when you walk up to this computer">Auto Walk-Up: ON</button>
+    <button class="btn" id="btn-wifi" title="1-click link Clip to this PC's 5 GHz Wi-Fi network using your computer's saved Wi-Fi key" style="border-color:#38bdf8;background:linear-gradient(180deg,#12384a,#0c222e);">5G Wi-Fi: Checking...</button>
     <button class="btn" id="btn-rtc" style="border-color:#34d399;background:linear-gradient(180deg,#1a4b39,#0f2e23);">Start Real-Time Stream (0ms BLE)</button>
     <button class="btn" id="btn-mode-selected">Selected Dictation</button>
     <button class="btn" id="btn-mode-avg">Aggregate Averages</button>
@@ -1396,6 +1397,58 @@
     }
   }
 
+  let wifiState = { sta_up: false, router_configured: false, ssid: "", sta_ip: "" };
+
+  function renderWifiButton(w, busyText) {
+    const btn = document.getElementById("btn-wifi");
+    if (!btn) return;
+    if (busyText) {
+      btn.textContent = busyText;
+      btn.style.borderColor = "#fbbf24";
+      btn.style.background = "linear-gradient(180deg,#4a3610,#2b1f09)";
+      return;
+    }
+    if (w && w.ok) wifiState = w;
+    if (wifiState.sta_up) {
+      btn.textContent = `5G Wi-Fi: ${wifiState.ssid || "LIVE"} (${wifiState.sta_ip || "UDP"})`;
+      btn.style.borderColor = "#34d399";
+      btn.style.background = "linear-gradient(180deg,#14533b,#0c3022)";
+    } else if (wifiState.router_configured && wifiState.ssid) {
+      btn.textContent = `1-Click Wake 5G (${wifiState.ssid})`;
+      btn.style.borderColor = "#38bdf8";
+      btn.style.background = "linear-gradient(180deg,#144056,#0c2533)";
+    } else {
+      btn.textContent = "1-Click Link PC 5G Wi-Fi";
+      btn.style.borderColor = "#38bdf8";
+      btn.style.background = "linear-gradient(180deg,#144056,#0c2533)";
+    }
+  }
+
+  async function autoLinkWifi() {
+    const btn = document.getElementById("btn-wifi");
+    if (btn) btn.disabled = true;
+    renderWifiButton(null, "Linking Clip to PC 5G Wi-Fi...");
+    try {
+      const r = await fetch("/wifi/auto-join", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const d = await r.json();
+      if (r.ok && d.ok) {
+        renderWifiButton({ ok: true, sta_up: d.sta_up !== false, router_configured: true, ssid: d.ssid || "", sta_ip: d.sta_ip || "" });
+      } else {
+        renderWifiButton(null, "5G Link failed: " + (d.error || "retry"));
+        setTimeout(() => loadHealth(), 3500);
+      }
+    } catch {
+      renderWifiButton(null, "5G Link unreachable");
+      setTimeout(() => loadHealth(), 3000);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function loadHealth() {
     try {
       const r = await fetch("/health", { cache: "no-store" });
@@ -1410,6 +1463,10 @@
       }
       renderRtcButton(h.rtc_active, h.rtc_state, h.rtc_error);
       if (typeof h.auto_walkup_rtc === "boolean") renderWalkupButton(h.auto_walkup_rtc);
+    } catch { }
+    try {
+      const wr = await fetch("/wifi/status", { cache: "no-store" });
+      if (wr.ok) renderWifiButton(await wr.json());
     } catch { }
   }
 
@@ -1437,6 +1494,9 @@
           if (typeof d.auto_walkup_rtc === "boolean") renderWalkupButton(d.auto_walkup_rtc);
         } catch { }
       });
+      es.addEventListener("wifi.status", e => {
+        try { renderWifiButton(JSON.parse(e.data || "{}")); } catch { }
+      });
     } catch { }
   }
 
@@ -1462,6 +1522,7 @@
   });
 
   document.getElementById("btn-walkup").addEventListener("click", () => toggleWalkup());
+  document.getElementById("btn-wifi").addEventListener("click", () => autoLinkWifi());
   document.getElementById("btn-rtc").addEventListener("click", () => toggleRtc());
   document.getElementById("btn-mode-selected").addEventListener("click", () => {
     state.viewMode = "selected"; syncModeButtons(); renderAll();

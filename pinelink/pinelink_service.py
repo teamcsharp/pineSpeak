@@ -379,6 +379,100 @@ class Win32Bridge:
         with self._lock:
             self._kill_daemon()
 
+    def pc_wifi_info(self) -> dict[str, Any]:
+        """Read non-secret Windows Wi-Fi interface & saved profile names."""
+        if not self.is_win:
+            return {"supported": False, "connected_ssid": None, "band": None, "profiles": []}
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        connected_ssid = None
+        connected_profile = None
+        band = None
+        channel = None
+        auth = None
+        try:
+            r = subprocess.run(
+                ["netsh", "wlan", "show", "interfaces"],
+                capture_output=True, text=True, timeout=12.0, creationflags=flags,
+            )
+            if r.returncode == 0:
+                in_connected = False
+                for raw_line in r.stdout.splitlines():
+                    line = raw_line.strip()
+                    if ":" not in line:
+                        continue
+                    k, v = [p.strip() for p in line.split(":", 1)]
+                    kl = k.lower()
+                    if kl == "state":
+                        in_connected = (v.lower() == "connected")
+                    elif in_connected:
+                        if kl == "ssid" and v:
+                            connected_ssid = v
+                        elif kl == "profile" and v:
+                            connected_profile = v
+                        elif kl == "band" and v:
+                            band = v
+                        elif kl == "channel" and v:
+                            channel = v
+                        elif kl == "authentication" and v:
+                            auth = v
+        except Exception as exc:
+            log.debug("netsh interfaces error: %s", exc)
+
+        profiles: list[str] = []
+        try:
+            r2 = subprocess.run(
+                ["netsh", "wlan", "show", "profiles"],
+                capture_output=True, text=True, timeout=12.0, creationflags=flags,
+            )
+            if r2.returncode == 0:
+                for raw_line in r2.stdout.splitlines():
+                    m = re.search(r":\s*(.+?)\s*$", raw_line)
+                    if m and "profile" in raw_line.lower():
+                        name = m.group(1).strip()
+                        if name and name != "<None>" and name not in profiles:
+                            profiles.append(name)
+        except Exception as exc:
+            log.debug("netsh profiles error: %s", exc)
+
+        if connected_profile and connected_profile not in profiles:
+            profiles.insert(0, connected_profile)
+        return {
+            "supported": True,
+            "connected_ssid": connected_ssid,
+            "connected_profile": connected_profile or connected_ssid,
+            "band": band,
+            "channel": channel,
+            "authentication": auth,
+            "profiles": profiles,
+        }
+
+    def _read_windows_wifi_key(self, profile_name: str, allowed_profiles: list[str]) -> str | None:
+        """Read a single saved Windows Wi-Fi key in memory only (never logged or returned)."""
+        if not self.is_win or not profile_name or profile_name not in allowed_profiles:
+            return None
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            r = subprocess.run(
+                ["netsh", "wlan", "show", "profile", f"name={profile_name}", "key=clear"],
+                capture_output=True, text=True, timeout=12.0, creationflags=flags,
+            )
+            if r.returncode != 0:
+                return None
+            is_open = False
+            for raw_line in r.stdout.splitlines():
+                line = raw_line.strip()
+                if ":" not in line:
+                    continue
+                k, v = [p.strip() for p in line.split(":", 1)]
+                kl = k.lower()
+                if kl == "authentication" and "open" in v.lower():
+                    is_open = True
+                elif kl == "key content":
+                    return v
+            return "" if is_open else None
+        except Exception:
+            return None
+
 
 # ---------------------------------------------------------------------------
 # Spark HTTP Client (Keep-Alive Thread-Safe)
@@ -946,6 +1040,112 @@ class PineLinkService:
     def register_overlay_client(self, delta: int) -> None:
         with self._state_lock:
             self._overlay_clients = max(0, self._overlay_clients + delta)
+
+    def auto_join_pc_wifi(self, preferred_ssid: str | None = None, force_rejoin: bool = False) -> dict[str, Any]:
+        """1-click seamless Clip Wi-Fi link using this PC's active/saved 5 GHz Windows Wi-Fi profile.
+
+        Never logs, persists, or returns the Wi-Fi passphrase — forwards it in memory only
+        directly to Clip flash via Spark's /wifi/join endpoint.
+        """
+        if not self.spark.configured:
+            return {"ok": False, "error": "spark_not_configured"}
+        pc_info = self.win32.pc_wifi_info()
+        profiles = list(pc_info.get("profiles") or [])
+        conn_ssid = pc_info.get("connected_ssid")
+        conn_band = str(pc_info.get("band") or "")
+        conn_auth = str(pc_info.get("authentication") or "")
+        req_ssid = (preferred_ssid or "").strip() or None
+
+        # 1. Check current Clip Wi-Fi status first for instant reuse / wake
+        st_w, cur = self.spark.get("/wifi/status", timeout=8.0)
+        if st_w == 200 and isinstance(cur, dict) and cur.get("ok"):
+            cur_ssid = str(cur.get("ssid") or "").strip()
+            if cur.get("sta_up") and not force_rejoin and (not req_ssid or cur_ssid == req_ssid):
+                out = {
+                    "ok": True,
+                    "already_connected": True,
+                    "ssid": cur_ssid,
+                    "sta_ip": cur.get("sta_ip"),
+                    "sta_port": cur.get("sta_port", 8089),
+                    "sta_up": True,
+                    "auto_sync": bool(cur.get("auto_sync", True)),
+                    "router_configured": True,
+                }
+                self.events.publish("wifi.status", out)
+                return out
+            if cur.get("router_configured") and cur_ssid and not force_rejoin and (
+                (req_ssid and cur_ssid == req_ssid)
+                or (not req_ssid and (not conn_ssid or cur_ssid == conn_ssid or cur_ssid in profiles))
+            ):
+                wst, wres = self.spark.post("/wifi/wake", {}, timeout=30.0)
+                if wst == 200 and isinstance(wres, dict) and wres.get("ok") and wres.get("sta_up"):
+                    out = {
+                        "ok": True,
+                        "woke_saved": True,
+                        "ssid": cur_ssid,
+                        "sta_ip": wres.get("sta_ip"),
+                        "sta_port": wres.get("sta_port", 8089),
+                        "sta_up": True,
+                        "auto_sync": True,
+                        "router_configured": True,
+                    }
+                    self.events.publish("wifi.status", out)
+                    return out
+
+        if not pc_info.get("supported") or not profiles:
+            return {"ok": False, "error": "No saved Windows Wi-Fi profiles found on this PC."}
+
+        # 2. Pick best SSID matching a saved Windows Wi-Fi profile (5 GHz WPA2/Open preferred!)
+        target_ssid: str | None = None
+        if req_ssid and req_ssid in profiles:
+            target_ssid = req_ssid
+        elif conn_ssid and conn_ssid in profiles and "5" in conn_band and "wpa3" not in conn_auth.lower() and "enterprise" not in conn_auth.lower():
+            target_ssid = conn_ssid
+        else:
+            sst, scan = self.spark.post("/wifi/scan", {}, timeout=30.0)
+            if sst == 200 and isinstance(scan, dict) and isinstance(scan.get("networks"), list):
+                # Networks are already sorted: 5 GHz first, then strongest RSSI
+                for net in scan["networks"]:
+                    if not isinstance(net, dict) or not net.get("joinable"):
+                        continue
+                    s = str(net.get("ssid") or "").strip()
+                    if s and s in profiles:
+                        target_ssid = s
+                        break
+            if not target_ssid and conn_ssid and conn_ssid in profiles:
+                target_ssid = conn_ssid
+            if not target_ssid:
+                target_ssid = profiles[0]
+
+        # 3. Read key in memory only, send to Clip flash via Spark, scrub immediately
+        key = self.win32._read_windows_wifi_key(target_ssid, profiles)
+        if key is None:
+            return {"ok": False, "error": f"Could not read saved Windows Wi-Fi key for '{target_ssid}'."}
+        try:
+            jst, jres = self.spark.post(
+                "/wifi/join",
+                {"ssid": target_ssid, "password": key, "auto": True},
+                timeout=65.0,
+            )
+        finally:
+            key = ""
+
+        if jst == 200 and isinstance(jres, dict) and jres.get("ok"):
+            out = {
+                "ok": True,
+                "ssid": jres.get("ssid") or target_ssid,
+                "sta_ip": jres.get("sta_ip"),
+                "sta_port": jres.get("sta_port", 8089),
+                "sta_up": bool(jres.get("sta_up", True)),
+                "auto_sync": bool(jres.get("auto_sync", True)),
+                "udp_verified": bool(jres.get("udp_verified", False)),
+                "udp_ping_ms": jres.get("udp_ping_ms"),
+                "router_configured": True,
+            }
+            self.events.publish("wifi.status", out)
+            return out
+        err_msg = (jres.get("error") or jres.get("detail")) if isinstance(jres, dict) else "Could not join network"
+        return {"ok": False, "ssid": target_ssid, "error": str(err_msg)[:240]}
 
     def start_background_workers(self) -> None:
         for name, target in (
@@ -1680,6 +1880,10 @@ def make_handler(service: PineLinkService):
                 self._send_json(data, st)
                 return
 
+            if path == "/wifi/pc-network":
+                self._send_json({"ok": True, **service.win32.pc_wifi_info()})
+                return
+
             if path == "/ble/status":
                 self._send_json({"ok": True, **(service.local_ble.status() if service.local_ble else {"available": False})})
                 return
@@ -1950,6 +2154,15 @@ def make_handler(service: PineLinkService):
                     self._send_json(res)
                     return
 
+                if path == "/wifi/auto-join":
+                    body = self._read_json()
+                    res = service.auto_join_pc_wifi(
+                        preferred_ssid=body.get("ssid"),
+                        force_rejoin=bool(body.get("force")),
+                    )
+                    self._send_json(res, 200 if res.get("ok") else 409)
+                    return
+
                 if path == "/wifi/scan":
                     st, data = service.spark.post("/wifi/scan", {}, timeout=30.0)
                     self._send_json(data, st)
@@ -1958,16 +2171,24 @@ def make_handler(service: PineLinkService):
                 if path == "/wifi/join":
                     body = self._read_json()
                     st, data = service.spark.post("/wifi/join", body, timeout=65.0)
+                    if st == 200 and isinstance(data, dict) and data.get("ok"):
+                        service.events.publish("wifi.status", {
+                            "ok": True, "sta_up": bool(data.get("sta_up", True)),
+                            "router_configured": True, "ssid": data.get("ssid"), "sta_ip": data.get("sta_ip"),
+                        })
                     self._send_json(data, st)
                     return
 
                 if path == "/wifi/wake":
                     st, data = service.spark.post("/wifi/wake", {}, timeout=30.0)
+                    if st == 200 and isinstance(data, dict) and data.get("ok"):
+                        service.events.publish("wifi.status", {"ok": True, "sta_up": bool(data.get("sta_up")), "sta_ip": data.get("sta_ip")})
                     self._send_json(data, st)
                     return
 
                 if path == "/wifi/off":
                     st, data = service.spark.post("/wifi/off", {}, timeout=15.0)
+                    service.events.publish("wifi.status", {"ok": True, "sta_up": False})
                     self._send_json(data, st)
                     return
 

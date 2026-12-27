@@ -277,6 +277,7 @@ namespace PineLinkTrayApp
         private readonly TextBox _searchBox;
         private readonly Button _tagBtn;
         private readonly Button _syncBtn;
+        private readonly Button _wifiBtn;
         private readonly Button _rtcBtn;
         private readonly Button _closeBtn;
         private readonly Label _statusLabel;
@@ -286,6 +287,7 @@ namespace PineLinkTrayApp
 
         private readonly Action<string> _onNotify;
         private readonly Action _onToggleRtc;
+        private readonly Action _onAutoLinkWifi;
 
         private List<Dictionary<string, object>> _cachedItems = new List<Dictionary<string, object>>();
         private List<string> _savedTags = new List<string>();
@@ -299,10 +301,11 @@ namespace PineLinkTrayApp
         private bool _tookFocusForSearch;
         private DateTime _lastShownAt = DateTime.MinValue;
 
-        public PineLinkHistoryForm(Icon icon, Action<string> onNotify, Action onToggleRtc)
+        public PineLinkHistoryForm(Icon icon, Action<string> onNotify, Action onToggleRtc, Action onAutoLinkWifi)
         {
             _onNotify = onNotify;
             _onToggleRtc = onToggleRtc;
+            _onAutoLinkWifi = onAutoLinkWifi;
 
             Text = "PineLink Clipboard History";
             Icon = icon;
@@ -420,6 +423,14 @@ namespace PineLinkTrayApp
             };
             _statusLabel.MouseDown += DragWindowMouseDown;
 
+            _wifiBtn = MakeBtn("Link 5G", 68, Color.FromArgb(18, 46, 58));
+            _wifiBtn.Dock = DockStyle.Right;
+            _wifiBtn.Font = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+            _wifiBtn.Click += (s, e) =>
+            {
+                if (_onAutoLinkWifi != null) _onAutoLinkWifi();
+            };
+
             _rtcBtn = MakeBtn("Live Stream", 82, Color.FromArgb(20, 44, 33));
             _rtcBtn.Dock = DockStyle.Right;
             _rtcBtn.Font = new Font("Segoe UI", 7.8f, FontStyle.Bold);
@@ -429,6 +440,8 @@ namespace PineLinkTrayApp
             };
 
             statusBar.Controls.Add(_statusLabel);
+            statusBar.Controls.Add(_wifiBtn);
+            statusBar.Controls.Add(MakeSpacer(4));
             statusBar.Controls.Add(_rtcBtn);
 
             // Tag pill bar (auto-hides when no tags saved)
@@ -552,6 +565,9 @@ namespace PineLinkTrayApp
             _rtcBtn.Text = rtcActive ? "\u26A1 RTC ON" : "Live Stream";
             _rtcBtn.BackColor = rtcActive ? Color.FromArgb(28, 88, 54) : Color.FromArgb(20, 44, 33);
             _rtcBtn.ForeColor = rtcActive ? Color.FromArgb(148, 255, 192) : Color.FromArgb(196, 232, 212);
+            _wifiBtn.Text = wifiUp ? "\u26A1 5G ON" : "Link 5G";
+            _wifiBtn.BackColor = wifiUp ? Color.FromArgb(22, 82, 58) : Color.FromArgb(18, 46, 58);
+            _wifiBtn.ForeColor = wifiUp ? Color.FromArgb(148, 255, 192) : Color.FromArgb(164, 224, 248);
             UpdateStatusLine();
         }
 
@@ -1104,6 +1120,7 @@ namespace PineLinkTrayApp
     {
         private readonly ComboBox _ssidBox;
         private readonly TextBox _passBox;
+        private readonly Button _autoBtn;
         private readonly Button _scanBtn;
         private readonly Button _joinBtn;
         private readonly Label _status;
@@ -1114,7 +1131,7 @@ namespace PineLinkTrayApp
             _onNotify = onNotify;
             Text = "Clip 5 GHz Wi-Fi Fast Sync Setup";
             Icon = icon;
-            Size = new Size(410, 245);
+            Size = new Size(416, 285);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -1124,19 +1141,34 @@ namespace PineLinkTrayApp
             ForeColor = Color.FromArgb(232, 244, 237);
             Font = new Font("Segoe UI", 9.2f);
 
+            _autoBtn = new Button
+            {
+                Text = "\u26A1 1-Click Auto-Link to This PC's 5 GHz Wi-Fi",
+                Location = new Point(14, 12),
+                Size = new Size(372, 34),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(24, 78, 56),
+                ForeColor = Color.FromArgb(232, 255, 242),
+                Font = new Font("Segoe UI", 9.3f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _autoBtn.FlatAppearance.BorderColor = Color.FromArgb(72, 178, 128);
+            _autoBtn.Click += (s, e) => AutoLinkAsync();
+
             var lblInfo = new Label
             {
-                Text = "Join Clip B1FB to your 5 GHz Wi-Fi router so clips sync over LAN UDP in <0.5s (password is stored only on the Clip).",
-                Location = new Point(14, 12),
-                Size = new Size(370, 36),
-                ForeColor = Color.FromArgb(166, 212, 188)
+                Text = "Or choose another network below (password is stored only in Clip flash):",
+                Location = new Point(14, 54),
+                Size = new Size(374, 22),
+                ForeColor = Color.FromArgb(156, 204, 180),
+                Font = new Font("Segoe UI", 8.4f)
             };
 
-            var lblSsid = new Label { Text = "5 GHz Wi-Fi Network (SSID):", Location = new Point(14, 56), AutoSize = true };
+            var lblSsid = new Label { Text = "5 GHz Wi-Fi Network (SSID):", Location = new Point(14, 80), AutoSize = true };
             _ssidBox = new ComboBox
             {
-                Location = new Point(14, 76),
-                Size = new Size(280, 26),
+                Location = new Point(14, 100),
+                Size = new Size(284, 26),
                 BackColor = Color.FromArgb(10, 20, 15),
                 ForeColor = Color.FromArgb(235, 247, 240)
             };
@@ -1144,7 +1176,7 @@ namespace PineLinkTrayApp
             _scanBtn = new Button
             {
                 Text = "Scan",
-                Location = new Point(302, 75),
+                Location = new Point(306, 99),
                 Size = new Size(80, 26),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(26, 56, 42),
@@ -1152,11 +1184,11 @@ namespace PineLinkTrayApp
             };
             _scanBtn.Click += (s, e) => ScanNetworksAsync();
 
-            var lblPass = new Label { Text = "Wi-Fi Password (WPA2-Personal):", Location = new Point(14, 110), AutoSize = true };
+            var lblPass = new Label { Text = "Wi-Fi Password (optional — auto-read if saved on PC):", Location = new Point(14, 134), AutoSize = true };
             _passBox = new TextBox
             {
-                Location = new Point(14, 130),
-                Size = new Size(368, 25),
+                Location = new Point(14, 154),
+                Size = new Size(372, 25),
                 UseSystemPasswordChar = true,
                 BackColor = Color.FromArgb(10, 20, 15),
                 ForeColor = Color.FromArgb(235, 247, 240),
@@ -1165,16 +1197,16 @@ namespace PineLinkTrayApp
 
             _status = new Label
             {
-                Location = new Point(14, 162),
-                Size = new Size(265, 34),
+                Location = new Point(14, 188),
+                Size = new Size(268, 44),
                 ForeColor = Color.FromArgb(156, 214, 184),
-                Text = "Click Scan to list Clip's 5 GHz networks..."
+                Text = "Click 1-Click Auto-Link above to connect seamlessly."
             };
 
             _joinBtn = new Button
             {
                 Text = "Connect 5G",
-                Location = new Point(286, 164),
+                Location = new Point(290, 194),
                 Size = new Size(96, 30),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(30, 86, 56),
@@ -1183,6 +1215,7 @@ namespace PineLinkTrayApp
             };
             _joinBtn.Click += (s, e) => JoinAsync();
 
+            Controls.Add(_autoBtn);
             Controls.Add(lblInfo);
             Controls.Add(lblSsid);
             Controls.Add(_ssidBox);
@@ -1193,6 +1226,40 @@ namespace PineLinkTrayApp
             Controls.Add(_joinBtn);
 
             Shown += (s, e) => CheckExistingOrScanAsync();
+        }
+
+        private void AutoLinkAsync()
+        {
+            _autoBtn.Enabled = false;
+            _joinBtn.Enabled = false;
+            _status.Text = "Linking Clip to this PC's 5 GHz Wi-Fi automatically...";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var res = PineApi.Post("/wifi/auto-join", new Dictionary<string, object>(), 65000);
+                bool ok = PineApi.Bool(res, "ok");
+                string ssid = PineApi.Str(res, "ssid");
+                string ip = PineApi.Str(res, "sta_ip");
+                string err = PineApi.Str(res, "error", "Could not auto-link Wi-Fi");
+                if (!IsDisposed)
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        _autoBtn.Enabled = true;
+                        _joinBtn.Enabled = true;
+                        if (ok)
+                        {
+                            string msg = string.Format("5 GHz Wi-Fi LIVE on {0} ({1})!", ssid, ip);
+                            _status.Text = msg;
+                            if (_onNotify != null) _onNotify(msg);
+                            Close();
+                        }
+                        else
+                        {
+                            _status.Text = "Auto-link failed: " + err;
+                        }
+                    }));
+                }
+            });
         }
 
         private void CheckExistingOrScanAsync()
@@ -1269,19 +1336,33 @@ namespace PineLinkTrayApp
             string pass = _passBox.Text ?? "";
             if (string.IsNullOrEmpty(ssid))
             {
-                _status.Text = "Enter or select a Wi-Fi SSID first.";
+                AutoLinkAsync();
                 return;
             }
             _joinBtn.Enabled = false;
+            _autoBtn.Enabled = false;
             _status.Text = "Joining Clip to " + ssid + " (takes ~10-20s)...";
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                var res = PineApi.Post("/wifi/join", new Dictionary<string, object>
+                // If password field left blank, use saved Windows Wi-Fi key automatically!
+                Dictionary<string, object> res;
+                if (string.IsNullOrEmpty(pass))
                 {
-                    { "ssid", ssid },
-                    { "password", pass },
-                    { "auto", true }
-                }, 65000);
+                    res = PineApi.Post("/wifi/auto-join", new Dictionary<string, object>
+                    {
+                        { "ssid", ssid },
+                        { "force", true }
+                    }, 65000);
+                }
+                else
+                {
+                    res = PineApi.Post("/wifi/join", new Dictionary<string, object>
+                    {
+                        { "ssid", ssid },
+                        { "password", pass },
+                        { "auto", true }
+                    }, 65000);
+                }
                 bool ok = PineApi.Bool(res, "ok");
                 string ip = PineApi.Str(res, "sta_ip");
                 bool verified = PineApi.Bool(res, "udp_verified");
@@ -1292,6 +1373,7 @@ namespace PineLinkTrayApp
                     BeginInvoke((Action)(() =>
                     {
                         _joinBtn.Enabled = true;
+                        _autoBtn.Enabled = true;
                         if (ok)
                         {
                             string msg = verified
@@ -1427,7 +1509,7 @@ namespace PineLinkTrayApp
             };
 
             // Pre-create & pre-warm the 0ms native Clipboard History overlay
-            _historyForm = new PineLinkHistoryForm(_iconReady, ShowTip, ToggleRtcStream);
+            _historyForm = new PineLinkHistoryForm(_iconReady, ShowTip, ToggleRtcStream, AutoLinkWifiOneClick);
             _historyForm.PrewarmHandle();
 
             // Persistent SSE connection to PineLink for <5ms double-tap overlay triggers
@@ -1534,7 +1616,7 @@ namespace PineLinkTrayApp
         private void OpenHistoryWindow()
         {
             if (_historyForm == null || _historyForm.IsDisposed)
-                _historyForm = new PineLinkHistoryForm(_iconReady, ShowTip, ToggleRtcStream);
+                _historyForm = new PineLinkHistoryForm(_iconReady, ShowTip, ToggleRtcStream, AutoLinkWifiOneClick);
             _historyForm.ShowNearClock();
         }
 
@@ -1547,30 +1629,35 @@ namespace PineLinkTrayApp
             PollHealthAsync();
         }
 
+        private void AutoLinkWifiOneClick()
+        {
+            ShowTip("1-Click linking Clip to this PC's 5 GHz Wi-Fi...");
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var res = PineApi.Post("/wifi/auto-join", new Dictionary<string, object>(), 65000);
+                bool ok = PineApi.Bool(res, "ok");
+                string ssid = PineApi.Str(res, "ssid");
+                string ip = PineApi.Str(res, "sta_ip");
+                string err = PineApi.Str(res, "error", "Could not auto-link Wi-Fi");
+                string msg = ok
+                    ? string.Format("5 GHz Wi-Fi LIVE on {0} ({1})!", ssid, ip)
+                    : ("5 GHz auto-link failed: " + err);
+                try
+                {
+                    if (_historyForm != null && !_historyForm.IsDisposed && _historyForm.IsHandleCreated)
+                        _historyForm.BeginInvoke((Action)(() => ShowTip(msg)));
+                    else if (_menu != null && !_menu.IsDisposed && _menu.IsHandleCreated)
+                        _menu.BeginInvoke((Action)(() => ShowTip(msg)));
+                }
+                catch { }
+                PollHealthAsync();
+            });
+        }
+
         private void OnWifiMenuClick()
         {
-            if (!_wifiConfigured)
-            {
-                OpenWifiSetupDialog();
-                return;
-            }
-            if (!_wifiUp)
-            {
-                ShowTip("Waking Clip 5 GHz Wi-Fi (" + _wifiSsid + ")...");
-                ThreadPool.QueueUserWorkItem(_ =>
-                {
-                    var res = PineApi.Post("/wifi/wake", null, 25000);
-                    bool ok = PineApi.Bool(res, "ok") && PineApi.Bool(res, "sta_up");
-                    string ip = PineApi.Str(res, "sta_ip");
-                    if (_menu.IsHandleCreated)
-                        _menu.BeginInvoke((Action)(() => ShowTip(ok ? ("5 GHz Wi-Fi ready at " + ip) : "Could not wake Clip Wi-Fi (check battery/range).")));
-                    PollHealthAsync();
-                });
-            }
-            else
-            {
-                OpenWifiSetupDialog();
-            }
+            // Always 1-click seamless link/wake using this PC's saved Windows Wi-Fi key!
+            AutoLinkWifiOneClick();
         }
 
         private void PollHealthAsync()
@@ -1624,9 +1711,9 @@ namespace PineLinkTrayApp
             else if (_wifiUp)
                 _wifiItem.Text = "5 GHz Wi-Fi Sync: LIVE (" + _wifiSsid + " · " + _wifiIp + ")";
             else if (_wifiConfigured)
-                _wifiItem.Text = "5 GHz Wi-Fi Sync: Ready (" + _wifiSsid + ") · Click to wake";
+                _wifiItem.Text = "1-Click Wake 5 GHz Wi-Fi (" + _wifiSsid + ")";
             else
-                _wifiItem.Text = "Setup Clip 5 GHz Wi-Fi Fast Sync (<0.5s)...";
+                _wifiItem.Text = "1-Click Link Clip to PC 5 GHz Wi-Fi";
 
             _rtcItem.Enabled = _running;
             _rtcItem.Text = !_running
