@@ -1528,7 +1528,7 @@ namespace PineLinkTrayApp
             {
                 try
                 {
-                    var req = (HttpWebRequest)WebRequest.Create(PineApi.BaseUrl + "/events?client=tray-overlay");
+                    var req = (HttpWebRequest)WebRequest.Create(PineApi.BaseUrl + "/events");
                     req.Method = "GET";
                     req.Timeout = 10000;
                     req.ReadWriteTimeout = 30000;
@@ -1577,25 +1577,11 @@ namespace PineLinkTrayApp
             if (_exiting || _historyForm == null || _historyForm.IsDisposed) return;
             try
             {
-                if (eventName == "history.requested")
+                if (eventName == "transcript.final" || eventName == "local_asr.transcribed")
                 {
                     _historyForm.BeginInvoke((Action)(() =>
                     {
-                        if (!_historyForm.IsDisposed) _historyForm.ToggleAtCursor();
-                    }));
-                }
-                else if (eventName == "recording.started")
-                {
-                    _historyForm.BeginInvoke((Action)(() =>
-                    {
-                        if (!_historyForm.IsDisposed && _historyForm.Visible) _historyForm.DismissOverlay();
-                    }));
-                }
-                else if (eventName == "transcript.final" || eventName == "local_asr.transcribed")
-                {
-                    _historyForm.BeginInvoke((Action)(() =>
-                    {
-                        if (!_historyForm.IsDisposed) _historyForm.RefreshFromApiAsync(true);
+                        if (!_historyForm.IsDisposed && _historyForm.Visible) _historyForm.RefreshFromApiAsync(true);
                     }));
                 }
             }
