@@ -17,6 +17,9 @@ fi
 
 cd "$REPO"
 
+# Clear inherited git hook env vars (GIT_DIR='.' during post-receive) so git diff works cleanly
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 # Ensure git uses Spark's configured credentials / SSH without hanging on prompts
 export GIT_TERMINAL_PROMPT=0
 
