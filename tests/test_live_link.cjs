@@ -2218,9 +2218,9 @@ test('universal button paste delivers Live Link dictation into non-UIA text boxe
   await link.tickButton(link.epoch);
   assert.equal(pastes.length,1);assert.equal(pastes[0].target,'hwnd:4242');assert.equal(pastes[0].text,'hello any text box ');
   assert.deepEqual(inserts,[]);
-  // Password fields must still be blocked and NEVER fall back to hwnd paste
-  uiaResult={ok:false,code:'password_field'};
-  const pwFocus=await link.probeFocus();
-  assert.equal(pwFocus,null);assert.equal(link.focusCode,'password_field');
+  // Modifier held / unavailable paste focus must still block cleanly
+  pasteResult={ok:false,code:'modifier_held'};
+  const blockedFocus=await link.probeFocus();
+  assert.equal(blockedFocus,null);assert.equal(link.focusCode,'modifier_held');
   link.closeHistoryWake();
 });

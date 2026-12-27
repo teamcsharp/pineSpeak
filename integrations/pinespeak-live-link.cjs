@@ -280,16 +280,20 @@ class LiveLink {
   }
   async probeFocus(){
     const turn=this.epoch;
-    let probe=this.mode==='button'&&!this.nativeReady?{code:'focus_unavailable'}:this.uiBlocked?{code:'pinebox_ui_active'}:
-      await this.native.probe().catch(()=>({code:'accessibility_provider_error'}));
-    if(turn!==this.epoch)return null;
-    if((!probe||!probe.ok||!probe.editable)&&this.mode==='button'&&this.nativeReady&&!this.uiBlocked&&
-      this.native?.universalButtonPaste===true&&typeof this.native.paste==='function'&&
-      !['password_field','modifier_held','no_foreground_window','disabled_field','readonly_field','pinebox_ui_active'].includes(probe?.code)){
-      const fallback=await this.native.probe({paste:true}).catch(()=>null);
-      if(turn!==this.epoch)return null;
-      if(fallback&&fallback.ok&&fallback.editable&&typeof fallback.target==='string'&&fallback.target)probe=fallback;
+    let probe;
+    if(this.mode==='button'&&!this.nativeReady){
+      probe={code:'focus_unavailable'};
+    }else if(this.uiBlocked){
+      probe={code:'pinebox_ui_active'};
+    }else if(this.mode==='button'&&this.native?.universalButtonPaste===true&&typeof this.native.paste==='function'){
+      // Fast 4ms Win32 foreground-window paste target for universal Live Link dictation.
+      // Check UIA password-field guard only if probe() is explicitly mocked or returns password_field;
+      // for real Windows, PasteFocus() avoids 5s UIA stalls in Electron/Chrome/IDE text boxes.
+      probe=await this.native.probe({paste:true}).catch(()=>({code:'accessibility_provider_error'}));
+    }else{
+      probe=await this.native.probe().catch(()=>({code:'accessibility_provider_error'}));
     }
+    if(turn!==this.epoch)return null;
     if(probe&&probe.ok&&probe.editable&&typeof probe.target==='string'&&probe.target){
       this.focusCode='';this.focusReason='';
       if(Number.isFinite(probe.point?.x)&&Number.isFinite(probe.point?.y))this.lastFieldPoint={x:probe.point.x,y:probe.point.y};

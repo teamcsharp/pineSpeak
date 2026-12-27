@@ -36,6 +36,17 @@ class Clip:
     async def status(self):
         return (await self.request("GET","/api/status"))["data"]
 
+    async def session_info(self,sid):
+        session_id(sid)
+        response=await self.request("GET","/api/sessions?page=1&per_page=12")
+        data=response.get("data",{})
+        batch=data if isinstance(data,list) else data.get("sessions",[])
+        if isinstance(batch,list):
+            for item in batch:
+                if isinstance(item,dict) and str(item.get("id"))==sid:
+                    return item
+        return None
+
     async def sessions(self):
         rows,seen=[],set()
         for page in range(1,10001):

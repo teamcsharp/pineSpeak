@@ -458,6 +458,12 @@ class Worker:
                 if status.get("recording") or status.get("state")!="IDLE" or status.get("sync"):
                     self.store.transition(job["id"],"awaiting_retry","Device is busy",1,refund_attempt=True)
                     return
+                if not self.store.session(job["session_id"]):
+                    fast_item=await self.clip.session_info(job["session_id"])
+                    if fast_item is not None:
+                        self.store.session(job["session_id"],fast_item)
+                    else:
+                        await self.discover()
                 transfer_pending=True
                 await self.clip.sync(job["session_id"])
                 transfer_pending=False
