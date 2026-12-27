@@ -554,6 +554,7 @@ namespace PineLinkTrayApp
             _historyMenu.DropDownOpening += (s, e) => RefreshHistorySubmenuAsync();
 
             _syncItem = new ToolStripMenuItem("Sync && Transcribe Clip Now", null, (s, e) => SyncNow());
+            var profilerItem = new ToolStripMenuItem("3D Latency Profiler...", null, (s, e) => OpenUrl(PineApi.BaseUrl + "/profiler"));
 
             var manageMenu = new ToolStripMenuItem("Manage PineLink Service");
             _startItem = new ToolStripMenuItem("Start Service", null, (s, e) => StartService());
@@ -575,6 +576,7 @@ namespace PineLinkTrayApp
             _menu.Items.Add(_liveLinkItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_historyMenu);
+            _menu.Items.Add(profilerItem);
             _menu.Items.Add(_syncItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(manageMenu);

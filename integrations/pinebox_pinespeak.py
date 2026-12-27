@@ -108,6 +108,18 @@ class LocalAsrSubmitRequest(BaseModel):
     ms_per_audio_sec: float | None = Field(default=None, gt=0, le=60000)
 
 
+class ProfilerDeliveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    client_received_at: float | None = None
+    delivered_at: float | None = None
+    probe_ms: float | None = Field(default=None, ge=0, le=60000)
+    paste_ms: float | None = Field(default=None, ge=0, le=60000)
+    delivery_mode: str | None = Field(default=None, max_length=40)
+    client_name: str | None = Field(default=None, max_length=80)
+    target_app: str | None = Field(default=None, max_length=120)
+
+
 class LiveSettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     silence_seconds: float = Field(ge=0.02, le=4.0, allow_inf_nan=False, strict=True)
@@ -167,8 +179,14 @@ def _settings():
         "PINESPEAK_TOKEN_FILE",
         str(Path(__file__).resolve().parent / "data/integrations/pinespeak.token"),
     )
+    token_file = Path(token_env)
+    try:
+        st = token_file.stat()
+    except OSError:
+        _SETTINGS_CACHE.update({"at": 0.0, "key": None, "value": None})
+        raise ValueError("PineSpeak connection is not configured.") from None
     now = time.monotonic()
-    key = (base_env, token_env)
+    key = (base_env, token_env, st.st_mtime_ns, st.st_size)
     if _SETTINGS_CACHE["key"] == key and _SETTINGS_CACHE["value"] and now - _SETTINGS_CACHE["at"] < 30.0:
         return _SETTINGS_CACHE["value"]
     parsed = urlsplit(base_env)
@@ -176,7 +194,6 @@ def _settings():
             or parsed.username or parsed.password or parsed.query or parsed.fragment
             or parsed.path):
         raise ValueError("PineSpeak service address is not configured correctly.")
-    token_file = Path(token_env)
     try:
         token = token_file.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError):
@@ -604,3 +621,11 @@ def install(app, namespace):
     async def live_settings(body: LiveSettingsRequest,
                             lease_id: str = RoutePath(pattern=IDENTIFIER), _=private):
         return await forward("POST", "/live-link/" + lease_id + "/settings", body=body.model_dump())
+
+    @app.get(PREFIX + "/profiler/traces")
+    async def profiler_traces(limit: int = Query(40, ge=1, le=200), _=private):
+        return await forward("GET", "/profiler/traces", params={"limit": limit})
+
+    @app.post(PREFIX + "/profiler/delivery")
+    async def profiler_delivery(body: ProfilerDeliveryRequest, _=private):
+        return await forward("POST", "/profiler/delivery", body=body.model_dump())

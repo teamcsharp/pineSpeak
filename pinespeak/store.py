@@ -54,7 +54,40 @@ CREATE TABLE IF NOT EXISTS capture_history (
  segments TEXT NOT NULL, started_at REAL, created_at REAL NOT NULL,
  saved_at REAL NOT NULL, completion TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS capture_history_saved ON capture_history(saved_at DESC,id DESC);
-PRAGMA user_version=6;
+CREATE TABLE IF NOT EXISTS dictation_traces (
+ session_id TEXT PRIMARY KEY,
+ recording_id TEXT,
+ device_id TEXT NOT NULL DEFAULT 'Clip_B1FB',
+ created_at REAL NOT NULL,
+ updated_at REAL NOT NULL,
+ recording_started_at REAL,
+ recording_stopped_at REAL,
+ audio_duration_sec REAL,
+ audio_bytes INTEGER,
+ sync_queued_at REAL,
+ sync_started_at REAL,
+ sync_completed_at REAL,
+ import_completed_at REAL,
+ asr_queued_at REAL,
+ asr_started_at REAL,
+ asr_completed_at REAL,
+ asr_winner TEXT,
+ asr_local_ms REAL,
+ asr_spark_ms REAL,
+ asr_chars INTEGER,
+ transcript_preview TEXT,
+ final_emitted_at REAL,
+ client_received_at REAL,
+ probe_ms REAL,
+ paste_ms REAL,
+ delivered_at REAL,
+ delivery_mode TEXT,
+ client_name TEXT,
+ target_app TEXT,
+ status TEXT NOT NULL DEFAULT 'recording',
+ error TEXT);
+CREATE INDEX IF NOT EXISTS dictation_traces_updated ON dictation_traces(updated_at DESC);
+PRAGMA user_version=7;
 """
 
 class StoreConflict(ValueError):
@@ -886,3 +919,237 @@ class Store:
                 self.event(db,"delivery."+status,{"delivery_id":delivery_id,"destination_id":row["destination_id"]})
             updated=db.execute("SELECT * FROM deliveries WHERE id=?",(delivery_id,)).fetchone()
             return self.delivery_view(updated)
+
+    TRACE_FIELDS = frozenset({
+        "recording_id", "device_id", "recording_started_at", "recording_stopped_at",
+        "audio_duration_sec", "audio_bytes", "sync_queued_at", "sync_started_at",
+        "sync_completed_at", "import_completed_at", "asr_queued_at", "asr_started_at",
+        "asr_completed_at", "asr_winner", "asr_local_ms", "asr_spark_ms", "asr_chars",
+        "transcript_preview", "final_emitted_at", "client_received_at", "probe_ms",
+        "paste_ms", "delivered_at", "delivery_mode", "client_name", "target_app",
+        "status", "error",
+    })
+
+    def trace_upsert(self, session_id, **fields):
+        if not isinstance(session_id, str) or not session_id:
+            return
+        clean = {k: v for k, v in fields.items() if k in self.TRACE_FIELDS and v is not None}
+        if "transcript_preview" in clean:
+            clean["transcript_preview"] = str(clean["transcript_preview"]).replace("\n", " ").strip()[:180]
+        if "target_app" in clean:
+            clean["target_app"] = str(clean["target_app"]).strip()[:120]
+        if "client_name" in clean:
+            clean["client_name"] = str(clean["client_name"]).strip()[:80]
+        if "error" in clean:
+            clean["error"] = str(clean["error"])[:240]
+        now = time.time()
+        try:
+            with self.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                exists = db.execute("SELECT 1 FROM dictation_traces WHERE session_id=?", (session_id,)).fetchone()
+                if not exists:
+                    cols = ["session_id", "created_at", "updated_at"] + list(clean.keys())
+                    vals = [session_id, now, now] + list(clean.values())
+                    db.execute(
+                        "INSERT INTO dictation_traces(" + ",".join(cols) + ") VALUES(" + ",".join("?" for _ in vals) + ")",
+                        vals,
+                    )
+                elif clean:
+                    sets = ["updated_at=?"] + [f"{k}=?" for k in clean.keys()]
+                    vals = [now] + list(clean.values()) + [session_id]
+                    db.execute("UPDATE dictation_traces SET " + ",".join(sets) + " WHERE session_id=?", vals)
+        except Exception:
+            pass
+
+    def backfill_traces(self, limit=30):
+        """Seed recent historical dictations from recordings + jobs so analytics work immediately."""
+        try:
+            with self.connection() as db:
+                recs = db.execute("""
+                    SELECT r.id, r.session_id, r.device_id, r.size, r.duration, r.synced_at, r.model,
+                           COALESCE(r.edited_text, r.machine_text, '') AS txt
+                    FROM recordings r
+                    WHERE r.trashed_at IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM dictation_traces t WHERE t.session_id = r.session_id)
+                    ORDER BY r.synced_at DESC LIMIT ?
+                """, (limit,)).fetchall()
+                for r in recs:
+                    js = db.execute("""
+                        SELECT created_at, updated_at FROM jobs
+                        WHERE session_id=? AND kind='sync' AND state='completed'
+                        ORDER BY updated_at DESC LIMIT 1
+                    """, (r["session_id"],)).fetchone()
+                    jt = db.execute("""
+                        SELECT created_at, updated_at FROM jobs
+                        WHERE recording_id=? AND kind='transcribe' AND state='completed'
+                        ORDER BY updated_at DESC LIMIT 1
+                    """, (r["id"],)).fetchone()
+                    sync_start = js["created_at"] if js else (r["synced_at"] - 2.0)
+                    sync_end = js["updated_at"] if js else r["synced_at"]
+                    asr_start = jt["created_at"] if jt else sync_end
+                    asr_end = jt["updated_at"] if jt else sync_end
+                    rec_stop = sync_start
+                    rec_start = rec_stop - float(r["duration"] or 0.0)
+                    txt = str(r["txt"] or "").strip()
+                    db.execute("""
+                        INSERT OR IGNORE INTO dictation_traces(
+                            session_id, recording_id, device_id, created_at, updated_at,
+                            recording_started_at, recording_stopped_at, audio_duration_sec, audio_bytes,
+                            sync_queued_at, sync_started_at, sync_completed_at, import_completed_at,
+                            asr_queued_at, asr_started_at, asr_completed_at, asr_winner,
+                            asr_chars, transcript_preview, status
+                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """, (
+                        r["session_id"], r["id"], r["device_id"], rec_stop, asr_end,
+                        rec_start, rec_stop, r["duration"], r["size"],
+                        sync_start, sync_start, sync_end, sync_end,
+                        asr_start, asr_start, asr_end, r["model"],
+                        len(txt), txt.replace("\n", " ")[:180],
+                        "transcribed" if txt else "synced",
+                    ))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _trace_view(row):
+        d = dict(row)
+        def diff_ms(a, b):
+            if a is None or b is None:
+                return None
+            return round(max(0.0, (float(b) - float(a)) * 1000.0), 1)
+
+        stop_anchor = d.get("recording_stopped_at") or d.get("sync_queued_at") or d.get("sync_started_at")
+        ble_queue_ms = diff_ms(stop_anchor, d.get("sync_started_at")) if d.get("sync_started_at") else None
+        ble_transfer_ms = diff_ms(d.get("sync_started_at"), d.get("sync_completed_at"))
+        import_verify_ms = diff_ms(d.get("sync_completed_at"), d.get("import_completed_at"))
+        asr_queue_ms = diff_ms(d.get("asr_queued_at") or d.get("import_completed_at") or d.get("sync_completed_at"), d.get("asr_started_at"))
+        asr_ms = diff_ms(d.get("asr_started_at"), d.get("asr_completed_at"))
+        event_delivery_ms = diff_ms(d.get("final_emitted_at") or d.get("asr_completed_at"), d.get("client_received_at"))
+        win32_insert_ms = diff_ms(d.get("client_received_at"), d.get("delivered_at"))
+        if win32_insert_ms is None and (d.get("probe_ms") is not None or d.get("paste_ms") is not None):
+            win32_insert_ms = round(float(d.get("probe_ms") or 0.0) + float(d.get("paste_ms") or 0.0), 1)
+
+        end_anchor = d.get("delivered_at") or d.get("client_received_at") or d.get("final_emitted_at") or d.get("asr_completed_at") or d.get("sync_completed_at")
+        e2e_ms = diff_ms(stop_anchor, end_anchor)
+        speech_ms = diff_ms(d.get("recording_started_at"), d.get("recording_stopped_at"))
+        if speech_ms is None and d.get("audio_duration_sec"):
+            speech_ms = round(float(d["audio_duration_sec"]) * 1000.0, 1)
+
+        stages = {
+            "ble_queue": ble_queue_ms,
+            "ble_transfer": ble_transfer_ms,
+            "import_verify": import_verify_ms,
+            "asr_queue": asr_queue_ms,
+            "asr_race": asr_ms,
+            "event_delivery": event_delivery_ms,
+            "win32_insert": win32_insert_ms,
+        }
+        measured = [(k, v) for k, v in stages.items() if v is not None]
+        bottleneck_stage, bottleneck_ms, bottleneck_pct = None, None, None
+        if measured:
+            bottleneck_stage, bottleneck_ms = max(measured, key=lambda kv: kv[1])
+            denom = e2e_ms if (e2e_ms and e2e_ms > 0) else sum(v for _, v in measured)
+            bottleneck_pct = round((bottleneck_ms / denom) * 100.0, 1) if denom and denom > 0 else 0.0
+
+        ble_kbps = None
+        if d.get("audio_bytes") and ble_transfer_ms and ble_transfer_ms > 50:
+            ble_kbps = round((float(d["audio_bytes"]) / 1024.0) / (ble_transfer_ms / 1000.0), 2)
+
+        return {
+            **d,
+            "speech_ms": speech_ms,
+            "stages": stages,
+            "e2e_ms": e2e_ms,
+            "ble_kbps": ble_kbps,
+            "bottleneck_stage": bottleneck_stage,
+            "bottleneck_ms": bottleneck_ms,
+            "bottleneck_pct": bottleneck_pct,
+        }
+
+    def list_traces(self, limit=40):
+        self.backfill_traces(limit=max(20, limit))
+        with self.connection() as db:
+            rows = db.execute(
+                "SELECT * FROM dictation_traces ORDER BY COALESCE(recording_stopped_at, updated_at) DESC, session_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        traces = [self._trace_view(r) for r in rows]
+        e2es = sorted(t["e2e_ms"] for t in traces if t["e2e_ms"] is not None and t["e2e_ms"] > 0)
+        stage_keys = ("ble_queue", "ble_transfer", "import_verify", "asr_queue", "asr_race", "event_delivery", "win32_insert")
+        stage_avg = {}
+        for k in stage_keys:
+            vals = [t["stages"][k] for t in traces if t["stages"].get(k) is not None]
+            stage_avg[k] = round(sum(vals) / len(vals), 1) if vals else None
+        bottlenecks = {}
+        winners = {}
+        kbps_vals = []
+        for t in traces:
+            if t["bottleneck_stage"]:
+                bottlenecks[t["bottleneck_stage"]] = bottlenecks.get(t["bottleneck_stage"], 0) + 1
+            if t.get("asr_winner"):
+                winners[t["asr_winner"]] = winners.get(t["asr_winner"], 0) + 1
+            if t["ble_kbps"] is not None:
+                kbps_vals.append(t["ble_kbps"])
+
+        def pct(sorted_vals, p):
+            if not sorted_vals:
+                return None
+            idx = min(len(sorted_vals) - 1, max(0, int(round((len(sorted_vals) - 1) * p))))
+            return round(sorted_vals[idx], 1)
+
+        top_bn = max(bottlenecks.items(), key=lambda kv: kv[1])[0] if bottlenecks else None
+        triage = []
+        if stage_avg.get("ble_transfer") and stage_avg["ble_transfer"] > 2000:
+            avg_kbps = round(sum(kbps_vals) / len(kbps_vals), 2) if kbps_vals else 0
+            triage.append({
+                "severity": "critical",
+                "stage": "ble_transfer",
+                "title": f"BLE transfer averages {stage_avg['ble_transfer']/1000:.2f}s ({avg_kbps} KB/s)",
+                "detail": "Bluetooth GATT throughput (~5 KB/s) dominates post-speech wait on 32 kbps Opus clips. Eliminating transfer sleeps, skipping redundant AT+MARKS, and streaming/lower-bitrate audio yields the largest win.",
+            })
+        if stage_avg.get("ble_queue") and stage_avg["ble_queue"] > 400:
+            triage.append({
+                "severity": "warning",
+                "stage": "ble_queue",
+                "title": f"BLE queue wait averages {stage_avg['ble_queue']:.0f} ms",
+                "detail": "Time between pendant stop and AT+DOWNLOAD start — caused by background discovery or status polling holding the BLE lock.",
+            })
+        if stage_avg.get("import_verify") and stage_avg["import_verify"] > 350:
+            triage.append({
+                "severity": "warning",
+                "stage": "import_verify",
+                "title": f"OGG import & verify averages {stage_avg['import_verify']:.0f} ms",
+                "detail": "Subprocess ffprobe + ffmpeg null-decode adds avoidable latency after pure-Python Opus chunk SHA-256 verification.",
+            })
+        if stage_avg.get("asr_race") and stage_avg["asr_race"] > 1200:
+            triage.append({
+                "severity": "info",
+                "stage": "asr_race",
+                "title": f"ASR race averages {stage_avg['asr_race']:.0f} ms",
+                "detail": "Local Handy Parakeet V3 (CPU) races Spark GPU Whisper (large-v3-turbo) at 0 ms. Direct WAV/PCM skip or local GPU inference cuts this further.",
+            })
+        if stage_avg.get("event_delivery") and stage_avg["event_delivery"] > 250:
+            triage.append({
+                "severity": "info",
+                "stage": "event_delivery",
+                "title": f"Event delivery to PC averages {stage_avg['event_delivery']:.0f} ms",
+                "detail": "Driven by client poll interval (60–150 ms) over LAN HTTP.",
+            })
+
+        return {
+            "traces": traces,
+            "summary": {
+                "count": len(traces),
+                "avg_e2e_ms": round(sum(e2es) / len(e2es), 1) if e2es else None,
+                "p50_e2e_ms": pct(e2es, 0.50),
+                "p95_e2e_ms": pct(e2es, 0.95),
+                "fastest_e2e_ms": e2es[0] if e2es else None,
+                "stage_avg_ms": stage_avg,
+                "bottleneck_counts": bottlenecks,
+                "top_bottleneck": top_bn,
+                "asr_winners": winners,
+                "avg_ble_kbps": round(sum(kbps_vals) / len(kbps_vals), 2) if kbps_vals else None,
+                "triage": triage,
+            },
+            "server_time": time.time(),
+        }

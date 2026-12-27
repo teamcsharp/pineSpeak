@@ -20,7 +20,7 @@ from .live_link import LiveError
 
 class ButtonLink:
     LEASE_SECONDS = 15
-    POLL_SECONDS = 0.05
+    POLL_SECONDS = 0.03
     MAX_PENDING = 16
     OBSERVER_GRACE_SECONDS = 3
     PROCESSING_SECONDS = 600
@@ -700,6 +700,8 @@ class ButtonLink:
                     "sdk_start_boot": s["boot_id"]}
                 self.emit(s, "recording.started", {"segment_id": sid, "session_id": sid, "started_at": at})
                 s["pending"][sid]["start_event_id"] = s["cursor"]
+                if hasattr(self.worker.store, "trace_upsert"):
+                    self.worker.store.trace_upsert(sid, recording_started_at=at, status="recording")
             elif sid in s["pending"]:
                 item = s["pending"][sid]
                 if kind == "recording.stopped" and not item["stopped"]:
@@ -707,6 +709,8 @@ class ButtonLink:
                     item["stopped_at"] = at
                     self.emit(s, "recording.stopped", {"segment_id": sid, "session_id": sid, "stopped_at": at})
                     self.emit(s, "processing", {"segment_id": sid, "session_id": sid})
+                    if hasattr(self.worker.store, "trace_upsert"):
+                        self.worker.store.trace_upsert(sid, recording_stopped_at=at, sync_queued_at=time.time(), status="syncing")
                     # Fast path: sync this exact session_id directly at top priority
                     # instead of paginating all 100+ sessions over BLE first.
                     if hasattr(self.worker, "queue_sync"):
@@ -805,6 +809,8 @@ class ButtonLink:
                 final["observed_capture"] = {"started_at": item["started_at"], "stopped_at": stopped_at,
                     "start_event_id": start_id, "expires_at": time.time() + self.PROCESSING_SECONDS}
             self.emit(s, "transcript.final", final)
+            if hasattr(self.worker.store, "trace_upsert"):
+                self.worker.store.trace_upsert(sid, recording_id=rid, final_emitted_at=time.time(), status="delivering")
             s["pending"].pop(sid, None)
         self.refresh_state(s)
 

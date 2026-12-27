@@ -50,6 +50,19 @@ Write-Host "Installing PineLink to $InstallDir ..."
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_service.py") (Join-Path $InstallDir "pinelink_service.py")
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_cli.py") (Join-Path $InstallDir "pinelink_cli.py")
 Copy-Item -Force (Join-Path $PineLinkSrc "pinelink.cmd") (Join-Path $InstallDir "pinelink.cmd")
+$ProfilerSrc = Join-Path $PineLinkSrc "profiler.html"
+if (Test-Path $ProfilerSrc) {
+  Copy-Item -Force $ProfilerSrc (Join-Path $InstallDir "profiler.html")
+}
+$ThreeSrc = @(
+  (Join-Path $PineLinkSrc "vendor\three.min.js"),
+  (Join-Path $IntegrationsDir "vendor\three.min.js"),
+  (Join-Path $env:LOCALAPPDATA "PineBoxDesktop\runner\desktop\vendor\three.min.js")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($ThreeSrc) {
+  New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "vendor") | Out-Null
+  Copy-Item -Force $ThreeSrc (Join-Path $InstallDir "vendor\three.min.js")
+}
 Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-local-asr.py") (Join-Path $InstallDir "pinespeak-local-asr.py")
 Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-live-input.cs") (Join-Path $InstallDir "pinespeak-live-input.cs")
 Copy-Item -Force $MyInvocation.MyCommand.Path (Join-Path $InstallDir "install-pinelink.ps1")

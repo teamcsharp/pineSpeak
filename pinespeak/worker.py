@@ -517,9 +517,11 @@ class Worker:
                 if status.get("recording") or status.get("state")!="IDLE" or status.get("sync"):
                     self.store.transition(job["id"],"awaiting_retry","Device is busy",1,refund_attempt=True)
                     return
+                self.store.trace_upsert(job["session_id"],sync_started_at=time.time(),status="syncing")
                 transfer_pending=True
                 sync_resp=await self.clip.sync(job["session_id"])
                 transfer_pending=False
+                t_sync_done=time.time()
                 self.note_status(self.status)
                 if not self.store.session(job["session_id"]):
                     if (isinstance(sync_resp,dict)
@@ -538,7 +540,18 @@ class Worker:
                         else:
                             await self.discover()
                 row=await asyncio.to_thread(self.media.import_synced,job["session_id"])
+                t_import_done=time.time()
                 self.store.session(job["session_id"],state="complete")
+                self.store.trace_upsert(
+                    job["session_id"],
+                    recording_id=row.get("id"),
+                    sync_completed_at=t_sync_done,
+                    import_completed_at=t_import_done,
+                    audio_duration_sec=row.get("duration"),
+                    audio_bytes=row.get("size"),
+                    asr_queued_at=t_import_done if row.get("machine_text") is None else None,
+                    status="transcribing" if row.get("machine_text") is None else "synced",
+                )
                 if row["machine_text"] is None:
                     self.queue_transcription(row,priority=max(0,int(job.get("priority") or 0)))
                 self.store.transition(job["id"],"completed")
@@ -551,6 +564,10 @@ class Worker:
                 if row["digest"]!=job["payload"]["digest"] or await asyncio.to_thread(digest_file,path)!=row["digest"]:
                     raise ValueError("Recording changed before transcription")
                 artifact=self.media.artifact(job)
+                t_asr_start=time.time()
+                asr_local_ms=None
+                asr_spark_ms=None
+                self.store.trace_upsert(row["session_id"],recording_id=row["id"],asr_started_at=t_asr_start,status="transcribing")
                 if artifact.exists():
                     result=json.loads(artifact.read_text())
                 else:
@@ -588,12 +605,14 @@ class Worker:
                                     pt.cancel()
                                 provider_result=local_entry["result"]
                                 used_model=provider_result["model"]
+                                asr_local_ms=round(float(provider_result.get("elapsed_ms") or ((time.perf_counter()-t_spark)*1000.0)),1)
                             else:
                                 try:
                                     provider_result=await spark_task
+                                    asr_spark_ms=round((time.perf_counter()-t_spark)*1000.0,1)
                                     for pt in pending_tasks:
                                         pt.cancel()
-                                    self.local_asr.note_spark_speed((time.perf_counter()-t_spark)*1000.0,duration)
+                                    self.local_asr.note_spark_speed(asr_spark_ms,duration)
                                 except Exception:
                                     # Spark errored: fall back to local Handy Parakeet if still running
                                     await asyncio.wait_for(local_task,timeout=30.0)
@@ -601,11 +620,13 @@ class Worker:
                                         raise
                                     provider_result=local_entry["result"]
                                     used_model=provider_result["model"]
+                                    asr_local_ms=round(float(provider_result.get("elapsed_ms") or ((time.perf_counter()-t_spark)*1000.0)),1)
                         else:
                             t_spark=time.perf_counter()
                             provider_result=await self.whisper.transcribe(path,
                                 lambda:self.store.transition(job["id"],"transcribing"))
-                            self.local_asr.note_spark_speed((time.perf_counter()-t_spark)*1000.0,duration)
+                            asr_spark_ms=round((time.perf_counter()-t_spark)*1000.0,1)
+                            self.local_asr.note_spark_speed(asr_spark_ms,duration)
                     finally:
                         if local_entry is not None:
                             self.local_asr.release(job["id"])
@@ -618,6 +639,18 @@ class Worker:
                     raise ValueError("Saved result belongs to another audio revision")
                 self.store.finish_transcript(job,result["text"],result["model"],result["language"])
                 self.last_transcribed=time.time()
+                txt_clean=str(result.get("text") or "").strip()
+                self.store.trace_upsert(
+                    row["session_id"],
+                    recording_id=row["id"],
+                    asr_completed_at=self.last_transcribed,
+                    asr_winner=result.get("model"),
+                    asr_local_ms=asr_local_ms,
+                    asr_spark_ms=asr_spark_ms,
+                    asr_chars=len(txt_clean),
+                    transcript_preview=txt_clean[:180],
+                    status="transcribed",
+                )
             else:
                 raise ValueError("Unknown job kind")
         except asyncio.CancelledError:

@@ -95,6 +95,17 @@ class LocalAsrSubmit(BaseModel):
     elapsed_ms: float|None=Field(default=0.0,ge=0)
     ms_per_audio_sec: float|None=Field(default=None,gt=0,le=60000)
 
+class ProfilerDelivery(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    session_id: str=Field(min_length=1,max_length=80,pattern=r"^[A-Za-z0-9_-]+$")
+    client_received_at: float|None=None
+    delivered_at: float|None=None
+    probe_ms: float|None=Field(default=None,ge=0,le=60000)
+    paste_ms: float|None=Field(default=None,ge=0,le=60000)
+    delivery_mode: str|None=Field(default=None,max_length=40)
+    client_name: str|None=Field(default=None,max_length=80)
+    target_app: str|None=Field(default=None,max_length=120)
+
 class LiveSettings(BaseModel):
     model_config=ConfigDict(extra="forbid")
     silence_seconds: float=Field(ge=.02,le=4,allow_inf_nan=False,strict=True)
@@ -682,6 +693,25 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             elapsed_ms=req.elapsed_ms,
             ms_per_audio_sec=req.ms_per_audio_sec,
         )
+
+    @app.get(BASE+"/profiler/traces")
+    def profiler_traces(limit:int=Query(40,ge=1,le=200),client=read):
+        return store.list_traces(limit=limit)
+
+    @app.post(BASE+"/profiler/delivery")
+    def profiler_delivery(req:ProfilerDelivery,client=passive_device):
+        store.trace_upsert(
+            req.session_id,
+            client_received_at=req.client_received_at,
+            delivered_at=req.delivered_at or time.time(),
+            probe_ms=req.probe_ms,
+            paste_ms=req.paste_ms,
+            delivery_mode=req.delivery_mode,
+            client_name=req.client_name,
+            target_app=req.target_app,
+            status="delivered",
+        )
+        return {"ok":True,"session_id":req.session_id}
 
     @app.post(BASE+"/button-link/start")
     async def button_start(req:ButtonStart,client=device):

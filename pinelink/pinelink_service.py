@@ -783,7 +783,7 @@ class PineLinkService:
                 busy = self.pinebox_busy or self.lease_busy
                 active = self.pinebox_active or (self.lease_id is not None) or ((self.win32.idle_seconds() or 99) < 30)
 
-            delay = 0.04 if busy else (0.18 if active else 0.9)
+            delay = 0.03 if busy else (0.055 if active else 0.75)
             try:
                 status, res = self.spark.post("/local-asr/poll", {"client_instance": cid}, timeout=4.0)
                 if status == 200 and res.get("job_id") and res.get("audio_b64"):
@@ -936,25 +936,57 @@ class PineLinkService:
                         self.lease_busy = False
                     text = str(payload.get("text") or "").strip()
                     if text:
+                        now_local = time.time()
+                        srv_time = page.get("server_time")
+                        offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
+                        recv_srv = now_local + offset
+                        fg_title = (self.win32.foreground_info().get("title") or "")[:120]
+                        t_probe0 = time.perf_counter()
+                        probe_ms = 0.0
+                        paste_ms = 0.0
                         delivery = "clipboard"
                         if not payload.get("clipboard_only"):
-                            res = self.win32.insert_text(text + " ")
-                            if res.get("ok"):
-                                delivery = "inserted"
+                            probe = self.win32.probe_paste_target()
+                            probe_ms = round((time.perf_counter() - t_probe0) * 1000.0, 1)
+                            if probe.get("ok") and probe.get("editable") and probe.get("target"):
+                                t_paste0 = time.perf_counter()
+                                res = self.win32._helper_request({"op": "paste", "target": probe["target"], "text": text + " "}, timeout=8.0)
+                                paste_ms = round((time.perf_counter() - t_paste0) * 1000.0, 1)
+                                if res.get("ok"):
+                                    delivery = "inserted"
+                                else:
+                                    self.win32.set_clipboard(text)
+                                    delivery = "clipboard_fallback"
                             else:
                                 self.win32.set_clipboard(text)
                         else:
                             self.win32.set_clipboard(text)
+                        delivered_srv = time.time() + offset
+                        sid = str(payload.get("session_id") or "")
+                        if sid:
+                            self.spark.post("/profiler/delivery", {
+                                "session_id": sid,
+                                "client_received_at": recv_srv,
+                                "delivered_at": delivered_srv,
+                                "probe_ms": probe_ms,
+                                "paste_ms": paste_ms,
+                                "delivery_mode": delivery,
+                                "client_name": "PineLink@" + socket.gethostname(),
+                                "target_app": fg_title or None,
+                            }, timeout=3.0)
                         self.last_transcript = {
                             "at": time.time(),
-                            "session_id": payload.get("session_id"),
+                            "session_id": sid,
                             "recording_id": payload.get("recording_id"),
                             "text": text,
                             "delivery": delivery,
+                            "probe_ms": probe_ms,
+                            "paste_ms": paste_ms,
                         }
                         self.events.publish("transcript.final", self.last_transcript)
+                        self.events.publish("profiler.update", {"session_id": sid, "delivery": delivery})
 
-            self._stop.wait(0.15)
+            self._stop.wait(0.06 if self.lease_busy else 0.15)
 
     # -- Public Status -----------------------------------------------------
 
@@ -1120,6 +1152,53 @@ def make_handler(service: PineLinkService):
                 self._send_json(data, st)
                 return
 
+            if path == "/profiler":
+                candidates = [
+                    service.script_dir / "profiler.html",
+                    service.script_dir.parent / "pinelink" / "profiler.html",
+                    _localappdata_dir() / "PineLink" / "profiler.html",
+                ]
+                html_path = next((p for p in candidates if p.is_file()), None)
+                if html_path is None:
+                    self._send_json({"ok": False, "error": "profiler_ui_missing"}, 404)
+                    return
+                raw = html_path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path == "/vendor/three.min.js":
+                candidates = [
+                    service.script_dir / "three.min.js",
+                    _localappdata_dir() / "PineLink" / "three.min.js",
+                    _localappdata_dir() / "PineBoxDesktop" / "runner" / "desktop" / "vendor" / "three.min.js",
+                    _localappdata_dir() / "PineBoxDesktop" / "build" / "desktop" / "vendor" / "three.min.js",
+                ]
+                js_path = next((p for p in candidates if p.is_file()), None)
+                if js_path is None:
+                    self._send_json({"ok": False, "error": "three_js_missing"}, 404)
+                    return
+                raw = js_path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path == "/profiler/traces":
+                limit = qs.get("limit", ["40"])[0]
+                st, data = service.spark.get("/profiler/traces?limit=" + urllib.parse.quote(limit), timeout=8.0)
+                if st == 200 and isinstance(data, dict):
+                    data["pinelink"] = service.status_payload()
+                self._send_json(data, st)
+                return
+
             self._send_json({"ok": False, "error": "not_found"}, 404)
 
         def do_POST(self) -> None:
@@ -1197,6 +1276,13 @@ def make_handler(service: PineLinkService):
                 if path == "/tags":
                     body = self._read_json()
                     st, data = service.spark.post("/tags", body, timeout=5.0)
+                    self._send_json(data, st)
+                    return
+
+                if path == "/profiler/delivery":
+                    body = self._read_json()
+                    st, data = service.spark.post("/profiler/delivery", body, timeout=5.0)
+                    service.events.publish("profiler.update", {"session_id": body.get("session_id")})
                     self._send_json(data, st)
                     return
 

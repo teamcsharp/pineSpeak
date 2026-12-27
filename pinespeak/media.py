@@ -1,11 +1,52 @@
 """Canonical audio validation and non-destructive adoption of legacy transcripts."""
+from collections import OrderedDict
 import hashlib
+import io
 import json
 import re
 import subprocess
+import threading
 import time
 import uuid
+import wave
 from pathlib import Path
+
+_WAV_CACHE_LOCK = threading.Lock()
+_WAV_CACHE = OrderedDict()
+_WAV_CACHE_MAX = 4
+
+
+def _pcm_to_wav_bytes(pcm: bytes, sample_rate: int = 16000, channels: int = 1) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm)
+    return buf.getvalue()
+
+
+def cache_wav(path, digest: str, wav_bytes: bytes) -> None:
+    key = (str(Path(path).resolve()), str(digest))
+    with _WAV_CACHE_LOCK:
+        _WAV_CACHE[key] = wav_bytes
+        _WAV_CACHE.move_to_end(key)
+        while len(_WAV_CACHE) > _WAV_CACHE_MAX:
+            _WAV_CACHE.popitem(last=False)
+
+
+def get_cached_wav(path, digest: str | None = None) -> bytes | None:
+    resolved = str(Path(path).resolve())
+    with _WAV_CACHE_LOCK:
+        if digest is not None:
+            val = _WAV_CACHE.get((resolved, str(digest)))
+            if val is not None:
+                _WAV_CACHE.move_to_end((resolved, str(digest)))
+            return val
+        for key in reversed(list(_WAV_CACHE.keys())):
+            if key[0] == resolved:
+                return _WAV_CACHE[key]
+    return None
 
 def contained(root: Path, path: Path) -> Path:
     root, path = root.resolve(), path.resolve()
@@ -99,15 +140,21 @@ class Media:
         if before.st_size<=0:
             raise ValueError("Empty audio asset")
         digest=digest_file(path)
-        result=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration",
-                               "-of","json",str(path)],capture_output=True,text=True,timeout=30,check=True)
-        duration=float(json.loads(result.stdout)["format"]["duration"])
-        # Parse and decode the entire file. A valid header alone is insufficient.
-        subprocess.run(["ffmpeg","-v","error","-xerror","-i",str(path),"-f","null","-"],
-                       capture_output=True,timeout=120,check=True)
+        # Single-pass full decode: validates every Opus packet (-xerror),
+        # computes exact sample duration, and caches 16 kHz mono WAV in memory
+        # so Whisper avoids spawning ffprobe + two separate ffmpeg processes.
+        decoded=subprocess.run(
+            ["ffmpeg","-nostdin","-v","error","-xerror","-i",str(path),
+             "-ar","16000","-ac","1","-c:a","pcm_s16le","-f","s16le","pipe:1"],
+            capture_output=True,timeout=120,check=True)
+        pcm=decoded.stdout
+        if not pcm or len(pcm)<2:
+            raise ValueError("Decoded audio stream is empty")
+        duration=round(len(pcm)/32000.0,6)
         after=path.stat()
         if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns) or digest_file(path)!=digest:
             raise ValueError("Audio changed while being validated")
+        cache_wav(path,digest,_pcm_to_wav_bytes(pcm))
         metadata={"provenance":"sdk_complete"}
         for name in ("session.json","bookmarks.json"):
             p=contained(self.config.recordings_dir,path.parent/name)

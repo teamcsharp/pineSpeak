@@ -167,26 +167,28 @@ class Whisper:
         return result
 
     async def _transcribe(self,path,on_transcribing):
-        with tempfile.TemporaryDirectory(prefix="pinespeak-") as tmp:
-            wav=Path(tmp)/"audio.wav"
-            proc=await asyncio.create_subprocess_exec("ffmpeg","-nostdin","-y","-loglevel","error",
-                "-i",str(path),"-ar","16000","-ac","1","-c:a","pcm_s16le",str(wav),
-                stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+        from .media import get_cached_wav, _pcm_to_wav_bytes
+        wav_bytes=get_cached_wav(path)
+        if wav_bytes is None:
+            proc=await asyncio.create_subprocess_exec(
+                "ffmpeg","-nostdin","-loglevel","error","-i",str(path),
+                "-ar","16000","-ac","1","-c:a","pcm_s16le","-f","s16le","pipe:1",
+                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
             try:
-                _,err=await asyncio.wait_for(proc.communicate(),120)
+                pcm,err=await asyncio.wait_for(proc.communicate(),120)
             except BaseException:
                 if proc.returncode is None:
                     proc.kill()
                     await proc.wait()
                 raise
-            if proc.returncode:
+            if proc.returncode or not pcm:
                 raise RuntimeError("Audio preprocessing failed: "+err.decode(errors="replace")[-400:])
-            on_transcribing()
-            with wav.open("rb") as audio:
-                response=await self.client.post("/inference",files={"file":("audio.wav",audio,"audio/wav")},
-                    data={"response_format":"json","language":self.config.language})
-            response.raise_for_status()
-            result=response.json()
-            if not isinstance(result,dict) or not isinstance(result.get("text"),str):
-                raise ValueError("Whisper returned no text field")
-            return result
+            wav_bytes=_pcm_to_wav_bytes(pcm)
+        on_transcribing()
+        response=await self.client.post("/inference",files={"file":("audio.wav",wav_bytes,"audio/wav")},
+            data={"response_format":"json","language":self.config.language})
+        response.raise_for_status()
+        result=response.json()
+        if not isinstance(result,dict) or not isinstance(result.get("text"),str):
+            raise ValueError("Whisper returned no text field")
+        return result

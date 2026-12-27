@@ -1,6 +1,6 @@
 /* Explicit, process-local Live link and quick clipboard capture. */
 'use strict';
-const fs=require('node:fs'),http=require('node:http'),path=require('node:path'),crypto=require('node:crypto');
+const fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {spawn}=require('node:child_process');
 
 const BASE='/api/pinespeak/live-link',BUTTON_BASE='/api/pinespeak/button-link';
@@ -359,7 +359,7 @@ class LiveLink {
       this.emit();this.queueTick(turn);return this.status();
     }catch(error){if(turn===this.epoch){this.enabled=false;this.mode=mode==='button'?'button':null;this.state='error';this.reason=String(error.message||'Capture could not start.');this.progress='';this.emit();}throw error;}
   }
-  queueTick(turn){this.cancel(this.timer);this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},this.mode==='button'?150:300);}
+  queueTick(turn){this.cancel(this.timer);const delay=this.mode==='button'?(this.buttonActive&&this.native?.universalButtonPaste===true?60:150):300;this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},delay);}
   async stop(reason='Live link disabled',options={}){
     ++this.epoch;this.native.cancel?.();const endpoint=this.mode==='button'?BUTTON_BASE:BASE,lease=this.lease;this.lease=null;this.enabled=false;this.reset();this.mode=null;this.state='disabled';this.reason=reason;this.progress='';this.emit();
     if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(250);
@@ -522,18 +522,37 @@ class LiveLink {
         this.buttonReceipt('finished','No words detected','Recording saved in History. Try again.');continue;
       }
       let deliveryTarget=(saved.target&&this.clock()-saved.seenAt<1500)?saved.target:null;
+      let probeMs=0,pasteMs=0;
       if(!deliveryTarget&&this.native?.universalButtonPaste===true&&typeof this.native.paste==='function'&&
         this.nativeReady&&!this.uiBlocked&&!saved.recovered&&text.length<=10000){
+        const tProbe=this.clock();
         const liveProbe=await this.native.probe({paste:true}).catch(()=>null);
+        probeMs=Math.max(0,this.clock()-tProbe);
         if(turn!==this.epoch||!this.enabled)return;
         if(liveProbe?.ok&&liveProbe.editable&&typeof liveProbe.target==='string'&&liveProbe.target)deliveryTarget=liveProbe.target;
       }
-      if(!deliveryTarget||this.uiBlocked||text.length>10000){this.copyButtonTranscript(original,saved.order,saved.recovered?'recovered_capture':'missing_target');continue;}
+      const reportDelivery=mode=>{
+        if(this.native?.universalButtonPaste!==true)return;
+        const offsetMs=Number.isFinite(saved.clockOffsetMs)?saved.clockOffsetMs:0;
+        const deliveredAt=(this.clock()+offsetMs)/1000;
+        this.post('/api/pinespeak/profiler/delivery',{
+          session_id:sid,
+          client_received_at:Number.isFinite(saved.receivedAtServer)?saved.receivedAtServer:deliveredAt,
+          delivered_at:deliveredAt,
+          probe_ms:Math.round(probeMs*10)/10,
+          paste_ms:Math.round(pasteMs*10)/10,
+          delivery_mode:mode,
+          client_name:'PineBox@'+os.hostname()
+        }).catch(()=>{});
+      };
+      if(!deliveryTarget||this.uiBlocked||text.length>10000){this.copyButtonTranscript(original,saved.order,saved.recovered?'recovered_capture':'missing_target');reportDelivery('clipboard');continue;}
       const usePaste=deliveryTarget.startsWith('hwnd:')&&typeof this.native.paste==='function';
+      const tPaste=this.clock();
       const result=await (usePaste?this.native.paste(deliveryTarget,text+' '):this.native.insert(deliveryTarget,text+' ')).catch(()=>({ok:false}));
+      pasteMs=Math.max(0,this.clock()-tPaste);
       if(turn!==this.epoch||!this.enabled)return;
-      if(result?.ok){this.inserted++;this.copied=false;this.trace('inserted',{chars:original.length,start_event_id:saved.order,has_target:true});this.buttonReceipt('delivered','Words inserted on this computer');}
-      else this.copyButtonTranscript(original,saved.order,'insertion_unconfirmed');
+      if(result?.ok){this.inserted++;this.copied=false;this.trace('inserted',{chars:original.length,start_event_id:saved.order,has_target:true});this.buttonReceipt('delivered','Words inserted on this computer');reportDelivery('inserted');}
+      else {this.copyButtonTranscript(original,saved.order,'insertion_unconfirmed');reportDelivery('clipboard_fallback');}
     }
   }
   copyButtonTranscript(text,order=0,reason='missing_target'){
@@ -822,7 +841,12 @@ class LiveLink {
           saved.recording=false;const original=typeof body.text==='string'?body.text:'';
           const buffered=[...this.targets.values()].reduce((size,item)=>size+(item.text?.length||0),0);
           if(original.length>2000000||buffered+original.length>8000000)saved.failed=true;
-          else{saved.complete=true;saved.text=original;}
+          else{
+            saved.complete=true;saved.text=original;
+            const nowMs=this.clock();
+            saved.clockOffsetMs=Number.isFinite(serverTime)?(serverTime*1000-nowMs):0;
+            saved.receivedAtServer=(nowMs+saved.clockOffsetMs)/1000;
+          }
           this.buttonRecording=[...this.targets.values()].some(item=>item.recording);
         }else if(event.event==='recording.failed'&&this.targets.has(sid)){
           const saved=this.targets.get(sid);saved.recording=false;saved.failed=true;
