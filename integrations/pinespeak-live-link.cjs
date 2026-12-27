@@ -115,7 +115,10 @@ function makeNative({userData,source,platform=process.platform,run=child}) {
       const proc=ensureDaemon();
       if(!proc)return reject(Error('Native daemon unavailable.'));
       let done=false;
-      const timer=setTimeout(()=>{if(!done){done=true;killDaemon('Native text helper timed out.');reject(Error('Native text helper timed out.'));}},timeout);
+      const timer=setTimeout(()=>{
+        // Yield one poll turn so an already-completed stdout reply buffered during an Electron main-loop stall is never discarded!
+        setImmediate(()=>{if(!done){done=true;killDaemon('Native text helper timed out.');reject(Error('Native text helper timed out.'));}});
+      },timeout);
       const onAbort=()=>{if(!done){done=true;clearTimeout(timer);killDaemon('Native request cancelled.');reject(Error('Native request cancelled.'));}};
       signal?.addEventListener('abort',onAbort,{once:true});
       daemonPending={
@@ -157,7 +160,7 @@ function makeNative({userData,source,platform=process.platform,run=child}) {
     if(signal?.aborted)throw Error('Native request cancelled.');
     const abort=new AbortController(),revoke=()=>abort.abort();requests.add(abort);
     signal?.addEventListener('abort',revoke,{once:true});
-    const payload=JSON.stringify(body)+'\n',timeout=body.op==='paste'?8000:body.op==='probe_paste'?5000:2000;
+    const payload=JSON.stringify(body)+'\n',timeout=body.op==='paste'?12000:body.op==='probe_paste'?10000:4000;
     try{
       let raw;
       if(run===child){

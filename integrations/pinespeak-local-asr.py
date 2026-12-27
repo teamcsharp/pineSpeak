@@ -322,14 +322,17 @@ def main() -> int:
     if "--daemon" in args:
         t_load = time.perf_counter()
         engine = ParakeetTDT(spec)
-        # Warm up ONNX buffers and measure true local speed on 1.0s audio so
-        # Spark's coordinator knows whether this PC is faster than Spark GPU.
-        bench_ms_per_sec = 240.0
+        # Warm up ONNX buffers and measure true local speed on a 1.0s synthetic
+        # speech-like waveform (NOT pure zeros, which some models short-circuit
+        # to 0.1ms and falsely outrank Spark GPU!).
+        bench_ms_per_sec = 400.0
         try:
             import numpy as np
-            engine._transcribe_chunk(np.zeros(4800, dtype=np.float32))
+            t_grid = np.linspace(0.0, 1.0, 16000, dtype=np.float32)
+            sample = (0.12 * np.sin(2.0 * np.pi * 220.0 * t_grid) + 0.06 * np.sin(2.0 * np.pi * 660.0 * t_grid)).astype(np.float32)
+            engine._transcribe_chunk(sample[:4800])
             tb = time.perf_counter()
-            engine._transcribe_chunk(np.zeros(16000, dtype=np.float32))
+            engine._transcribe_chunk(sample)
             bench_ms_per_sec = round((time.perf_counter() - tb) * 1000.0, 1)
         except Exception:
             pass
@@ -338,6 +341,8 @@ def main() -> int:
             exec_providers = list(engine.enc.get_providers())
         except Exception:
             exec_providers = ["CPUExecutionProvider"]
+        if exec_providers == ["CPUExecutionProvider"] and bench_ms_per_sec < 120.0:
+            bench_ms_per_sec = 400.0
         print(
             json.dumps({
                 "ready": True,

@@ -939,6 +939,7 @@ class PineLinkService:
         self._gesture_boot_id: str | None = None
         self._seen_gestures: set[str] = set()
         self._last_gesture_at: float = 0.0
+        self._last_gesture_sync_at: float = 0.0
 
         self._threads: list[threading.Thread] = []
 
@@ -1217,11 +1218,14 @@ class PineLinkService:
                         "native_overlay": True,
                         "detected_at": time.time(),
                     })
-                    # Kick off fast Page-1 / Wi-Fi sync in background so newest clip appears ASAP
-                    threading.Thread(
-                        target=lambda: self.spark.post("/sync", {}, timeout=4.0),
-                        daemon=True,
-                    ).start()
+                    # Throttle background /sync on double-tap to at most once per 15s and
+                    # never while Clip is recording/syncing so BLE isn't congested with AT+LIST!
+                    if (now_m - self._last_gesture_sync_at) >= 15.0 and clip_state == "IDLE":
+                        self._last_gesture_sync_at = now_m
+                        threading.Thread(
+                            target=lambda: self.spark.post("/sync", {}, timeout=4.0),
+                            daemon=True,
+                        ).start()
                 self._stop.wait(0.05)
             except Exception as exc:
                 log.debug("gesture watch error: %s", exc)
