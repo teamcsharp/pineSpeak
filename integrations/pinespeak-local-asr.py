@@ -156,7 +156,7 @@ class ParakeetTDT:
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         cores = os.cpu_count() or 4
-        opts.intra_op_num_threads = max(1, min(8, cores))
+        opts.intra_op_num_threads = max(1, min(4, cores // 2))
         opts.inter_op_num_threads = 1
 
         providers = ["CPUExecutionProvider"]
@@ -322,12 +322,29 @@ def main() -> int:
     if "--daemon" in args:
         t_load = time.perf_counter()
         engine = ParakeetTDT(spec)
+        # Warm up ONNX buffers and measure true local speed on 1.0s audio so
+        # Spark's coordinator knows whether this PC is faster than Spark GPU.
+        bench_ms_per_sec = 240.0
+        try:
+            import numpy as np
+            engine._transcribe_chunk(np.zeros(4800, dtype=np.float32))
+            tb = time.perf_counter()
+            engine._transcribe_chunk(np.zeros(16000, dtype=np.float32))
+            bench_ms_per_sec = round((time.perf_counter() - tb) * 1000.0, 1)
+        except Exception:
+            pass
         load_ms = round((time.perf_counter() - t_load) * 1000.0, 1)
+        try:
+            exec_providers = list(engine.enc.get_providers())
+        except Exception:
+            exec_providers = ["CPUExecutionProvider"]
         print(
             json.dumps({
                 "ready": True,
                 "provider": spec["provider"],
                 "model": spec["model"],
+                "execution_providers": exec_providers,
+                "ms_per_audio_sec": bench_ms_per_sec,
                 "load_ms": load_ms,
             }),
             flush=True,

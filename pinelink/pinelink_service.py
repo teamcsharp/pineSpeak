@@ -522,7 +522,8 @@ def format_dialogue(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 class LocalAsrManager:
-    """Keeps the fastest local transcription model warm in memory 24/7."""
+    """Runs local ONNX transcription in an isolated low-priority subprocess so
+    ONNX CPU inference can NEVER starve or block PineLink's HTTP/proxy threads."""
 
     def __init__(self, script_dir: Path, config: dict[str, Any]):
         self.script_dir = script_dir
@@ -534,22 +535,26 @@ class LocalAsrManager:
         self.execution_providers: list[str] = []
         self.discovered_models: list[dict[str, Any]] = []
         self.load_ms: float = 0.0
-        self.ms_per_audio_sec: float = 240.0
+        self.ms_per_audio_sec: float = 400.0
         self.transcriptions_count: int = 0
         self.last_elapsed_ms: float = 0.0
         self.error: str | None = None
-        self._engine: Any = None
+        self._proc: subprocess.Popen | None = None
+        self._worker_script: Path | None = None
         self._infer_lock = threading.Lock()
 
-    def _import_local_asr_module(self):
-        import importlib.util
-
+    def _find_worker_script(self) -> Path | None:
         candidates = [
             self.script_dir / "pinespeak-local-asr.py",
             self.script_dir.parent / "integrations" / "pinespeak-local-asr.py",
             _localappdata_dir() / "PineBoxDesktop" / "runner" / "desktop" / "pinespeak-local-asr.py",
         ]
-        mod_path = next((p for p in candidates if p.is_file()), None)
+        return next((p for p in candidates if p.is_file()), None)
+
+    def _import_local_asr_module(self):
+        import importlib.util
+
+        mod_path = self._find_worker_script()
         if mod_path is None:
             return None
         spec = importlib.util.spec_from_file_location("pinespeak_local_asr", str(mod_path))
@@ -558,6 +563,29 @@ class LocalAsrManager:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
+
+    def _kill_proc(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def close(self) -> None:
+        with self._infer_lock:
+            self._kill_proc()
+            self.ready = False
 
     def discover_all(self) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
@@ -571,7 +599,6 @@ class LocalAsrManager:
                     "engine": spec["engine"],
                     "dir": spec["dir"],
                 })
-        # Check optional faster-whisper offering
         try:
             import faster_whisper  # noqa: F401
             found.append({"provider": "faster-whisper", "model": "faster-whisper/small.en", "engine": "ctranslate2"})
@@ -590,35 +617,59 @@ class LocalAsrManager:
         self.error = None
         try:
             self.discover_all()
-            mod = self._import_local_asr_module()
-            if mod is None:
+            script = self._find_worker_script()
+            if script is None:
                 self.error = "local_asr_module_missing"
                 return False
-            spec = mod.discover_local_model()
-            if not spec:
-                self.error = "no_local_model_installed"
-                return False
+            self._worker_script = script
+            py_exe = sys.executable
+            if os.name == "nt" and py_exe.lower().endswith("pythonw.exe"):
+                cand = Path(py_exe).with_name("python.exe")
+                if cand.is_file():
+                    py_exe = str(cand)
+            flags = 0
+            if os.name == "nt":
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
             t0 = time.perf_counter()
-            engine = mod.ParakeetTDT(spec)
-            # Warm up ONNX runtime buffers & thread pool with 0.3s silence so
-            # the very first real pendant utterance runs at peak speed!
-            try:
-                import numpy as np
-                engine._transcribe_chunk(np.zeros(4800, dtype=np.float32))
-            except Exception:
-                pass
-            self.load_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            self._engine = engine
-            self.model = spec["model"]
-            self.provider = spec["provider"]
-            try:
-                self.execution_providers = list(engine.enc.get_providers())
-            except Exception:
-                self.execution_providers = ["CPUExecutionProvider"]
+            proc = subprocess.Popen(
+                [py_exe, "-u", str(script), "--daemon"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=flags,
+            )
+            assert proc.stdout is not None
+            first_line = proc.stdout.readline()
+            if not first_line:
+                self._kill_proc()
+                self.error = "local_asr_worker_exited"
+                return False
+            info = json.loads(first_line.strip())
+            if not info.get("ready"):
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                self.error = str(info.get("error") or "no_local_model_installed")
+                return False
+            with self._infer_lock:
+                self._kill_proc()
+                self._proc = proc
+            self.load_ms = round(float(info.get("load_ms") or ((time.perf_counter() - t0) * 1000.0)), 1)
+            self.model = str(info.get("model") or "handy/parakeet")
+            self.provider = str(info.get("provider") or "handy")
+            self.execution_providers = list(info.get("execution_providers") or ["CPUExecutionProvider"])
+            bench = info.get("ms_per_audio_sec")
+            if isinstance(bench, (int, float)) and bench > 0:
+                self.ms_per_audio_sec = round(float(bench), 1)
             self.ready = True
             log.info(
-                "PineLink local ASR ready: model=%s providers=%s load_ms=%.1f",
-                self.model, self.execution_providers, self.load_ms,
+                "PineLink local ASR subprocess ready: model=%s providers=%s speed=%.1fms/s load_ms=%.1f",
+                self.model, self.execution_providers, self.ms_per_audio_sec, self.load_ms,
             )
             return True
         except Exception as exc:
@@ -629,10 +680,27 @@ class LocalAsrManager:
             self.loading = False
 
     def transcribe_bytes(self, data: bytes) -> dict[str, Any]:
-        if not self.ready or self._engine is None:
+        if not self.ready:
             return {"ok": False, "error": self.error or "local_asr_not_ready"}
         with self._infer_lock:
-            res = self._engine.transcribe_bytes(data)
+            if self._proc is None or self._proc.poll() is not None:
+                self.ready = False
+                return {"ok": False, "error": "local_asr_subprocess_exited"}
+            assert self._proc.stdin is not None and self._proc.stdout is not None
+            try:
+                req = {"op": "transcribe", "audio_b64": base64.b64encode(data).decode("ascii")}
+                self._proc.stdin.write(json.dumps(req) + "\n")
+                self._proc.stdin.flush()
+                line = self._proc.stdout.readline()
+                if not line:
+                    self._kill_proc()
+                    self.ready = False
+                    return {"ok": False, "error": "local_asr_eof"}
+                res = json.loads(line.strip())
+            except Exception as exc:
+                self._kill_proc()
+                self.ready = False
+                return {"ok": False, "error": str(exc)[:200]}
         if res.get("ok"):
             if isinstance(res.get("text"), str):
                 res["text"] = format_dialogue(res["text"])
@@ -885,6 +953,7 @@ class PineLinkService:
                 }, timeout=2.0)
             except Exception:
                 pass
+        self.asr.close()
         self.win32.close()
 
     # -- Local ASR Spark Worker Loop ---------------------------------------
@@ -1424,15 +1493,18 @@ def make_handler(service: PineLinkService):
 
         def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
 
         def _read_body(self, limit: int = 32 * 1024 * 1024) -> bytes:
             length = int(self.headers.get("Content-Length") or "0")

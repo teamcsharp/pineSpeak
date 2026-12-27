@@ -23,7 +23,15 @@ class LocalAsrCoordinator:
     def __init__(self):
         self.workers = {}
         self.pending = {}
-        self.spark_ms_per_sec = 450.0
+        self.spark_ms_per_sec = 220.0
+
+    def should_race_local(self, worker_info):
+        """Only race a local PC worker when its measured speed can match or beat Spark GPU;
+        slower CPU-only workers remain warm as automatic fallback if Spark Whisper fails."""
+        if not worker_info:
+            return False
+        local_rate = float(worker_info.get("ms_per_audio_sec") or 9999.0)
+        return local_rate <= (self.spark_ms_per_sec * 1.25)
 
     def _prune(self):
         cutoff = time.time() - self.TTL_SECONDS
@@ -589,7 +597,7 @@ class Worker:
                     worker_hash,worker_info=self.local_asr.best_worker(preferred_hash)
                     duration=float(row.get("duration") or 0.0)
                     local_entry=None
-                    if worker_info:
+                    if worker_info and self.local_asr.should_race_local(worker_info):
                         try:
                             audio_bytes=await asyncio.to_thread(path.read_bytes)
                             local_entry=self.local_asr.offer(job["id"],row["id"],audio_bytes,duration,worker_hash)
@@ -631,10 +639,25 @@ class Worker:
                                     asr_local_ms=round(float(provider_result.get("elapsed_ms") or ((time.perf_counter()-t_spark)*1000.0)),1)
                         else:
                             t_spark=time.perf_counter()
-                            provider_result=await self.whisper.transcribe(path,
-                                lambda:self.store.transition(job["id"],"transcribing"))
-                            asr_spark_ms=round((time.perf_counter()-t_spark)*1000.0,1)
-                            self.local_asr.note_spark_speed(asr_spark_ms,duration)
+                            try:
+                                provider_result=await self.whisper.transcribe(path,
+                                    lambda:self.store.transition(job["id"],"transcribing"))
+                                asr_spark_ms=round((time.perf_counter()-t_spark)*1000.0,1)
+                                self.local_asr.note_spark_speed(asr_spark_ms,duration)
+                            except Exception:
+                                # Spark Whisper unavailable: automatically fall back to local PC Parakeet V3
+                                if not worker_info:
+                                    raise
+                                audio_bytes=await asyncio.to_thread(path.read_bytes)
+                                local_entry=self.local_asr.offer(job["id"],row["id"],audio_bytes,duration,worker_hash)
+                                if local_entry is None:
+                                    raise
+                                await asyncio.wait_for(local_entry["done"].wait(),timeout=30.0)
+                                if local_entry["result"] is None:
+                                    raise
+                                provider_result=local_entry["result"]
+                                used_model=provider_result["model"]
+                                asr_local_ms=round(float(provider_result.get("elapsed_ms") or ((time.perf_counter()-t_spark)*1000.0)),1)
                     finally:
                         if local_entry is not None:
                             self.local_asr.release(job["id"])

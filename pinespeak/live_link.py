@@ -343,7 +343,7 @@ class LiveLink:
                     if btn and isinstance(getattr(btn,"history_recipient",None),dict):
                         preferred_hash=btn.history_recipient.get("client_hash")
                     worker_hash,worker_info=local_asr.best_worker(preferred_hash)
-                    if worker_info:
+                    if worker_info and local_asr.should_race_local(worker_info):
                         try:
                             wav_bytes=_pcm_to_wav_bytes(pcm)
                             local_entry=local_asr.offer("rtc:"+seg_id,seg_id,wav_bytes,duration,worker_hash)
