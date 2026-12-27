@@ -16,7 +16,12 @@ The user wears a **ReSpeaker Clip pendant** (`Clip B1FB`) day-to-day across mult
 2. **Double-tap the Clip button while idle** → Instantly toggles Pine Box Desktop's **`Clipboard history`** popup attached directly above the **`PINESPEAK / LIVE LINK`** activity pill on the active Windows PC (with search, auto-tagging bubbles, click-to-insert, copy, audio playback, reveal-in-Explorer, and delete).
 3. **Walk out of range & return home** → Offline recordings stored on Clip SD/flash are automatically detected, synced (using BLE for small single clips or auto-on/auto-off 5 GHz Wi-Fi UDP burst for large clips / multi-clip backlogs), transcribed, and surfaced in History & Library.
 4. **3D Latency Profiler** → Live Three.js HTC-styled flowchart & stage-by-stage timing tables at `http://127.0.0.1:8189/profiler` tracking every millisecond from Clip button release → sync → OGG import → ASR → event delivery → Win32 focus probe → Ctrl+V paste.
-5. **Cross-app & Agent Access** → Versioned REST API + Streamable HTTP & stdio **MCP Server** (`49+` tools) + owner-bound agent draft inboxes + standalone `pinelink` Windows CLI/HTTP/SSE service.
+5. **Desk Nabu Voice PE Triple-Press Dictation Mode (`home_assistant_voice_09f8a8`):**
+   - **Triple-press** the Nabu center button → toggles **Assistant Mode ↔ PineLink Dictation Mode** (announces mode, lights LED ring PineLink emerald green, exposes `switch.nabu_dictation_mode` in Home Assistant).
+   - **Single-press → speak → pause (doubled dead-air tolerance: `~2.5 s`, `60 s` max)** OR **press the button a 2nd time** to skip silence wait (`0 ms`) and flush straight into Whisper → PineSpeak → **35 ms** PineLink pickup → active Windows PC text-box injection + Dictation History (`Nabu dictation`) + 3D Profiler!
+6. **Double-Click Word Spelling Learning (Personal Vocabulary):**
+   - Double-click any word inside **Clipboard history** (e.g. `Naboo`), type the right spelling (`Nabu`), press **Enter** → updates existing history entries immediately, preserves revisions & re-applies auto-tags, feeds learned terms into Spark Whisper's `prompt`, and applies case-aware whole-word replacement across all future dictations (Nabu, Clip, Live Link, Quick Clipboard, local Parakeet V3).
+7. **Cross-app & Agent Access** → Versioned REST API + Streamable HTTP & stdio **MCP Server** (`49+` tools) + owner-bound agent draft inboxes + standalone `pinelink` Windows CLI/HTTP/SSE service.
 
 ---
 
@@ -77,6 +82,7 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
 | `pinespeak/api.py` | FastAPI app (`BASE = /api/v1/pinespeak`), scoped auth, recordings, history, tags, button-link, live-link, `/gestures`, `/wifi/*`, `/local-asr/*`, `/profiler/*`, destinations/inboxes, mounted MCP HTTP app |
 | `pinespeak/worker.py` | Single background scheduler: Clip presence monitor, paginated discovery, sync jobs (BLE + auto-off 5 GHz Wi-Fi burst), OGG validation/import, Whisper CUDA / Local ASR parallel race orchestration |
 | `pinespeak/button_link.py` | Physical button lease manager, gesture stream (`/gestures`), passive `history-wake/poll`, multi-PC active-PC `claim`, auto-rearm, silence pause-to-stop |
+| `pinespeak/nabu_dictation.py` | `ExternalDictationRouter`: persists Nabu dictation mode (`assistant`/`dictation`), ingests formatted + vocab-corrected Nabu dictations into history & 3D Profiler, and routes atomically to the active Windows PC |
 | `pinespeak/live_link.py` | Real-time RTC (`AT+RTC`) streaming capture lease manager (mutually exclusive with physical recording) |
 | `pinespeak/store.py` | SQLite WAL store (`user_version = 7`): `recordings`, `sessions`, `jobs`, `revisions`, `events`, `audit`, `destinations`, `deliveries`, `library_metadata`, `dictation_traces`, saved tag rules + auto-tagging |
 | `pinespeak/adapters.py` | HTTP clients for `respeaker.service` (`:5000`) and `whisper.service` (`:8178`) |
@@ -111,6 +117,7 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
 | `integrations/pinespeak_wifi_bridge.py` | Live mirror of Spark's `/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/tests/tools/pinespeak_wifi_bridge.py` (`0.0.0.0:8089` UDP `0x40` listener, CRC32-verified UDP session downloader, `/api/wifi/*`) |
 | `integrations/clip_rtc_owner.py` | Live mirror of `pinespeak_rtc.py` (exclusive RTC audio stream owner in `clip-web.py`) |
 | `integrations/respeaker_clip_sdk.patch` & `respeaker_clip_firmware.patch` | Exact `git diff` patches against upstream `Seeed-Studio/reSpeaker_Clip` capturing BLE Fast-Sync (`transfer.py`), serialized commands (`client.py`), `/api/wifi/*` + button events (`clip-web.py`), and custom idle double-tap firmware (`ble.c`, `button.c`, `clip_event.c`) |
+| `integrations/ha_spark_agent_conversation/` | Home Assistant `spark_agent_conversation` custom component (`__init__.py`, `conversation.py`, `nabu_dictation.py`, `switch.py`) adding Nabu triple-press dictation toggle, emerald LED ring, doubled dead-air VAD, and 2nd-press immediate transcribe hook (deployed to `/home/ehm_eckx/pinevoice-stack/home-assistant/custom_components/spark_agent_conversation`) |
 
 ---
 
@@ -154,21 +161,17 @@ From live `dictation_traces` (SQLite schema v7, 145 active recordings / 151 trac
 | **Event Delivery (Spark → PC)** | `~0.02 – 0.06 s` | `~0.02 – 0.05 s` | Direct `:8179` fast-path + 50 ms polling |
 | **Win32 Probe + Ctrl+V Paste** | `0.13 – 0.31 s` | `0.13 – 0.18 s` | Persistent compiled C# daemon (`live-input.exe --daemon`) |
 
-### Top 4 Concrete Optimization Leads for the Next Maintainer
+### Remaining Future Hardware / Firmware Opportunities (Optional)
 
-1. **Fix the Fresh Long-Clip 5 GHz Wi-Fi Burst Blind Spot (`pinespeak/worker.py:534-548`):**
-   - Right now `worker.py` checks `sess_size >= 120000 or queued_syncs >= 2`.
-   - **Bug found in traces `199285` (24.1 s) & `198628` (23.0 s):** When `recording_stopped` immediately enqueues an urgent `sync` job before `AT+LIST` runs, `sess_row` does not exist yet in SQLite (`sess_size == 0`)! So even a 45–120 s fresh recording stays on BLE instead of bursting 5 GHz Wi-Fi.
-   - **Fix:** Also check `recording_duration = recording_stopped_at - recording_started_at` from `dictation_traces` (e.g. `>= 22.0 s`, where ~14 s Wi-Fi wake + 0.2 s UDP beats 30+ s BLE transfer!).
-2. **Deduplicate Back-to-Back Sync Jobs & Protect `sync_started_at` (`pinespeak/worker.py`):**
-   - Live logs for `199285` & `198628` showed `POST /api/sync/<sid>` firing **twice** 3 seconds apart; the second call returned in ~135–183 ms (already synced on disk) and overwrote `sync_started_at` in `dictation_traces`, making the 3D Profiler look like a 36 s wait + 183 ms sync instead of a 36 s BLE sync!
-   - **Fix:** Ensure `trace_upsert` preserves the earliest `sync_started_at` (`COALESCE(sync_started_at, ?)`) and skip queuing a duplicate sync when the session is already synced/importing.
-3. **True Sub-Second (`< 1 s`) Everyday Dictation Paths:**
-   - Because `LE 1M` BLE file transfer caps at ~3 KB/s through walls and Wi-Fi STA cold-join takes ~12–18 s, the only two ways to break the ~3–7 s barrier on short clips are:
-     - **(a) Live Audio Streaming During Speech (`AT+RTC`):** Audio arrives continuously while you speak, so transfer latency after releasing the button drops to `~0 ms` (only ~0.4 s ASR + 0.15 s paste!). `pinespeak/live_link.py`, `integrations/clip_rtc_owner.py`, and `pinelink/pinelink_service.py` already have RTC scaffolding (`auto_walkup_rtc`), which needs UX alignment with physical button press + double-tap coexistence.
-     - **(b) Lower Clip Opus Bitrate (`32 kbps` → `16 kbps`):** Halves file size (`4 KB/s` → `2 KB/s`) with negligible speech-recognition loss, immediately cutting BLE sync time in half! (Check `AT+BIT` / `bitrate` in firmware `applications/clip/src/`.)
-4. **Windows GPU ONNX Acceleration (`onnxruntime-directml`):**
-   - Installing `onnxruntime-directml` in `%LOCALAPPDATA%\PineLink\vendor` lets Handy Parakeet V3 run on Windows GPUs (`~30–60 ms/audio-sec`) instead of `CPUExecutionProvider` (`583 ms/audio-sec`).
+1. **True Sub-Second (`< 1 s`) Everyday Clip Pendant Dictation:**
+   - Note: The **desk Nabu Voice PE** ALREADY achieves sub-second (`~0.35–0.50 s`) dictation over Wi-Fi via 2nd-press immediate transcribe!
+   - For the **wearable ReSpeaker Clip** over BLE (`LE 1M`, ~3 KB/s through walls), breaking past the `~3–7 s` BLE floor on short clips requires either:
+     - **(a) Live Audio Streaming During Speech (`AT+RTC`):** Audio arrives during speech (`~0 ms` post-speech transfer); scaffolding exists in `pinespeak/live_link.py`, `integrations/clip_rtc_owner.py`, and `pinelink/pinelink_service.py` (`auto_walkup_rtc`).
+     - **(b) Custom Firmware Lower Opus Bitrate (`32 kbps` → `16 kbps`):** Halves Clip file size (`4 KB/s` → `2 KB/s`), cutting BLE sync time in half.
+2. **Windows GPU ONNX Acceleration (`onnxruntime-directml`):**
+   - Installing `onnxruntime-directml` in `%LOCALAPPDATA%\PineLink\vendor` lets Handy Parakeet V3 run on Windows GPUs (`~30–60 ms/audio-sec`) instead of `CPUExecutionProvider` (`~316–583 ms/audio-sec`).
+
+*(Already completed from earlier optimization backlog: fresh long-clip `>= 22 s` 5 GHz Wi-Fi burst detection via `dictation_traces`, earliest `sync_started_at` preservation in `trace_upsert`, `format_dialogue()` on Nabu ingest, and automatic `pinebox_pinespeak.py` + `ha_spark_agent_conversation` deploy mirroring!)*
 
 ---
 
@@ -182,6 +185,8 @@ From live `dictation_traces` (SQLite schema v7, 145 active recordings / 151 trac
 - **Sync & Jobs:** `POST /api/v1/pinespeak/sync`, `POST /api/v1/pinespeak/jobs/transcribe`, `GET /api/v1/pinespeak/jobs`
 - **Physical Button Link & Multi-PC Routing:** `GET /api/v1/pinespeak/button-link`, `GET /api/v1/pinespeak/gestures?after=N`, `POST /api/v1/pinespeak/button-link/start`, `POST /api/v1/pinespeak/button-link/{id}/heartbeat`, `POST /api/v1/pinespeak/button-link/{id}/stop`, `GET /api/v1/pinespeak/button-link/{id}/events`, `POST /api/v1/pinespeak/button-link/claim`, `POST /api/v1/pinespeak/button-link/history-wake/poll`
 - **5 GHz Wi-Fi Bridge Proxy:** `GET /api/v1/pinespeak/wifi/status`, `POST /api/v1/pinespeak/wifi/scan`, `POST /api/v1/pinespeak/wifi/join`, `POST /api/v1/pinespeak/wifi/wake`, `POST /api/v1/pinespeak/wifi/off`
+- **Nabu Dictation Mode & Active-PC Routing:** `GET /api/v1/pinespeak/nabu/status`, `POST /api/v1/pinespeak/nabu/mode`, `POST /api/v1/pinespeak/dictations/ingest`, `POST /api/v1/pinespeak/dictations/poll`
+- **Learned Vocabulary / Word Corrections:** `GET /api/v1/pinespeak/vocabulary/corrections`, `POST /api/v1/pinespeak/vocabulary/corrections`, `DELETE /api/v1/pinespeak/vocabulary/corrections/{wrong}`
 - **Local ASR Coordinator:** `POST /api/v1/pinespeak/local-asr/register`, `/poll`, `/submit`
 - **3D Profiler Telemetry:** `GET /api/v1/pinespeak/profiler/traces?limit=40`, `POST /api/v1/pinespeak/profiler/delivery`
 - **MCP Streamable HTTP:** `POST/GET /mcp`
@@ -270,3 +275,5 @@ node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pine
 - `46da8e8` / `e18c9c0` / `92d6887` / `9f514ae` — Added 5 GHz Wi-Fi UDP sync bridge (`0.0.0.0:8089`), BLE Fast-Sync, 1-click PC-to-Clip 5 GHz Wi-Fi auto-link, and locked default Clip state to `IDLE` (Wi-Fi OFF) with auto-off 5 GHz Wi-Fi burst for large clips/backlogs.
 - `0aa8f2c` / `2e05066` — Fixed `transfer.py` `fast_fresh` (`start_file == "0001.opus"`), fixed local ASR silence warmup benchmark (`583.6 ms/s` realistic CPU score), and added I/O-safe poll yield before paste timeout.
 - `cc071b1` — Disabled `PineLinkTray.exe` automatic double-tap popup and restored Pine Box Desktop's original attached **`Clipboard history`** popup above the **`PINESPEAK / LIVE LINK`** pill.
+- `e14b9c6` / `a5ef9f1` — Added `HANDOFF.md`, mirrored ReSpeaker Clip bridge & SDK patches, and wired `C:\_tools\pineSpeak` local Windows repo → instant Spark SSH push + 20 s GitHub auto-sync timer.
+- `0dfb412` / `887cc70` / `0141e55` — Added **Nabu Voice PE Triple-Press PineLink Dictation Mode** (emerald LED ring, doubled dead-air VAD `~2.5 s` / `60 s` cap, 2nd-press immediate transcribe, `35 ms` PineLink pickup) and **Double-Click Word Spelling Learning** (Clipboard History inline fix + Whisper prompt + history backfill).

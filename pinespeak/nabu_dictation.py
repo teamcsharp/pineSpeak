@@ -8,6 +8,8 @@ import uuid
 from collections import deque
 from typing import Any
 
+from .adapters import format_dialogue
+
 
 class ExternalDictationRouter:
     """Routes Nabu (and other external voice box) dictations into history and the active PC.
@@ -167,6 +169,7 @@ class ExternalDictationRouter:
             return {"ok": False, "skipped": True, "reason": "empty_text"}
         if len(cleaned) > 100000:
             cleaned = cleaned[:100000]
+        cleaned = format_dialogue(cleaned) or cleaned
         if hasattr(self.store, "apply_saved_vocabulary"):
             cleaned = self.store.apply_saved_vocabulary(cleaned)
         clean_source = source if source in ("nabu", "live_link", "quick_clipboard") else "nabu"

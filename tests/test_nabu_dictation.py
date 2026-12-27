@@ -123,7 +123,7 @@ def test_nabu_ingest_saves_history_auto_tags_trace_and_routes_to_active_pc_once(
         assert p_desk2.status_code == 200
         items = p_desk2.json()["items"]
         assert len(items) == 1
-        assert items[0]["text"] == "check out this gbox media clip"
+        assert items[0]["text"] == "Check out this gbox media clip."
         assert items[0]["source"] == "nabu"
 
         # Polling again does NOT re-deliver (atomic single-injection guarantee)
@@ -140,7 +140,7 @@ def test_nabu_ingest_saves_history_auto_tags_trace_and_routes_to_active_pc_once(
         entry = hist["items"][0]
         assert entry["id"] == ing_data["history_id"]
         assert entry["source"] == "nabu"
-        assert entry["text"] == "check out this gbox media clip"
+        assert entry["text"] == "Check out this gbox media clip."
         assert set(entry["tags"]) == {"gbox", "media"}
 
         # Verify 3D Latency Profiler trace was recorded and accepts delivery timing!
@@ -212,14 +212,14 @@ def test_vocabulary_correction_updates_history_whisper_prompt_and_future_dictati
         assert vlist["rules"] == [{"wrong": "Naboo", "right": "Nabu"}]
         assert "Nabu" in vlist["prompt"]
 
-        # 4. Future dictations automatically rewrite "Naboo" -> "Nabu" on ingest!
+        # 4. Future dictations automatically rewrite "Naboo" -> "Nabu" on ingest (with dialogue formatting)!
         ing2 = client.post(
             f"{BASE}/dictations/ingest",
             headers=_auth("nabu-voice-tok"),
-            json={"text": "Hey naboo start dictation please", "source": "nabu", "inject": True},
+            json={"text": "hey naboo  start dictation please", "source": "nabu", "inject": True},
         )
         assert ing2.status_code == 200
-        assert ing2.json()["text"] == "Hey Nabu start dictation please"
+        assert ing2.json()["text"] == "Hey Nabu start dictation please."
 
         # 5. Active PC receives the already-corrected spelling for text-box injection
         poll = client.post(
@@ -228,9 +228,20 @@ def test_vocabulary_correction_updates_history_whisper_prompt_and_future_dictati
             json={"client_instance": "desktop_vocab_test_123456", "client_name": "DeskPC", "idle_seconds": 0.1, "after": 0},
         )
         assert poll.status_code == 200
-        assert poll.json()["items"][0]["text"] == "Hey Nabu start dictation please"
+        assert poll.json()["items"][0]["text"] == "Hey Nabu start dictation please."
 
         # 6. Deleting the correction removes it from rules
         d = client.delete(f"{BASE}/vocabulary/corrections/Naboo", headers=_auth("pinebox-pip-tok"))
         assert d.status_code == 200
         assert d.json()["rules"] == []
+
+
+def test_trace_upsert_preserves_earliest_sync_started_at(tmp_path):
+    store = Store(tmp_path / "trace_preserve.sqlite")
+    store.trace_upsert("00000000199999", recording_started_at=100.0, recording_stopped_at=125.0, sync_started_at=125.1)
+    # A duplicate follow-up sync 30s later must NOT overwrite sync_started_at
+    store.trace_upsert("00000000199999", sync_started_at=155.0, sync_completed_at=155.2, status="transcribing")
+    with store.connection() as db:
+        row = db.execute("SELECT sync_started_at, sync_completed_at FROM dictation_traces WHERE session_id='00000000199999'").fetchone()
+    assert row["sync_started_at"] == pytest.approx(125.1)
+    assert row["sync_completed_at"] == pytest.approx(155.2)

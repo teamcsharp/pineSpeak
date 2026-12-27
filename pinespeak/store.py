@@ -1171,7 +1171,12 @@ class Store:
                         vals,
                     )
                 elif clean:
-                    sets = ["updated_at=?"] + [f"{k}=?" for k in clean.keys()]
+                    # Preserve earliest start timestamps so duplicate/retry syncs never mask true latency
+                    preserve_first = {"recording_started_at", "recording_stopped_at", "sync_queued_at", "sync_started_at"}
+                    sets = ["updated_at=?"] + [
+                        f"{k}=COALESCE({k},?)" if k in preserve_first else f"{k}=?"
+                        for k in clean.keys()
+                    ]
                     vals = [now] + list(clean.values()) + [session_id]
                     db.execute("UPDATE dictation_traces SET " + ",".join(sets) + " WHERE session_id=?", vals)
         except Exception:

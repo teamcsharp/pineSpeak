@@ -92,6 +92,16 @@ deploy_changed() {
     log "Synced updated PineSpeak desktop files to Spark mirrors"
   fi
 
+  # 1b. Mirror server-side PineBox bridge (pinebox_pinespeak.py) if updated
+  if echo "$changed" | grep -qx 'integrations/pinebox_pinespeak.py'; then
+    for bridge_dir in "/home/ehm_eckx/PineStack" "/home/ehm_eckx/pinevoice-stack/spark-agent"; do
+      if [[ -d "$bridge_dir" ]]; then
+        cp -f "$REPO/integrations/pinebox_pinespeak.py" "$bridge_dir/pinebox_pinespeak.py"
+      fi
+    done
+    log "Synced pinebox_pinespeak.py bridge to PineStack & spark-agent"
+  fi
+
   # 2. Mirror ReSpeaker Clip bridge files if updated
   local respeaker_changed=0
   local tools_dir="/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/tests/tools"
@@ -138,6 +148,8 @@ mode="${1:---pull}"
 
 if [[ "$mode" == "--post-receive" ]]; then
   deploy_changed "${2:-}" "${3:-}"
+  # Refresh origin/main tracking ref asynchronously right after GitHub push lands
+  (sleep 3; git fetch origin main --quiet >/dev/null 2>&1 || true) >/dev/null 2>&1 &
   exit 0
 fi
 
