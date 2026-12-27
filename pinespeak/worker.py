@@ -506,32 +506,32 @@ class Worker:
                     try:
                         if local_entry is not None:
                             self.store.transition(job["id"],"transcribing")
-                            local_faster=worker_info["ms_per_audio_sec"]<=self.local_asr.spark_ms_per_sec*1.15
-                            if local_faster:
-                                head_start=min(2.0,max(0.75,duration*0.4 if duration>0 else 1.2))
-                                try:
-                                    await asyncio.wait_for(local_entry["done"].wait(),timeout=head_start)
-                                except asyncio.TimeoutError:
-                                    pass
-                            if local_entry["done"].is_set() and local_entry["result"] is not None:
+                            # True 0ms-overhead parallel race: start Spark GPU Whisper AND
+                            # local Handy Parakeet V3 simultaneously — whichever finishes first wins!
+                            t_spark=time.perf_counter()
+                            spark_task=asyncio.create_task(self.whisper.transcribe(path,lambda:None))
+                            local_task=asyncio.create_task(local_entry["done"].wait())
+                            done_tasks,pending_tasks=await asyncio.wait(
+                                [spark_task,local_task],return_when=asyncio.FIRST_COMPLETED
+                            )
+                            if local_task in done_tasks and local_entry["result"] is not None:
+                                for pt in pending_tasks:
+                                    pt.cancel()
                                 provider_result=local_entry["result"]
                                 used_model=provider_result["model"]
                             else:
-                                # Race local Handy/Parakeet vs Spark Whisper: fastest wins!
-                                t_spark=time.perf_counter()
-                                spark_task=asyncio.create_task(self.whisper.transcribe(path))
-                                local_task=asyncio.create_task(local_entry["done"].wait())
-                                done_tasks,pending_tasks=await asyncio.wait(
-                                    [spark_task,local_task],return_when=asyncio.FIRST_COMPLETED
-                                )
-                                for pt in pending_tasks:
-                                    pt.cancel()
-                                if local_task in done_tasks and local_entry["result"] is not None:
+                                try:
+                                    provider_result=await spark_task
+                                    for pt in pending_tasks:
+                                        pt.cancel()
+                                    self.local_asr.note_spark_speed((time.perf_counter()-t_spark)*1000.0,duration)
+                                except Exception:
+                                    # Spark errored: fall back to local Handy Parakeet if still running
+                                    await asyncio.wait_for(local_task,timeout=30.0)
+                                    if local_entry["result"] is None:
+                                        raise
                                     provider_result=local_entry["result"]
                                     used_model=provider_result["model"]
-                                else:
-                                    provider_result=await spark_task
-                                    self.local_asr.note_spark_speed((time.perf_counter()-t_spark)*1000.0,duration)
                         else:
                             t_spark=time.perf_counter()
                             provider_result=await self.whisper.transcribe(path,
