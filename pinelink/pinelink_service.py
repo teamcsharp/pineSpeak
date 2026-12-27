@@ -69,7 +69,7 @@ def load_config() -> dict[str, Any]:
         "pinespeak_url": os.environ.get("PINELINK_PINESPEAK_URL", "").strip().rstrip("/"),
         "pinespeak_token": os.environ.get("PINELINK_PINESPEAK_TOKEN", "").strip(),
         "standalone_live_link": os.environ.get("PINELINK_STANDALONE_LIVE_LINK", "1") != "0",
-        "auto_walkup_rtc": os.environ.get("PINELINK_AUTO_WALKUP_RTC", "1") != "0",
+        "auto_walkup_rtc": os.environ.get("PINELINK_AUTO_WALKUP_RTC", "0") == "1",
         "rtc_idle_pause_seconds": float(os.environ.get("PINELINK_RTC_IDLE_PAUSE", "45")),
         "silence_seconds": 1.5,
         "local_asr_enabled": os.environ.get("PINELINK_LOCAL_ASR", "1") != "0",
@@ -730,7 +730,7 @@ class PineLinkService:
         self.rtc_error: str | None = None
         self.rtc_cursor: int = 0
         self.rtc_silence: float = float(config.get("rtc_silence_seconds", 0.9))
-        self.auto_walkup_rtc: bool = bool(config.get("auto_walkup_rtc", True))
+        self.auto_walkup_rtc: bool = bool(config.get("auto_walkup_rtc", False))
         self.rtc_idle_pause_seconds: float = max(15.0, float(config.get("rtc_idle_pause_seconds", 45.0)))
         self._rtc_auto_started: bool = False
         self._rtc_manual_pause_until: float = 0.0
