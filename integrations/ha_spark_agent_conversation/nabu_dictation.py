@@ -33,6 +33,7 @@ NABU_BUTTON_ENTITY = "event.home_assistant_voice_09f8a8_button_press"
 NABU_SATELLITE_ENTITY = "assist_satellite.home_assistant_voice_09f8a8_assist_satellite"
 NABU_LED_ENTITY = "light.home_assistant_voice_09f8a8_led_ring"
 NABU_MUTE_ENTITY = "switch.home_assistant_voice_09f8a8_mute"
+NABU_PLAYER_ENTITY = "media_player.home_assistant_voice_09f8a8_media_player"
 NABU_VAD_SELECT_ENTITY = "select.home_assistant_voice_09f8a8_finished_speaking_detection"
 DEFAULT_NABU_DEVICE_ID = "a1bd33cc8ed13ad7fe50ef34d9e1955d"
 PINESPEAK_URL = "http://127.0.0.1:8179"
@@ -42,7 +43,8 @@ OUTBOX_RETRY_SECONDS = 5.0
 # Later than this the words go to history only: the user has moved on.
 OUTBOX_INSERT_SECONDS = 15.0
 DICTATION_LED_RGB = [34, 211, 138]  # PineLink emerald green
-DICTATION_LED_BRIGHTNESS = 180
+DICTATION_LED_BRIGHTNESS = 180  # at full volume; follows the volume down from there
+DICTATION_LED_MIN_BRIGHTNESS = 64  # about the dimmest the ring can show clearly
 # A press older than this is Home Assistant replaying the last one on reconnect.
 PRESS_FRESH_SECONDS = 5.0
 READY_CHECK_SECONDS = 1.0
@@ -98,6 +100,7 @@ class NabuDictationController:
         self._ready_streak = 0
         self._ready_task: asyncio.Task | None = None
         self._ready_wake = asyncio.Event()
+        self._led_wanted = DICTATION_LED_BRIGHTNESS
         self._led_resend = False
         # On-screen bubble: a turn starts when the button is pressed.
         self._activity_turn = 0
@@ -415,6 +418,24 @@ class NabuDictationController:
         green = [c * 255 / max(DICTATION_LED_RGB) for c in DICTATION_LED_RGB]
         return all(abs(a - b) < 30 for a, b in zip(shown, green))
 
+    def _led_brightness(self) -> int:
+        player = self.hass.states.get(NABU_PLAYER_ENTITY)
+        volume = player.attributes.get("volume_level") if player else None
+        if not isinstance(volume, (int, float)):
+            return self._led_wanted  # not reported right now: keep the last level
+        span = DICTATION_LED_BRIGHTNESS - DICTATION_LED_MIN_BRIGHTNESS
+        return round(DICTATION_LED_MIN_BRIGHTNESS + span * min(1.0, max(0.0, volume)))
+
+    def _led_level_is_off(self) -> bool:
+        """True once the dial has settled on a volume the ring does not show yet.
+
+        The speaker draws the volume on the same lights while the dial turns."""
+        wanted, before = self._led_brightness(), self._led_wanted
+        self._led_wanted = wanted
+        state = self.hass.states.get(NABU_LED_ENTITY)
+        shown = state.attributes.get("brightness") if state else None
+        return wanted == before and shown is not None and abs(shown - wanted) > 3
+
     async def _check_ready(self) -> str | None:
         """None when words spoken now would reach the text box, else what is missing."""
         if not self.enabled:
@@ -463,7 +484,8 @@ class NabuDictationController:
         if satellite is None or satellite.state != "idle":
             return  # the ring is showing listening, thinking or speaking
         green = self._led_is_green()
-        if ready and (self._led_resend or not green):
+        level_is_off = self._led_level_is_off()
+        if ready and (self._led_resend or not green or level_is_off):
             self._led_resend = False
             await self._set_led(True)
         elif not ready and green:
@@ -499,7 +521,7 @@ class NabuDictationController:
                     {
                         "entity_id": NABU_LED_ENTITY,
                         "rgb_color": DICTATION_LED_RGB,
-                        "brightness": DICTATION_LED_BRIGHTNESS,
+                        "brightness": self._led_brightness(),
                     },
                     blocking=False,
                 )

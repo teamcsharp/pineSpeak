@@ -293,6 +293,7 @@ node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pine
 ## Nabu green light and safekeeping (2026-12-28)
 
 - **Green ring = talk now, it lands in the text box.** `_ready_loop` in the HA component checks every second: dictation mode on, speaker connected and unmuted, `GET /nabu/ready` (PineSpeak up and in dictation mode, target PC polled within 3 s and not locked, GPU speech healthy). First failure drops green; two good checks bring it back. Never turn the ring green from anywhere else.
+- The ring's brightness follows the Nabu's volume (64 at silent to 180 at full, `_led_brightness`), applied once the dial settles.
 - Button entity states are the time of the last press and are replayed after every reconnect. `_is_new_press` ignores old ones; without it each HA restart flipped the mode.
 - Nabu audio waits in `/config/.pinespeak_nabu_outbox` until PineSpeak confirms the words. Late words go to history only.
 - Deploy PineSpeak before PineLink when a poll field is added: the request model forbids unknown fields.

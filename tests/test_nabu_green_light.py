@@ -160,3 +160,34 @@ def test_ready_route_follows_mode_pc_and_speech_engine(nabu_app, monkeypatch):  
         assert reason() is None
         client.post(api.BASE + "/dictations/poll", json={**poll, "can_insert": False}, headers=voice)
         assert reason() == "locked"
+
+
+def test_green_gets_dimmer_and_brighter_with_the_volume(controller_class):  # noqa: F811
+    mod = controller_class
+
+    async def main():
+        c = build(mod)
+        shown = []
+
+        async def led(on):
+            shown.append(c._led_brightness())
+            c.hass.states.set(mod.NABU_LED_ENTITY, "on", rgb_color=GREEN, brightness=shown[-1] - 1)
+        c._set_led = led
+
+        async def volume(*levels):
+            for level in levels:
+                c.hass.states.set(mod.NABU_PLAYER_ENTITY, "idle", volume_level=level)
+                await c.async_update_ready()
+        await volume(1.0, 1.0, 1.0)
+        assert shown == [180]
+        await volume(0.7, 0.5, 0.3)  # still turning: the speaker is drawing the volume
+        assert shown == [180]
+        await volume(0.3, 0.3, 0.3)
+        assert len(shown) == 2 and 64 < shown[1] < 120
+        await volume(0.0, 0.0)
+        assert shown[-1] == 64  # silent, but still visibly green
+        await volume(None, None)
+        assert len(shown) == 3  # an unknown volume changes nothing
+        await volume(1.0, 1.0)
+        assert shown[-1] == 180
+    asyncio.run(main())
