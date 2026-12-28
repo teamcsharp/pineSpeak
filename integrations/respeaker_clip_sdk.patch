@@ -1,5 +1,5 @@
 diff --git a/applications/clip/tests/clip/client.py b/applications/clip/tests/clip/client.py
-index 91d778b..73af375 100644
+index 91d778b..b6daa50 100644
 --- a/applications/clip/tests/clip/client.py
 +++ b/applications/clip/tests/clip/client.py
 @@ -50,6 +50,7 @@ DEVICE_NAME_FILTER = "Clip"
@@ -177,7 +177,16 @@ index 91d778b..73af375 100644
  
          if frame_type == FRAME_FILE_START:
              # FILE_START: type(1) + fn_len(1) + filename(N) + file_size(4)
-@@ -685,6 +789,11 @@ class ClipDevice:
+@@ -672,6 +776,8 @@ class ClipDevice:
+                 file_count = int.from_bytes(data[2 + sid_len:2 + sid_len + 4], 'little')
+                 if self._debug:
+                     print(f"[FileData] TRANSFER_DONE: {session_id} ({file_count} files)")
++                # pinespeak: live sync checks the device count before trusting a session.
++                self._pinespeak_transfer_done = (session_id, file_count)
+ 
+             self._transfer_complete = True
+ 
+@@ -685,6 +791,11 @@ class ClipDevice:
          if self._debug:
              print(f"[Audio Vis] Received {len(data)} bytes: {data[:13]}")
  
@@ -189,6 +198,14 @@ index 91d778b..73af375 100644
          if self._audio_vis_callback and self._loop:
              # Schedule the async callback as a task in the event loop
              try:
+@@ -713,6 +824,7 @@ class ClipDevice:
+             self._current_file_data.clear()
+             self._current_filename = None
+             self._current_file_total = 0
++            self._pinespeak_transfer_done = None
+             self._transfer_complete = False
+             self._canceled = False
+ 
 diff --git a/applications/clip/tests/clip/transfer.py b/applications/clip/tests/clip/transfer.py
 index 5fc498c..773687e 100644
 --- a/applications/clip/tests/clip/transfer.py
@@ -449,7 +466,7 @@ index 5fc498c..773687e 100644
          # Delete from device if requested, and only for a whole session
          # Note: In continuous mode, recording is still active so we should not delete
 diff --git a/applications/clip/tests/tools/clip-web.py b/applications/clip/tests/tools/clip-web.py
-index 0b59369..ca3d15d 100644
+index 0b59369..70cd907 100644
 --- a/applications/clip/tests/tools/clip-web.py
 +++ b/applications/clip/tests/tools/clip-web.py
 @@ -23,8 +23,8 @@ from clip import ClipDevice, ClipCommands, SessionSync
@@ -544,9 +561,11 @@ index 0b59369..ca3d15d 100644
  
  
  @app.post("/api/record/start")
-@@ -300,12 +335,30 @@ async def api_sync_session(session_id: str, req: SyncRequest = None):
+@@ -299,13 +334,45 @@ async def api_sync_session(session_id: str, req: SyncRequest = None):
+             except Exception:
                  pass
  
++    ordinary = 0
      try:
 -        result = await sync.sync(
 -            session_id, session_dir,
@@ -554,8 +573,19 @@ index 0b59369..ca3d15d 100644
 -            start_file=req.start_file,
 -            progress_callback=ws_progress,
 -        )
-+        result = None
-+        if _pinespeak_wifi_bridge.is_sta_reachable():
++        # pinespeak: a recording received while it was being made is already here.
++        result = await _pinespeak_live_sync.collect(session_id)
++        live = result is not None
++        resumed = None
++        ordinary = 0 if live else 1
++        _pinespeak_live_sync.ordinary += ordinary
++        if live:
++            asyncio.create_task(_pinespeak_live_sync.save_bookmarks(device, session_id, session_dir))
++        elif req.start_file in (None, "0001.opus"):
++            resumed = _pinespeak_live_sync.resume_point(session_dir)
++            if resumed:
++                req.start_file = resumed
++        if not live and _pinespeak_wifi_bridge.is_sta_reachable():
 +            try:
 +                result = await _pinespeak_wifi_bridge.download_session_udp(
 +                    session_id,
@@ -578,10 +608,21 @@ index 0b59369..ca3d15d 100644
 +            _elapsed_ms = (_t.perf_counter() - _t0) * 1000.0
 +            result.setdefault("transport", "ble")
 +            _pinespeak_wifi_bridge.note_ble_sync(_elapsed_ms)
++        if resumed and result.get("complete") is True:
++            result = _pinespeak_live_sync.whole_totals(result, session_dir)
  
          # Convert to OGG
          if result.get("file_count", 0) > 0:
-@@ -485,5 +538,31 @@ def main():
+@@ -320,6 +387,8 @@ async def api_sync_session(session_id: str, req: SyncRequest = None):
+         return {"ok": True, **result}
+     except Exception as e:
+         return {"ok": False, "error": str(e)}
++    finally:
++        _pinespeak_live_sync.ordinary -= ordinary
+ 
+ 
+ @app.delete("/api/sessions/{session_id}")
+@@ -485,5 +554,45 @@ def main():
      uvicorn.run(app, host=args.host, port=args.port, log_level="info")
  
  
@@ -589,7 +630,8 @@ index 0b59369..ca3d15d 100644
 +from pinespeak_rtc import install as _install_pinespeak_rtc
 +_pinespeak_rtc = _install_pinespeak_rtc(
 +    app, get_device,
-+    lambda: bool(_sync_progress_info.get("active") or (_sync_task and not _sync_task.done())))
++    lambda: bool(_sync_progress_info.get("active") or (_sync_task and not _sync_task.done())
++                 or _pinespeak_live_sync.active))
 +
 +# pinespeak: disconnect only the existing owned device; never connect at shutdown.
 +@app.on_event("shutdown")
@@ -610,6 +652,19 @@ index 0b59369..ca3d15d 100644
 +# pinespeak: 5 GHz Wi-Fi Router Mode + LAN UDP fast sync bridge.
 +from pinespeak_wifi_bridge import install as _install_pinespeak_wifi_bridge
 +_pinespeak_wifi_bridge = _install_pinespeak_wifi_bridge(app, get_device)
++
++# pinespeak: receive physical recordings while they are being made (firmware 1.0.1+).
++from pinespeak_live_sync import install as _install_pinespeak_live_sync
++
++
++def _pinespeak_session_dir(device, session_id):
++    name = (device.device_name or "Unknown_Device").replace(" ", "_")
++    return _recordings_dir / "".join(c for c in name if c.isalnum() or c in "_.-") / session_id
++
++
++_pinespeak_live_sync = _install_pinespeak_live_sync(
++    app, lambda: _device, _pinespeak_button_events, _pinespeak_session_dir, SessionSync,
++    lambda: bool(_sync_task and not _sync_task.done()))
 +
  if __name__ == "__main__":
      main()

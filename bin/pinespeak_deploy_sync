@@ -110,6 +110,7 @@ deploy_changed() {
     for pair in \
       "integrations/pinespeak_button_events.py:pinespeak_button_events.py" \
       "integrations/pinespeak_wifi_bridge.py:pinespeak_wifi_bridge.py" \
+      "integrations/pinespeak_live_sync.py:pinespeak_live_sync.py" \
       "integrations/clip_rtc_owner.py:pinespeak_rtc.py"; do
       local src="${pair%%:*}"
       local dst="${pair##*:}"

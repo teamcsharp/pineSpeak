@@ -1,3 +1,44 @@
+diff --git a/applications/clip/Kconfig b/applications/clip/Kconfig
+index a6de192..fefa335 100644
+--- a/applications/clip/Kconfig
++++ b/applications/clip/Kconfig
+@@ -23,7 +23,7 @@ source "subsys/logging/Kconfig.template.log_config"
+ 
+ config CLIP_NORMAL_BITRATE
+ 	int "Normal mode Opus bitrate (bps)"
+-	default 32000
++	default 24000
+ 
+ config CLIP_NORMAL_COMPLEXITY
+ 	int "Normal mode Opus complexity (0-10)"
+@@ -32,7 +32,7 @@ config CLIP_NORMAL_COMPLEXITY
+ 
+ config CLIP_ENHANCED_BITRATE
+ 	int "Enhanced mode Opus bitrate (bps)"
+-	default 32000
++	default 24000
+ 
+ config CLIP_ENHANCED_COMPLEXITY
+ 	int "Enhanced mode Opus complexity (0-10)"
+@@ -254,7 +254,7 @@ config CLIP_STORAGE_FILES_PER_GROUP
+ 
+ config CLIP_AUDIO_SEGMENT_DURATION_SYNC
+ 	int "Audio segment duration during sync (seconds)"
+-	range 10 600
++	range 2 600
+ 	default 60
+ 
+ config CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC
+diff --git a/applications/clip/VERSION b/applications/clip/VERSION
+index b52a931..0973ac1 100644
+--- a/applications/clip/VERSION
++++ b/applications/clip/VERSION
+@@ -1,4 +1,4 @@
+ VERSION_MAJOR = 1
+ VERSION_MINOR = 0
+-PATCHLEVEL = 0
++PATCHLEVEL = 1
+ VERSION_TWEAK = 0
 diff --git a/applications/clip/include/ble.h b/applications/clip/include/ble.h
 index d9259e2..fc3e447 100644
 --- a/applications/clip/include/ble.h
@@ -27,6 +68,19 @@ index d2d4ba6..106e750 100644
      CLIP_EVENT_COUNT,
  };
  
+diff --git a/applications/clip/prj.conf b/applications/clip/prj.conf
+index 1e8c660..3267384 100644
+--- a/applications/clip/prj.conf
++++ b/applications/clip/prj.conf
+@@ -297,7 +297,7 @@ CONFIG_CLIP_AUDIO_THREAD_PRIORITY=0
+ # Use CLIP_AUDIO_SEGMENT_DURATION_SYNC and CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC
+ # from Kconfig to set these values (default: 60s and 300s)
+ # =============================================================================
+-CONFIG_CLIP_AUDIO_SEGMENT_DURATION_SYNC=60
++CONFIG_CLIP_AUDIO_SEGMENT_DURATION_SYNC=3
+ CONFIG_CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC=300
+ 
+ CONFIG_CLIP_STORAGE_FILES_PER_GROUP=100
 diff --git a/applications/clip/src/ble.c b/applications/clip/src/ble.c
 index 3436e6a..f9370d1 100644
 --- a/applications/clip/src/ble.c
@@ -236,6 +290,43 @@ index 220dbc8..32b7d02 100644
  
          if (result == CLIP_EVENT_OK && next != TRANS_SAME) {
              /* Sanity check: warn if state leaves RECORDING while audio active */
+diff --git a/applications/clip/src/transfer.c b/applications/clip/src/transfer.c
+index 8fa0e25..4efbbb8 100644
+--- a/applications/clip/src/transfer.c
++++ b/applications/clip/src/transfer.c
+@@ -1044,6 +1044,7 @@ static int transfer_next_file(void)
+         if (fs_stat(filepath, &entry) != 0) {
+             /* File doesn't exist yet - wait for it (recording in progress) */
+             int wait_count = 0;
++            int stopped_checks = 0;
+             while (wait_count < 600) {  /* Wait up to 5 minutes (600 * 500ms) */
+                 /* Check if file appeared */
+                 if (fs_stat(filepath, &entry) == 0) {
+@@ -1052,7 +1053,13 @@ static int transfer_next_file(void)
+                 }
+ 
+                 /* Check if recording stopped - if so, no more files coming */
+-                if (!audio_is_recording() && wait_count > 4) {
++                /* The audio thread clears recording_active only after the last
++                 * segment was created, so once it is clear the file list is
++                 * final: one short re-check is enough. */
++                bool still_recording = audio_is_recording();
++                if (still_recording) {
++                    stopped_checks = 0;
++                } else if (stopped_checks++ >= 1) {
+                     /* Check if next file exists (skip missing files) */
+                     uint32_t next_num = file_num + 1;
+                     char next_name[16];
+@@ -1088,7 +1095,8 @@ static int transfer_next_file(void)
+                 /* Wait for file closed signal with timeout */
+                 struct k_sem *file_closed_sem = storage_get_file_closed_sem();
+                 if (file_closed_sem &&
+-                    k_sem_take(file_closed_sem, K_MSEC(500)) == 0) {
++                    k_sem_take(file_closed_sem,
++                               still_recording ? K_MSEC(500) : K_MSEC(60)) == 0) {
+                     /* File closed signal received, check if it's our file */
+                     if (fs_stat(filepath, &entry) == 0) {
+                         LOG_INF("File ready: %s", current_transfer.current_file);
 diff --git a/docs/protocol/events.md b/docs/protocol/events.md
 index a1bc178..42e54e8 100644
 --- a/docs/protocol/events.md

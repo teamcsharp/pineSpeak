@@ -31,7 +31,7 @@ The user wears a **ReSpeaker Clip pendant** (`Clip B1FB`) day-to-day across mult
 ```mermaid
 flowchart TB
     subgraph Hardware["Wearable Hardware"]
-        Clip["ReSpeaker Clip B1FB (nRF5340, fw v1.0.0)<br/>BLE MAC F9:6B:1C:0B:81:12<br/>5 GHz Wi-Fi: TacoNet (saved in flash, OFF in IDLE)"]
+        Clip["ReSpeaker Clip B1FB (nRF5340, fw v1.0.1)<br/>BLE MAC F9:6B:1C:0B:81:12<br/>5 GHz Wi-Fi: TacoNet (saved in flash, OFF in IDLE)"]
     end
 
     subgraph Spark["Spark Server — lilspark (ARM64 Linux, 10.89.1.246)"]
@@ -124,7 +124,7 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
 
 ## 4. Hardware Realities & Hard-Won Constraints (Do Not Violate!)
 
-### A. ReSpeaker Clip (`Clip B1FB`, MAC `F9:6B:1C:0B:81:12`, Firmware `v1.0.0`)
+### A. ReSpeaker Clip (`Clip B1FB`, MAC `F9:6B:1C:0B:81:12`, Firmware `v1.0.1`)
 1. **Single BLE Bond Only (`CONFIG_BT_MAX_PAIRED=1`, `CONFIG_BT_MAX_CONN=1`):** The Clip can only bond and connect to **one** Bluetooth host at a time. Spark (`lilspark`) is the sole BLE owner via `respeaker.service`. Never open a second BLE connection from another daemon or PC while Spark holds the bond.
 2. **Do NOT Force `LE 2M` PHY on Spark:** Tested live via `hcitool cmd 0x08 0x0032` — at `-74` to `-84 dBm` through household walls, `LE 2M` drops the BLE link immediately (`Not connected`). Keep `LE 1M` PHY (510-byte MTU).
 3. **Wi-Fi vs Recording Hardware RAM Sharing (`button.c:174-203`):**
@@ -135,6 +135,13 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
    - **Large clips (`>= 120 KB`) or multi-clip backlogs (`>= 2` queued syncs, e.g. returning home):** `pinespeak/worker.py` automatically wakes Clip's saved 5 GHz router network (`TacoNet` → `10.89.1.192:8089`), transfers over LAN UDP (`0x01`/`0x10`/`0x11`/`0x12` with per-frame + full-file CRC32), and **immediately turns Wi-Fi OFF (`AT+WIFI=off`) in `finally:`** once no queued syncs remain.
    - **Why Wi-Fi isn't used for short 2–10 s clips:** Clip's Wi-Fi STA handshake takes ~12–18 s from cold OFF (`IDLE` → `WIFI_SYNC`), whereas transferring a 10–25 KB clip over BLE takes ~3–7 s. So BLE is genuinely faster for short clips, while auto-off 5 GHz Wi-Fi burst is vastly faster for large clips & backlogs.
    - **1-Click PC-to-Clip 5 GHz Auto-Link:** `POST http://127.0.0.1:8189/wifi/auto-join` reads the PC's currently connected Wi-Fi SSID and saved WPA2 key in memory via `netsh wlan show profile name="..." key=clear`, forwards it to Spark's `/api/v1/pinespeak/wifi/join`, saves it on Clip flash, and never persists, logs, or returns the password.
+
+5. **Live sync: the recording arrives while it is being made (firmware `1.0.1`, 2026-12-27).**
+   - The firmware closes a file every 3 s while it is being downloaded (`CONFIG_CLIP_AUDIO_SEGMENT_DURATION_SYNC=3`), records at 24 kbps, and ends a live transfer promptly after the last file. Stock 1.0.0 used 60 s files, so nothing was sent until recording stopped.
+   - `integrations/pinespeak_live_sync.py` (in the Clip owner, `respeaker.service`) starts the download at `recording.started`. It hands the result to `/api/sync` only when the Clip's own final file count matches a gapless set. Otherwise the ordinary download runs and resumes from what arrived. The Clip keeps the full recording either way.
+   - It only runs on firmware `>= 1.0.1`. `worker.py` skips the Wi-Fi burst for a recording that is arriving live, because Wi-Fi would cut it off.
+   - **Reflashing is over USB in the charging dock, not Bluetooth.** The dock is on the Windows PC. Send `AT+USB=on` over BLE and the Clip appears as `2886:0069` (COM11); `clip.dfu.exe --port COM11 --list` puts it into recovery (`2886:8069`, COM9); then `clip.dfu.exe --bootloader --port COM9 --timeout 60 <zip>`. Takes about 90 s and keeps the bond and recordings. Never use `--erase-settings` or `--erase-sd`.
+   - Packages: `%LOCALAPPDATA%\PineSpeak\firmware-update\clip-live-sync-1.0.1-ota.zip` (current) and `clip-idle-history-production-ota.zip` (1.0.0, known-good fallback).
 
 ### B. User UI & Double-Tap Contract
 - **Hardware double-tap MUST open ONLY Pine Box Desktop's original `Clipboard history` popup attached directly above the `PINESPEAK / LIVE LINK` activity pill (`pinespeak-activity.html`).**
@@ -162,13 +169,15 @@ From live `dictation_traces` (SQLite schema v7, 145 active recordings / 151 trac
 | **Event Delivery (Spark → PC)** | `~0.02 – 0.06 s` | `~0.02 – 0.05 s` | Direct `:8179` fast-path + 50 ms polling |
 | **Win32 Probe + Ctrl+V Paste** | `0.13 – 0.31 s` | `0.13 – 0.18 s` | Persistent compiled C# daemon (`live-input.exe --daemon`) |
 
+The BLE row above predates live sync (section 4.A.5). Replace it once enough 1.0.1 recordings have been measured.
+
 ### Remaining Future Hardware / Firmware Opportunities (Optional)
 
 1. **True Sub-Second (`< 1 s`) Everyday Clip Pendant Dictation:**
    - Note: The **desk Nabu Voice PE** ALREADY achieves sub-second (`~0.35–0.50 s`) dictation over Wi-Fi via 2nd-press immediate transcribe!
    - For the **wearable ReSpeaker Clip** over BLE (`LE 1M`, ~3 KB/s through walls), breaking past the `~3–7 s` BLE floor on short clips requires either:
      - **(a) Live Audio Streaming During Speech (`AT+RTC`):** Audio arrives during speech (`~0 ms` post-speech transfer); scaffolding exists in `pinespeak/live_link.py`, `integrations/clip_rtc_owner.py`, and `pinelink/pinelink_service.py` (`auto_walkup_rtc`).
-     - **(b) Custom Firmware Lower Opus Bitrate (`32 kbps` → `16 kbps`):** Halves Clip file size (`4 KB/s` → `2 KB/s`), cutting BLE sync time in half.
+     - **(b) Lower Opus bitrate:** done at 24 kbps in firmware 1.0.1. On 14 recordings (586 words) 24 kbps changed 4 words and 16 kbps changed 11, so do not go lower.
 2. **Windows GPU ONNX Acceleration (`onnxruntime-directml`):**
    - Installing `onnxruntime-directml` in `%LOCALAPPDATA%\PineLink\vendor` lets Handy Parakeet V3 run on Windows GPUs (`~30–60 ms/audio-sec`) instead of `CPUExecutionProvider` (`~316–583 ms/audio-sec`).
 

@@ -41,6 +41,7 @@ class ButtonEvents:
         self.revoked_leases = {}
         self.history_gesture_supported = False
         self._last_double_tap_at = 0.0
+        self.listener = None
 
     @staticmethod
     def session(value):
@@ -116,6 +117,11 @@ class ButtonEvents:
         if state is not None:
             event["state"] = state
         self.events.append(event)
+        if self.listener is not None:
+            try:
+                self.listener(event)
+            except Exception:
+                self.error("listener_failed")
 
     def source_for(self, sid):
         now = self.clock()

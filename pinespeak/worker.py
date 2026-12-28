@@ -599,7 +599,8 @@ class Worker:
                             ).fetchone()
                             if tr and tr["recording_started_at"] and tr["recording_stopped_at"]:
                                 rec_dur_s=max(0.0,float(tr["recording_stopped_at"])-float(tr["recording_started_at"]))
-                    if sess_size>=120000 or rec_dur_s>=22.0 or queued_syncs>=2:
+                    # Wi-Fi would cut off a recording that already arrived while it was made.
+                    if (sess_size>=120000 or rec_dur_s>=22.0 or queued_syncs>=2) and not await self.clip.receiving_live(job["session_id"]):
                         try:
                             ws=await self.clip.request("GET","/api/wifi/status")
                             if ws.get("router_configured") and not ws.get("sta_up"):
