@@ -238,3 +238,39 @@ def test_gesture_followed_by_recording_before_poll_does_not_open_history(tmp_pat
             await link.close()
             await live.close()
     asyncio.run(scenario())
+
+
+def test_held_event_request_returns_gesture_immediately_and_rechecks_ownership(tmp_path):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        try:
+            lease = (await link.start("pinebox", "history-test-computer"))["id"]
+            after = link.events(lease, "pinebox", 0)["next_cursor"]
+            # Without wait the response contract is unchanged.
+            assert "long_poll" not in await link.wait_events(lease, "pinebox", after)
+            empty = await link.wait_events(lease, "pinebox", after, .05)
+            assert empty["items"] == [] and empty["long_poll"] is True and empty["held_seconds"] >= .04
+
+            held = [asyncio.create_task(link.wait_events(lease, "pinebox", after, 5)) for _ in range(2)]
+            await asyncio.sleep(.05)
+            assert not any(task.done() for task in held)
+            device.event_callback(RAW)
+            await link.poll(link.current)
+            for page in await asyncio.wait_for(asyncio.gather(*held), 1):
+                assert [e["event"] for e in page["items"]] == ["history.requested"]
+                assert page["next_cursor"] > after and page["held_seconds"] < 4
+                after_gesture = page["next_cursor"]
+
+            # Another client cannot hold a request on this private lease.
+            with pytest.raises(PermissionError):
+                await link.wait_events(lease, "another-client", after_gesture, 5)
+
+            # Disabling releases the request instead of leaving it hanging.
+            closing = asyncio.create_task(link.wait_events(lease, "pinebox", after_gesture, 5))
+            await asyncio.sleep(.05)
+            await link.stop(lease, "pinebox")
+            assert (await asyncio.wait_for(closing, 1))["closed"] is True
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())

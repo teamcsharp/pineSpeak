@@ -215,3 +215,28 @@ Clip owner. Ten in-memory DFU tests passed on each host before upload. Offline
 package validation checked member paths and CRCs, manifest sizes, MCUboot
 headers and application size limits. This preparation did not send device
 commands; the actual installation above occurred only after approval.
+
+## Tap-to-popup latency
+
+The desktop keeps this path warm so a double-tap does not wait on polling, a
+window launch or a network request:
+
+- `GET /button-link/{lease}/events?after=N&wait=S` (S up to 5 seconds) holds an
+  empty response and answers as soon as an event is observed. Responses to a
+  held request add `long_poll` and `held_seconds`. Clients that omit `wait` see
+  the original behavior, and a desktop talking to an older server falls back to
+  50 ms polling. Only an idle desktop holds requests; recordings and receipts
+  keep short polling. Heartbeats alone renew the lease.
+- Pine Box keeps one hidden, loaded spare window. It is built while the current
+  popup is showing. Dismissal still destroys the visible window, except that it
+  stays hidden (10 seconds at most) while its replacement is still loading.
+- The newest history page is cached in memory, never on disk, and refreshed
+  every 20 seconds, after a dictation finishes, and on every open. Deleting,
+  tagging or correcting an entry discards it.
+- PineLink and the Pine Box main process raise themselves to Above Normal.
+  Task Scheduler starts both Below Normal, which starved them on a busy PC.
+  Local speech recognition stays Below Normal.
+
+Do not run `tests/test_live_link.cjs` on a PC with PineLink running unless
+`PINELINK_URL` points at an unused port (for example `http://127.0.0.1:9`).
+Otherwise the install tests send start requests to the live service.

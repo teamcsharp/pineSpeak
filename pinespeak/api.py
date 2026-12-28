@@ -899,9 +899,10 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             live_failure(exc)
 
     @app.get(BASE+"/button-link/{lease_id}/events")
-    async def button_events(lease_id:str,after:int=Query(0,ge=0),client=read):
+    async def button_events(lease_id:str,after:int=Query(0,ge=0),
+                            wait:float=Query(0,ge=0,le=5,allow_inf_nan=False),client=read):
         try:
-            return button.events(lease_id,button_owner(client),after)
+            return await button.wait_events(lease_id,button_owner(client),after,wait)
         except (LiveError,PermissionError,KeyError) as exc:
             live_failure(exc)
 

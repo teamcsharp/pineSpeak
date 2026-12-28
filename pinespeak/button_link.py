@@ -28,6 +28,7 @@ class ButtonLink:
     MAX_EVENTS = 256
     HISTORY_GESTURE_SECONDS = 5
     MAX_EVENT_BYTES = 1024 * 1024
+    MAX_EVENT_WAIT_SECONDS = 5
     ROUTING_EVENTS = {"recording.started", "recording.stopped", "recording.paused", "recording.resumed",
                       "processing", "capture.pending", "recording.failed", "recording.silence", "transcript.final", "history.requested"}
 
@@ -178,6 +179,10 @@ class ButtonLink:
         s["cursor"] += 1
         s["events"].append({"id": s["cursor"], "event": event, "payload": payload, "_size": size,
                             "_routing_generation": s["routing_generation"]})
+        # Release every long-polling client of this lease immediately.
+        signal = s.pop("_signal", None)
+        if signal is not None:
+            signal.set()
         if event == "history.requested":
             age = max(0, time.time() - payload["requested_at"])
             s["events"][-1]["_expires_monotonic"] = time.monotonic() + max(0, self.HISTORY_GESTURE_SECONDS - age)
@@ -499,6 +504,26 @@ class ButtonLink:
                 "server_time": time.time(),
                 "retained_segments": self.retained_segments(s) if s["state"] == "waiting" else [],
                 "continuity_pending": sum(bool(item.get("continuity")) for item in s["pending"].values())}
+
+    async def wait_events(self, lease_id, actor, after, wait=0):
+        """Return the next event page, holding an empty one for up to wait seconds.
+
+        A held request delivers a gesture as soon as it is observed instead of on
+        the client's next poll. Ownership is checked again after the hold, and the
+        lease expiry is unaffected: only heartbeats renew it.
+        """
+        page = self.events(lease_id, actor, after)
+        if not wait > 0:
+            return page
+        started = time.monotonic()
+        if not page["items"] and not page["closed"] and page["next_cursor"] <= after:
+            signal = self.owned(lease_id, actor).setdefault("_signal", asyncio.Event())
+            try:
+                await asyncio.wait_for(signal.wait(), min(wait, self.MAX_EVENT_WAIT_SECONDS))
+            except asyncio.TimeoutError:
+                pass
+            page = self.events(lease_id, actor, after)
+        return {**page, "long_poll": True, "held_seconds": time.monotonic() - started}
 
     def known_recording_ids(self):
         with self.worker.store.connection() as db:

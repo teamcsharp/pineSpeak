@@ -176,6 +176,8 @@ if ($SystemService) {
     -RestartCount 999 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -MultipleInstances IgnoreNew
+  # Task Scheduler defaults to 7 (Below Normal CPU, low I/O), which starves taps.
+  $Settings.Priority = 4
   $Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 
   Register-ScheduledTask `

@@ -944,6 +944,11 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    // Native may reopen for a new hardware gesture before an earlier dismiss
    // IPC reply arrives. That newer state owns both visibility and loading.
    if(supersedesDismiss){historyDismissSequence++;historyDismissPending=false;historyTransition=false;}
+   // The desktop supplies its newest page so rows are ready before the refresh.
+   // A panel already in use keeps its own rows, filter and scroll position.
+   if(!wasOpen&&!historyQuery&&value.page&&Array.isArray(value.page.items)&&historyRowsKey(historyRows)!==historyRowsKey(value.page.items)){
+     historyRows=value.page.items;historyTotal=Math.max(0,Number(value.page.total)||0);historyOffset=0;renderHistory();
+   }
    historyVisible(value.open);
    if(value.open&&(!wasOpen||supersedesDismiss)&&!historyTransition){historyOffset=0;historyList.scrollTop=0;loadHistory(0,historyRows.length>0);}
  });

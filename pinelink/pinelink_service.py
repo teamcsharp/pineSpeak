@@ -2459,7 +2459,28 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def raise_process_priority() -> bool:
+    """Keep the button-to-desktop relay responsive while the PC is saturated.
+
+    Task Scheduler starts tasks Below Normal by default, so a busy desktop starved
+    this relay. It uses almost no CPU; the ASR subprocess stays Below Normal.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetPriorityClass.restype = wintypes.BOOL
+        return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x00008000))
+    except Exception:
+        return False
+
+
 def main() -> int:
+    raise_process_priority()
     log_dir = pinelink_data_dir()
     log_file = log_dir / "pinelink.log"
     handlers: list[logging.Handler] = [logging.FileHandler(log_file, encoding="utf-8")]

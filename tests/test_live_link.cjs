@@ -2265,3 +2265,80 @@ test('duplicate hardware double-tap bounce within 750ms does not open-and-close 
   assert.equal(claims,1);assert.equal(starts,2);assert.equal(link.enabled,true);assert.equal(link.state,'armed');
   link.closeHistoryWake();
 });
+
+test('idle button polling is held by the server and excludes held time from gesture age',async()=>{
+  const f=fixture(),opened=[];f.native.universalButtonPaste=true;
+  f.link.eventWaitSeconds=2;f.link.onHistory=()=>{opened.push(1);return {open:true};};
+  let delay=null;const schedule=f.link.schedule;f.link.schedule=(cb,ms)=>{delay=ms;return schedule(cb,ms);};
+  await f.link.setLiveSpeakEnabled(true);
+  const gesture=id=>({id,event:'history.requested',payload:{source:'device_double_tap',requested_at:100,gesture_id:'a'.repeat(32)+':'+id}});
+  // A server without support answers at once and keeps the ordinary cadence.
+  f.responses.push({items:[],next_cursor:0,state:'armed',closed:false,server_time:100});
+  await f.link.tick();assert.match(f.gets.at(-1),/&wait=2$/);assert.equal(delay,50);
+  // Held for 4.9 seconds, delivered with a 0.2 second old gesture: still fresh.
+  const get=f.link.get;f.link.get=async route=>{const result=await get(route);f.advance(4900);return result;};
+  f.responses.push({items:[gesture(1)],next_cursor:1,state:'armed',closed:false,server_time:100.2,long_poll:true,held_seconds:4.9});
+  await f.link.tick();assert.equal(opened.length,1);assert.equal(delay,5);
+  // Real transport delay still makes a gesture stale.
+  f.responses.push({items:[{...gesture(2),payload:{...gesture(2).payload,requested_at:102}}],next_cursor:2,state:'armed',closed:false,server_time:102.2,long_poll:true,held_seconds:0});
+  await f.link.tick();assert.equal(opened.length,1);
+  // An active recording needs focus observations, so it is never held.
+  f.link.targets.set('sd',{at:f.link.clock(),seenAt:f.link.clock(),recording:true,order:3});f.link.buttonActive=true;
+  await f.link.tick();assert.doesNotMatch(f.gets.at(-1),/wait=/);
+  await f.link.stop();
+});
+
+test('prewarmed history opens in a loaded hidden window with cached rows, then renews it',async()=>{
+  const page={items:[{id:'recording:one'}],total:1,limit:30,offset:0},ready=[];let reads=0;
+  const f=activityHarness({prewarm:true,onWindowReady:win=>ready.push(win),deleteHistory:async()=>({deleted:true}),
+    getHistory:async()=>{reads++;return page;},state:{enabled:true,state:'armed',mode:'button',activity_visible:false,capture_generation:0}});
+  const run=async()=>{const due=[...f.timers];f.timers.clear();for(const [,callback]of due)callback();for(let i=0;i<8;i++)await Promise.resolve();};
+  const states=win=>win.sent.filter(x=>x[0]==='pinespeak:activity-history-state').map(x=>x[1]);
+  f.Window.prototype.getNativeWindowHandle=()=>1;
+  try{
+    assert.equal(f.instances.length,0);await run();
+    const warm=f.instances[0];assert.equal(f.instances.length,1);assert.equal(warm.shows,0);assert.equal(reads,1);
+    warm.webContents.emit('did-finish-load');assert.deepEqual(ready,[warm]);assert.equal(warm.shows,0);
+    assert.deepEqual(states(warm).at(-1),{open:false,page});
+    // Quiet status updates must neither show nor recycle the spare window.
+    f.update({enabled:true,state:'armed',mode:'button',activity_visible:false,capture_generation:0});
+    assert.equal(warm.dead,undefined);assert.equal(warm.shows,0);
+    const event={sender:warm.webContents,senderFrame:warm.webContents.mainFrame};
+    assert.equal(f.handlers['pinespeak:activity-status'](event).state,'armed');
+    assert.throws(()=>f.handlers['pinespeak:activity-history-open'](event),/belongs to/);
+    f.widget.toggleHistory(null,()=>true);
+    assert.equal(f.instances.length,1);assert.equal(warm.shows>0,true);assert.deepEqual(states(warm).at(-1),{open:true,page});
+    // The next spare is ready before this window is dismissed and destroyed.
+    await run();const next=f.instances[1];assert.equal(f.instances.length,2);assert.equal(next.shows,0);
+    next.webContents.emit('did-finish-load');assert.deepEqual(states(next).at(-1),{open:false,page});
+    assert.equal(warm.hidden,false);
+    // Deleted entries never return from the cached page.
+    await f.handlers['pinespeak:activity-history-delete'](event,'recording:one');
+    f.widget.toggleHistory(null,()=>true);
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(warm.dead,true);
+    f.widget.toggleHistory(null,()=>true);
+    assert.equal(f.instances.length,2);assert.equal(next.shows>0,true);assert.deepEqual(states(next).at(-1),{open:true});
+  }finally{f.widget.destroy();}
+  assert.equal(f.timers.size,0);assert.equal(f.instances.at(-1).dead,true);
+});
+
+test('a quick re-tap reuses the hidden window only until its replacement has loaded',async()=>{
+  const f=activityHarness({prewarm:true,state:{enabled:true,state:'armed',mode:'button',activity_visible:false,capture_generation:0}});
+  f.Window.prototype.getNativeWindowHandle=()=>1;
+  const run=()=>{const due=[...f.timers.values()];f.timers.clear();for(const callback of due)callback();};
+  const tap=()=>f.widget.toggleHistory(null,()=>true),settle=()=>new Promise(resolve=>setImmediate(resolve));
+  try{
+    run();const first=f.instances[0];first.webContents.emit('did-finish-load');
+    tap();run();const next=f.instances[1];assert.equal(f.instances.length,2);
+    tap();await settle();assert.equal(first.hidden,true);assert.equal(first.dead,undefined);
+    // The replacement is still loading: the loaded window comes straight back.
+    tap();assert.equal(first.hidden,false);assert.equal(next.shows,0);
+    assert.equal(first.sent.filter(x=>x[0]==='pinespeak:activity-history-state').at(-1)[1].open,true);
+    // Once loaded, the replacement takes over and the dismissed window is destroyed.
+    tap();await settle();next.webContents.emit('did-finish-load');
+    assert.equal(first.dead,true);assert.equal(next.dead,undefined);assert.equal(next.shows,0);
+    tap();assert.equal(next.shows>0,true);
+    // A replacement that never loads cannot keep a dismissed window alive.
+    run();tap();await settle();assert.equal(next.dead,undefined);run();assert.equal(next.dead,true);
+  }finally{f.widget.destroy();}
+});

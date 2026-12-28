@@ -215,7 +215,8 @@ function silenceValue(value,fallback=false){
   throw Error('Choose a silence delay from 0.02 to 4 seconds.');
 }
 class LiveLink {
-  constructor({get,post,native,clipboard,notify=()=>{},onTarget=()=>{},onHistory=null,onRecordingStarted=null,diagnostic=()=>{},clientInstance=crypto.randomUUID(),historyWake=false,rememberHistory=null,getIdleSeconds=null,readSilence=()=>1.5,writeSilence=()=>{},clock=()=>Date.now(),schedule=setTimeout,cancel=clearTimeout}) {
+  constructor({get,post,native,clipboard,notify=()=>{},onTarget=()=>{},onHistory=null,onRecordingStarted=null,diagnostic=()=>{},clientInstance=crypto.randomUUID(),historyWake=false,rememberHistory=null,getIdleSeconds=null,readSilence=()=>1.5,writeSilence=()=>{},clock=()=>Date.now(),schedule=setTimeout,cancel=clearTimeout,eventWaitSeconds=0}) {
+    this.eventWaitSeconds=eventWaitSeconds;this.eventLongPoll=false;
     Object.assign(this,{get,post,native,clipboard,notify,onTarget,onHistory,onRecordingStarted,diagnostic,getIdleSeconds,writeSilence,clock,schedule,cancel});
     try{this.silenceSeconds=silenceValue(readSilence(),true);}catch{this.silenceSeconds=1.5;}this.settingsChain=Promise.resolve();
     this.enabled=false;this.finishing=false;this.mode=null;this.state='disabled';this.reason='';this.progress='';this.copied=false;this.focusCode='';this.focusReason='';
@@ -389,7 +390,7 @@ class LiveLink {
       this.emit();this.queueTick(turn);return this.status();
     }catch(error){if(turn===this.epoch){this.enabled=false;this.mode=mode==='button'?'button':null;this.state='error';this.reason=String(error.message||'Capture could not start.');this.progress='';this.emit();}throw error;}
   }
-  queueTick(turn){this.cancel(this.timer);const delay=this.mode==='button'?(this.native?.universalButtonPaste===true?50:150):(this.mode==='live'&&this.native?.universalButtonPaste===true?45:300);this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},delay);}
+  queueTick(turn){this.cancel(this.timer);const delay=this.mode==='button'?(this.eventLongPoll?5:this.native?.universalButtonPaste===true?50:150):(this.mode==='live'&&this.native?.universalButtonPaste===true?45:300);this.timer=this.schedule(()=>{this.tick(turn).catch(()=>{});},delay);}
   async stop(reason='Live link disabled',options={}){
     ++this.epoch;this.native.cancel?.();const endpoint=this.mode==='button'?BUTTON_BASE:BASE,lease=this.lease;this.lease=null;this.enabled=false;this.reset();this.mode=null;this.state='disabled';this.reason=reason;this.progress='';this.emit();
     if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(250);
@@ -758,7 +759,7 @@ class LiveLink {
   }
   async tickButton(turn){
     if(turn!==this.epoch||!this.enabled||this.busyTurn===turn)return;
-    this.busyTurn=turn;
+    this.busyTurn=turn;this.eventLongPoll=false;
     try{
       this.renewButtonLease(turn).catch(()=>{});
       if(turn!==this.epoch||!this.enabled)return;
@@ -766,9 +767,18 @@ class LiveLink {
       const before=fastIdle?null:await this.probeFocus();
       if(turn!==this.epoch||!this.enabled)return;
       if(!fastIdle)this.observeButtonFocus(before);
-      const requestedAt=this.clock();
-      const events=await this.get(BUTTON_BASE+'/'+this.lease+'/events?after='+this.cursor);
+      let requestedAt=this.clock();
+      // While idle, let the server hold the request and answer the moment the
+      // button is tapped. Receipts and recordings keep the short-poll cadence.
+      const hold=fastIdle&&this.eventWaitSeconds>0&&!this.buttonReceiptUntil;
+      const events=await this.get(BUTTON_BASE+'/'+this.lease+'/events?after='+this.cursor+(hold?'&wait='+this.eventWaitSeconds:''));
       if(turn!==this.epoch||!this.enabled)return;
+      if(hold&&events.long_poll===true){
+        this.eventLongPoll=true;
+        // Time held by the server is not transport delay or gesture age.
+        const held=Number(events.held_seconds)*1000;
+        if(Number.isFinite(held)&&held>0)requestedAt=Math.min(this.clock(),requestedAt+held);
+      }
       if(events.closed||events.state==='closed'||(events.items||[]).some(event=>event.event==='error'))throw Object.assign(Error('Physical-button link closed.'),{terminal:true,reason:events.reason});
       this.buttonPollFailedAt=null;
       const serverTime=Number(events.server_time),items=events.items||[];
@@ -1049,7 +1059,7 @@ function createWidget(options){
   // Electron's screen export may be a lazy native-module getter. Do not even
   // read it, subscribe to it, or construct BrowserWindow until app is ready.
   const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,onSyncHistory,getTags,saveTags,tagHistory,correctWord,copyText,copyHistory,deleteHistory,getHistoryAudio,openHistoryFolder,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
-    schedule=setTimeout,cancel=clearTimeout,
+    schedule=setTimeout,cancel=clearTimeout,prewarm=false,onWindowReady=()=>{},
     html=path.join(__dirname,'pinespeak-activity.html'),
     preload=path.join(__dirname,'pinespeak-activity-preload.cjs')}=options;
   let screen=null,ready=false,destroyed=false,pendingPoint=null;
@@ -1061,7 +1071,44 @@ function createWidget(options){
        event.senderFrame!==win.webContents.mainFrame)
       throw Error('This control belongs to the PineSpeak activity window.');
   };
-  function historyState(){return {open:historyOpen};}
+  // A hidden, loaded spare window plus the newest page let a hardware tap show
+  // transcripts without waiting for a renderer launch (0.2 to 5+ seconds on a
+  // busy PC) or a network request. The spare is built while its predecessor is
+  // showing, because every dismissal destroys the visible window.
+  // The page lives only in memory and every open still refreshes it.
+  const HISTORY_PAGE=30,WARM_REFRESH_MS=20000;
+  const loadedWindows=new WeakSet(),usable=item=>!!item&&!item.isDestroyed()&&loadedWindows.has(item);
+  let spare=null,retired=null,retireTimer=null,warmTimer=null,pageTimer=null,historyPage=null,pageSerial=0,pageBusy=false;
+  function queueWarm(delay=60){
+    if(!prewarm||destroyed||spare||warmTimer)return;
+    warmTimer=schedule(()=>{warmTimer=null;if(!destroyed&&ready&&!spare)spare=build();},delay);warmTimer?.unref?.();
+  }
+  // A dismissed window normally dies at once so it can never linger on screen.
+  // Only while its replacement is still loading, keep it hidden for a quick re-tap.
+  function dropRetired(){
+    cancel(retireTimer);retireTimer=null;
+    const old=retired;retired=null;
+    if(old)try{if(!old.isDestroyed())old.destroy();}catch{}
+  }
+  function notifySpare(){if(spare&&!spare.isDestroyed())spare.webContents.send('pinespeak:activity-history-state',{...historyState(),open:false});}
+  function queuePage(delay=WARM_REFRESH_MS){
+    if(!prewarm||destroyed)return;
+    cancel(pageTimer);pageTimer=schedule(()=>{pageTimer=null;refreshPage().catch(()=>{});},delay);pageTimer?.unref?.();
+  }
+  function keepPage(result){
+    if(!prewarm||destroyed)return;
+    ++pageSerial;historyPage=result;notifySpare();
+  }
+  function dropPage(){if(prewarm){++pageSerial;historyPage=null;queuePage(400);}}
+  async function refreshPage(){
+    if(!prewarm||destroyed||pageBusy||typeof getHistory!=='function')return;
+    // An open panel already refreshes itself and feeds this page.
+    if(historyOpen){queuePage();return;}
+    const serial=pageSerial;pageBusy=true;
+    try{const result=await getHistory({limit:HISTORY_PAGE,offset:0,q:''});if(serial===pageSerial)keepPage(result);}
+    catch{}finally{pageBusy=false;if(!pageTimer)queuePage();}
+  }
+  function historyState(){return historyPage?{open:historyOpen,page:historyPage}:{open:historyOpen};}
   function notifyHistory(){if(win&&!win.isDestroyed())win.webContents.send('pinespeak:activity-history-state',historyState());}
   function setHistory(value,guard=null,useCursor=false){
     if(destroyed||value&&typeof guard==='function'&&!guard())return {open:false};
@@ -1086,13 +1133,16 @@ function createWidget(options){
     target.hide();
     if(typeof target.getNativeWindowHandle==='function'||typeof target.webContents?.getOSProcessId==='function'||typeof target.webContents?.getProcessId==='function'){
       win=null;
-      setImmediate(()=>{try{if(!target.isDestroyed())target.destroy();}catch{}});
+      if(prewarm&&usable(target)&&!usable(spare)){
+        dropRetired();retired=target;retireTimer=schedule(dropRetired,10000);retireTimer?.unref?.();
+      }else setImmediate(()=>{try{if(!target.isDestroyed())target.destroy();}catch{}});
+      queueWarm();
     }
   }
   function showWindow(force=false){
     if(!win||win.isDestroyed())return;
     if(!force&&windowShown&&win.isVisible?.()!==false)return;
-    windowShown=true;
+    windowShown=true;queueWarm(400);
     try{win.setIgnoreMouseEvents?.(false);}catch{}
     try{win.setOpacity?.(1);}catch{}
     try{win.setAlwaysOnTop(true,'pop-up-menu');}catch{try{win.setAlwaysOnTop(true,'floating');}catch{}}
@@ -1111,7 +1161,11 @@ function createWidget(options){
     hideWindow();
     return {open:false,dismissed:true};
   }
-  ipcMain.handle('pinespeak:activity-status',event=>{own(event);return getStatus();});
+  // The spare may read status while loading; every action still requires win.
+  ipcMain.handle('pinespeak:activity-status',event=>{
+    if(!(spare&&!spare.isDestroyed()&&event.sender===spare.webContents&&event.senderFrame&&event.senderFrame===spare.webContents.mainFrame))own(event);
+    return getStatus();
+  });
   ipcMain.handle('pinespeak:activity-history-open',event=>{own(event);return setHistory(true);});
   ipcMain.handle('pinespeak:activity-history-close',event=>{own(event);return setHistory(false);});
   ipcMain.handle('pinespeak:activity-history-dismiss',event=>{own(event);return dismissHistory();});
@@ -1156,6 +1210,7 @@ function createWidget(options){
       const result=await getHistory({limit,offset,q});
       own(event);
       if(!historyOpen||epoch!==historyEpoch)throw Error('Transcript history was closed.');
+      if(limit===HISTORY_PAGE&&offset===0&&!q)keepPage(result);
       return result;
     }finally{historyReads--;}
   });
@@ -1187,7 +1242,7 @@ function createWidget(options){
     if(typeof id!=='string'||!/^(recording|capture):[A-Za-z0-9_-]{1,80}$/.test(id))throw Error('Choose a saved transcript.');
     if(!Array.isArray(tags)||tags.length>60)throw Error('Invalid tag list.');
     if(typeof tagHistory!=='function')throw Error('Tagging entries is unavailable.');
-    return await tagHistory(id,tags,addToRules);
+    try{return await tagHistory(id,tags,addToRules);}finally{dropPage();}
   });
   ipcMain.handle('pinespeak:activity-correct-word',async(event,payload)=>{
     own(event);
@@ -1199,7 +1254,7 @@ function createWidget(options){
     if(!wrong||!right||wrong.length>80||right.length>80)throw Error('Enter both the original and corrected spelling.');
     if(historyId&&!/^(recording|capture):[A-Za-z0-9_-]{1,80}$/.test(historyId))throw Error('Invalid history entry.');
     if(typeof correctWord!=='function')throw Error('Word correction is unavailable.');
-    return await correctWord({wrong,right,history_id:historyId,update_history:updateHistory});
+    try{return await correctWord({wrong,right,history_id:historyId,update_history:updateHistory});}finally{dropPage();}
   });
   ipcMain.handle('pinespeak:activity-history-copy-text',(event,text)=>{
     own(event);
@@ -1229,7 +1284,7 @@ function createWidget(options){
     if(typeof id!=='string'||!/^(recording|capture):[A-Za-z0-9_-]{1,80}$/.test(id))throw Error('Choose a saved transcript.');
     if(typeof deleteHistory!=='function')throw Error('Deleting history entries is unavailable.');
     const epoch=historyEpoch;
-    const result=await deleteHistory(id);
+    let result;try{result=await deleteHistory(id);}finally{dropPage();}
     own(event);
     if(!historyOpen||epoch!==historyEpoch)throw Error('Transcript history was closed.');
     return result;
@@ -1315,28 +1370,40 @@ function createWidget(options){
   }
   function ensure(){
     if(destroyed||!ready||win&&!win.isDestroyed())return;
-    win=new BrowserWindow({width:300,height:58,show:false,frame:false,transparent:true,
+    windowShown=false;lastBounds=null;
+    // A loaded spare has no later load event, so hand over the current state now.
+    if(!usable(spare)&&usable(retired)){win=retired;retired=null;cancel(retireTimer);retireTimer=null;notifyHistory();}
+    else if(spare&&!spare.isDestroyed()){win=spare;spare=null;notifyHistory();}
+    else {spare=null;win=build();}
+  }
+  function build(){
+    const created=new BrowserWindow({width:300,height:58,show:false,frame:false,transparent:true,
       resizable:false,movable:false,minimizable:false,maximizable:false,closable:true,
       focusable:false,alwaysOnTop:true,skipTaskbar:true,hasShadow:false,
       webPreferences:{preload,contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
-    const created=win;let loaded=false;
-    win.setAlwaysOnTop(true,'floating');
-    win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-    win.webContents.on('will-navigate',event=>event.preventDefault());
-    win.webContents.on('did-start-navigation',(_event,_url,inPlace,isMainFrame)=>{if(loaded&&isMainFrame&&!inPlace&&historyOpen)setHistory(false);});
-    win.webContents.on('render-process-gone',()=>{
+    let loaded=false;
+    created.setAlwaysOnTop(true,'floating');
+    created.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+    created.webContents.on('will-navigate',event=>event.preventDefault());
+    created.webContents.on('did-start-navigation',(_event,_url,inPlace,isMainFrame)=>{if(win===created&&loaded&&isMainFrame&&!inPlace&&historyOpen)setHistory(false);});
+    created.webContents.on('render-process-gone',()=>{
+      if(retired===created){dropRetired();return;}
+      if(spare===created){spare=null;if(!created.isDestroyed())created.destroy();return;}
       if(win!==created)return;releaseHistory();cancel(timer);timer=null;visible=false;
       if(!created.isDestroyed()){created.hide();created.destroy();}
     });
-    win.webContents.once('did-finish-load',()=>{
-      loaded=true;
+    created.webContents.once('did-finish-load',()=>{
+      loaded=true;loadedWindows.add(created);
+      if(prewarm&&!created.isDestroyed())try{onWindowReady(created);}catch{}
+      if(spare===created){dropRetired();notifySpare();return;}
       if(historyOpen&&historyGuard&&!historyGuard()){releaseHistory();notifyHistory();update(lastState||getStatus());return;}
       if(!destroyed&&ready&&win===created&&visible&&lastState&&!created.isDestroyed()){
         win.webContents.send('pinespeak:activity-state',lastState);notifyHistory();position();showWindow(true);
       }
     });
-    win.on('closed',()=>{if(win!==created)return;releaseHistory();cancel(timer);timer=null;visible=false;windowShown=false;searchFocused=false;lastBounds=null;win=null;});
-    created.loadFile(html).catch(()=>{if(win===created&&!created.isDestroyed())created.destroy();});
+    created.on('closed',()=>{if(spare===created)spare=null;if(retired===created)retired=null;if(win!==created)return;releaseHistory();cancel(timer);timer=null;visible=false;windowShown=false;searchFocused=false;lastBounds=null;win=null;});
+    created.loadFile(html).catch(()=>{if((win===created||spare===created)&&!created.isDestroyed())created.destroy();});
+    return created;
   }
   function update(state){
     if(destroyed)return;
@@ -1345,6 +1412,8 @@ function createWidget(options){
     const newCapture=generation!==null&&dismissedGeneration!==null?generation>dismissedGeneration:
       state.state==='starting'&&lastState?.state!=='starting';
     if(dismissed&&newCapture){dismissed=false;dismissedGeneration=null;}
+    // A finished dictation is the entry most likely to be wanted next.
+    if(['copied','delivered','finished'].includes(state.state)&&lastState?.state!==state.state)queuePage(400);
     lastState=state;cancel(timer);timer=null;
     const button=state.mode==='button';
     const active=button?state.live_speak_active===true&&state.activity_visible===true&&state.waiting_for_clip!==true:state.enabled||state.state==='starting';
@@ -1375,15 +1444,18 @@ function createWidget(options){
     if(pendingPoint)target(pendingPoint);
     // Readiness may arrive after stop/disarm. Only the latest state may show.
     if(lastState)update(lastState);
+    queueWarm(1500);queuePage(1000);
   }
   function destroy(){
     if(destroyed)return;destroyed=true;
+    cancel(warmTimer);cancel(pageTimer);warmTimer=pageTimer=null;historyPage=null;
     app?.removeListener?.('ready',activate);
     cancel(timer);timer=null;visible=false;releaseHistory();++historyEpoch;
     if(ready){
       screen.removeListener?.('display-metrics-changed',position);screen.removeListener?.('display-removed',position);
     }
     if(win&&!win.isDestroyed())win.destroy();win=null;
+    if(spare&&!spare.isDestroyed())spare.destroy();spare=null;dropRetired();
   }
   if(typeof app?.isReady==='function'&&!app.isReady()){
     if(typeof app.whenReady==='function')Promise.resolve(app.whenReady()).then(activate).catch(()=>{});
@@ -1484,6 +1556,13 @@ function install(options){
     if(isStart&&res?.id)rememberLease(res.id,'fallback');
     return res;
   };
+  // Task Scheduler launches Pine Box Below Normal. On a saturated PC that starves
+  // the main loop and popup, so a tap could wait seconds for CPU time.
+  const raisePriority=pid=>{
+    if(!usePineLinkFastPath||!Number.isInteger(pid)||pid<=0)return;
+    try{os.setPriority(pid,os.constants.priority.PRIORITY_ABOVE_NORMAL);}catch{}
+  };
+  raisePriority(process.pid);
   let widget=null;const identity=options.identity||desktopIdentity(userData);
   const getIdleSeconds=typeof options.getIdleSeconds==='function'?options.getIdleSeconds:
     (app&&typeof app.isReady==='function'?()=>{
@@ -1491,11 +1570,12 @@ function install(options){
       try{const pm=require('electron').powerMonitor;return typeof pm?.getSystemIdleTime==='function'?pm.getSystemIdleTime():null;}catch{return null;}
     }:null);
   const controller=new LiveLink({get,post,clipboard,readSilence,writeSilence,clientInstance:identity.clientInstance,historyWake:identity.remembered,
-    rememberHistory:identity.persistent?()=>identity.remember():null,getIdleSeconds,clock:options.clock,schedule:options.schedule,cancel:options.cancel,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
+    rememberHistory:identity.persistent?()=>identity.remember():null,getIdleSeconds,clock:options.clock,schedule:options.schedule,cancel:options.cancel,eventWaitSeconds:usePineLinkFastPath?2:0,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
     onTarget:point=>widget?.target(point),onHistory:(point,current)=>widget?.toggleHistory(point,current),
     onRecordingStarted:()=>widget?.closeHistory(),
     notify:state=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('pinespeak:live-state',state);widget?.update(state);}});
-  if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,
+  if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,prewarm:usePineLinkFastPath,
+    onWindowReady:created=>raisePriority(created.webContents.getOSProcessId?.()),
     getScreen:()=>typeof options.getScreen==='function'?options.getScreen():options.screen,
     ipcMain,getStatus:()=>controller.status(),
     onStop:()=>controller.finish(),
