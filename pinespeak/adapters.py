@@ -79,6 +79,13 @@ class Clip:
                 return rows
         raise RuntimeError("Session pagination limit exceeded")
 
+    async def glyphy(self,task):
+        """Show a task on the Clip's screen. Decoration: never waits in line and never fails."""
+        try:
+            await self.client.post("/api/glyphy/"+task,timeout=3)
+        except Exception:
+            pass
+
     async def receiving_live(self,sid):
         """True when the Clip owner already received this recording as it was made."""
         try:

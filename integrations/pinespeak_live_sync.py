@@ -13,6 +13,8 @@ from collections import OrderedDict
 from types import SimpleNamespace
 
 MIN_FIRMWARE = (1, 0, 1)
+GLYPHY_FIRMWARE = (1, 0, 2)
+GLYPHY_TASKS = ("reading", "typed")
 
 
 def chunks(directory):
@@ -32,6 +34,7 @@ class LiveSync:
         self.ordinary = 0  # ordinary downloads running; they share the receive buffers
         self.results = OrderedDict()
         self.firmware = None  # (connection_epoch, version)
+        self.glyphy_task = None
         journal.listener = self.observe
 
     def attach_loop(self, loop):
@@ -78,6 +81,24 @@ class LiveSync:
             match = re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(reply.get("firmware", "")))
             self.firmware = (epoch, tuple(map(int, match.groups())) if match else (0, 0, 0))
         return self.firmware[1] >= MIN_FIRMWARE
+
+    def show_glyphy(self, task):
+        """Put a task on the Clip's screen, only when the link has nothing better to do."""
+        device = self.get_existing()
+        if (task not in GLYPHY_TASKS or device is None or not device.is_connected
+                or not self.firmware or self.firmware[0] != self.journal.connection_epoch
+                or self.firmware[1] < GLYPHY_FIRMWARE
+                or self.journal.state != "IDLE" or self.active or self.ordinary or self.busy()):
+            return False
+
+        async def send():
+            try:
+                await device.send_command("AT+GLYPHY=" + task)
+            except Exception:
+                pass  # Decoration only.
+
+        self.glyphy_task = asyncio.create_task(send())
+        return True
 
     async def _receive(self, sid):
         device = self.get_existing()
@@ -183,5 +204,9 @@ def install(app, get_existing, journal, session_dir, transfer_factory, busy):
     @app.get("/api/live-sync/{session_id}")
     async def live_sync_status(session_id: str):
         return {"ok": True, "receiving": live.receiving(session_id)}
+
+    @app.post("/api/glyphy/{task}")
+    async def glyphy(task: str):
+        return {"ok": True, "shown": live.show_glyphy(task)}
 
     return live

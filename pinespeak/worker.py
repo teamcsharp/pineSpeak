@@ -463,6 +463,13 @@ class Worker:
         finally:
             self.discovering=False
 
+    async def show_glyphy(self,sid,task):
+        """Glyphy on the Clip shows what happens to a recording just made, not a backlog."""
+        with self.store.connection() as db:
+            row=db.execute("SELECT recording_stopped_at FROM dictation_traces WHERE session_id=?",(sid,)).fetchone()
+        if sid.isdigit() and row and row[0] and time.time()-row[0]<=120:
+            await self.clip.glyphy(task)
+
     async def discover(self):
         self.discovering=True
         was_ready=self.inventory_ready
@@ -681,6 +688,7 @@ class Worker:
                 asr_local_ms=None
                 asr_spark_ms=None
                 self.store.trace_upsert(row["session_id"],recording_id=row["id"],asr_started_at=t_asr_start,status="transcribing")
+                self.glyphy_task=asyncio.create_task(self.show_glyphy(row["session_id"],"reading"))
                 if artifact.exists():
                     result=json.loads(artifact.read_text())
                 else:

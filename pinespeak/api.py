@@ -6,7 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI,HTTPException,Request,Depends,Query,Body,Path as RoutePath
+from fastapi import BackgroundTasks,FastAPI,HTTPException,Request,Depends,Query,Body,Path as RoutePath
 from fastapi.responses import FileResponse,HTMLResponse,StreamingResponse,JSONResponse,Response
 from pydantic import BaseModel,Field,ConfigDict,field_validator,StrictBool
 from .config import Config
@@ -838,7 +838,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         return store.list_traces(limit=limit)
 
     @app.post(BASE+"/profiler/delivery")
-    def profiler_delivery(req:ProfilerDelivery,client=passive_device):
+    def profiler_delivery(req:ProfilerDelivery,background:BackgroundTasks,client=passive_device):
         if req.delivery_mode in ("history_inserted","history_copied"):
             # Reusing an older transcript is not a dictation delivery: note the
             # use without rewriting that recording's latency trace.
@@ -854,6 +854,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             target_app=req.target_app,
             status="delivered",
         )
+        if req.delivery_mode!="rtc_held":
+            background.add_task(worker.show_glyphy,req.session_id,"typed")
         return {"ok":True,"session_id":req.session_id}
 
     @app.post(BASE+"/button-link/start")

@@ -165,3 +165,21 @@ def test_running_download_is_never_disturbed(tmp_path):
         await asyncio.sleep(0.01)
         assert not x.live.active and not x.live.receiving(OTHER)
     scenario(tmp_path, body)
+
+
+def test_glyphy_is_shown_only_on_an_idle_link_with_new_firmware():
+    async def main():
+        for version, state, expected in (("1.0.2", "IDLE", True), ("1.0.1", "IDLE", False), ("1.0.2", "RECORDING", False)):
+            device = Device(version)
+            journal = button_events.ButtonEvents(lambda: device)
+            journal.attach(device)
+            live = live_sync.LiveSync(lambda: device, journal, None, Transfer)
+            assert live.show_glyphy("typed") is False  # version not known yet
+            await live._supported(device)
+            journal.receive(device, {"event": "state", "state": state, "session": SID if state == "RECORDING" else None})
+            assert live.show_glyphy("typed") is expected
+            assert live.show_glyphy("anything") is False
+            if expected:
+                await live.glyphy_task
+            assert ("AT+GLYPHY=typed" in device.sent) is expected
+    asyncio.run(main())
