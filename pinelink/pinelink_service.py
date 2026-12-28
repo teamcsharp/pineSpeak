@@ -87,6 +87,7 @@ def load_config() -> dict[str, Any]:
                     "pinespeak_url", "pinespeak_token", "standalone_live_link",
                     "auto_walkup_rtc", "rtc_idle_pause_seconds", "rtc_silence_seconds",
                     "silence_seconds", "local_asr_enabled", "local_asr_url", "backup_dir",
+                    "mute_while_recording",
                 ):
                     if key in saved and saved[key] not in (None, ""):
                         cfg[key] = saved[key]
@@ -925,6 +926,165 @@ class EventHub:
 
 
 # ---------------------------------------------------------------------------
+class WindowsSpeakers:
+    """Mute state of Windows playback devices, by device ID. Use from one thread."""
+
+    def __init__(self) -> None:
+        self._ole = ctypes.WinDLL("ole32")
+        self._ole.CoInitializeEx(None, 0)
+        self._ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        self._enum = ctypes.c_void_p()
+        self._check(self._ole.CoCreateInstance(
+            self._guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,
+            self._guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(self._enum)))
+
+    @staticmethod
+    def _guid(text: str):
+        return ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
+
+    @staticmethod
+    def _check(result: int) -> None:
+        if result < 0:
+            raise OSError(f"Windows audio error 0x{result & 0xFFFFFFFF:08X}")
+
+    def _call(self, obj: ctypes.c_void_p, slot: int, types: list, *args: Any) -> None:
+        table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        self._check(ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(table[slot])(obj, *args))
+
+    def _release(self, obj: ctypes.c_void_p) -> None:
+        if obj:
+            table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+            ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(obj)
+
+    def default_id(self) -> str:
+        device, name = ctypes.c_void_p(), ctypes.c_void_p()
+        self._call(self._enum, 4, [ctypes.c_int, ctypes.c_int, ctypes.c_void_p], 0, 0, ctypes.byref(device))
+        try:
+            self._call(device, 5, [ctypes.c_void_p], ctypes.byref(name))
+            try:
+                return ctypes.wstring_at(name.value)
+            finally:
+                self._ole.CoTaskMemFree(name)
+        finally:
+            self._release(device)
+
+    def _volume(self, device_id: str, slot: int, types: list, *args: Any) -> None:
+        device, volume = ctypes.c_void_p(), ctypes.c_void_p()
+        self._call(self._enum, 5, [ctypes.c_wchar_p, ctypes.c_void_p], device_id, ctypes.byref(device))
+        try:
+            self._call(device, 3, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p],
+                       self._guid("5CDF2C82-841E-4546-9722-0CF74078229A"), 23, None, ctypes.byref(volume))
+            self._call(volume, slot, types, *args)
+        finally:
+            self._release(volume)
+            self._release(device)
+
+    def muted(self, device_id: str) -> bool:
+        value = ctypes.c_int()
+        self._volume(device_id, 15, [ctypes.c_void_p], ctypes.byref(value))
+        return bool(value.value)
+
+    def set_muted(self, device_id: str, muted: bool) -> None:
+        self._volume(device_id, 14, [ctypes.c_int, ctypes.c_void_p], int(muted), None)
+
+
+class CaptureMute:
+    """Mutes this PC's speakers while something is being recorded.
+
+    Every hold expires by itself, so a lost "stopped" cannot leave the PC silent.
+    What was muted is on disk before it is muted, so a restart undoes it. Sound
+    the user had already muted is left alone."""
+
+    def __init__(self, marker: Path, enabled: bool, speakers: Any = None) -> None:
+        self.marker = marker
+        self.enabled = enabled
+        self._speakers = speakers
+        self._holds: dict[str, float] = {}
+        self._wake = threading.Condition()
+        self._closing = False
+        self._seen: set[str] = set()
+        self._ours: set[str] = set()
+        try:
+            saved = json.loads(marker.read_text(encoding="utf-8"))
+            self._ours = {d for d in saved if isinstance(d, str)}
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def hold(self, source: str, seconds: float) -> None:
+        with self._wake:
+            fresh = source not in self._holds
+            self._holds[source] = time.monotonic() + seconds
+            if fresh:
+                self._wake.notify()
+
+    def release(self, source: str) -> None:
+        with self._wake:
+            if self._holds.pop(source, None) is not None:
+                self._wake.notify()
+
+    def set_enabled(self, enabled: bool) -> None:
+        with self._wake:
+            self.enabled = enabled
+            self._wake.notify()
+
+    def _remember(self) -> None:
+        if self._ours:
+            partial = self.marker.with_suffix(".part")
+            partial.write_text(json.dumps(sorted(self._ours)), encoding="utf-8")
+            os.replace(partial, self.marker)
+        else:
+            self.marker.unlink(missing_ok=True)
+
+    def step(self) -> float | None:
+        """Bring the speakers in line; returns how long until the next look."""
+        with self._wake:
+            now = time.monotonic()
+            self._holds = {k: v for k, v in self._holds.items() if v > now}
+            wanted = bool(self.enabled and self._holds and not self._closing)
+        if wanted:
+            device = self._speakers.default_id()
+            if device not in self._seen:  # once each: the user may unmute meanwhile
+                if not self._speakers.muted(device):
+                    self._ours.add(device)
+                    self._remember()
+                    self._speakers.set_muted(device, True)
+                self._seen.add(device)
+            return 0.25
+        self._seen.clear()
+        for device in list(self._ours):
+            try:
+                self._speakers.set_muted(device, False)
+            except OSError:
+                continue  # unplugged: try again until it is back
+            self._ours.discard(device)
+        self._remember()
+        return 3.0 if self._ours else None
+
+    def run(self) -> None:
+        failures = 0
+        while True:
+            try:
+                if self._speakers is None:
+                    self._speakers = WindowsSpeakers()
+                wait = self.step()
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                if failures == 1:
+                    log.warning("Could not change the speakers: %s", exc)
+                wait = min(5.0, 0.5 * failures)
+            with self._wake:
+                if self._closing:
+                    return
+                self._wake.wait(wait)
+
+    def close(self) -> None:
+        with self._wake:
+            self._closing = True
+            self._wake.notify()
+
+
+# ---------------------------------------------------------------------------
 # Core PineLink Service Orchestrator
 # ---------------------------------------------------------------------------
 
@@ -980,6 +1140,9 @@ class PineLinkService:
         # Optional Direct Local PC Bluetooth LE bridge
         self.local_ble = self._init_local_ble()
         self.library_backup = self._init_library_backup()
+        self.capture_mute = CaptureMute(
+            pinelink_data_dir() / "speakers-muted.json", config.get("mute_while_recording") is True)
+        self._mute_thread: threading.Thread | None = None
 
         # Native 0ms Tray Clipboard History overlay clients & gesture watcher
         self._overlay_clients: int = 0
@@ -1221,7 +1384,20 @@ class PineLinkService:
         err_msg = (jres.get("error") or jres.get("detail")) if isinstance(jres, dict) else "Could not join network"
         return {"ok": False, "ssid": target_ssid, "error": str(err_msg)[:240]}
 
+    def capture_mute_request(self, body: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(body.get("enabled"), bool):
+            save_config_values({"mute_while_recording": body["enabled"]})
+            self.capture_mute.set_enabled(body["enabled"])
+        if body.get("recording") is True:
+            self.capture_mute.hold("pinebox", 6.0)  # Pine Box repeats this every 2 s
+        elif body.get("recording") is False:
+            self.capture_mute.release("pinebox")
+        return {"ok": True, "enabled": self.capture_mute.enabled, "supported": self.win32.is_win}
+
     def start_background_workers(self) -> None:
+        if self.win32.is_win:
+            self._mute_thread = threading.Thread(target=self.capture_mute.run, name="pinelink-capture-mute", daemon=True)
+            self._mute_thread.start()
         for name, target in (
             ("pinelink-asr-loader", self._asr_loader_and_worker),
             ("pinelink-standalone-link", self._standalone_live_link_loop),
@@ -1318,6 +1494,11 @@ class PineLinkService:
                     )
 
                 activity = res.get("activity")
+                if (isinstance(activity, dict) and activity.get("phase") == "listening"
+                        and float(activity.get("age") or 0) < 310):
+                    self.capture_mute.hold("nabu", 3.0)
+                else:
+                    self.capture_mute.release("nabu")
                 if first_poll:
                     self._nabu_activity_seq = 0
                 if isinstance(activity, dict) and int(activity.get("seq") or 0) > self._nabu_activity_seq:
@@ -1486,6 +1667,9 @@ class PineLinkService:
                 self._stop.wait(0.5)
 
     def stop(self) -> None:
+        self.capture_mute.close()
+        if self._mute_thread:
+            self._mute_thread.join(timeout=2.0)
         self._stop.set()
         lease = None
         rtc_lease = None
@@ -1687,6 +1871,10 @@ class PineLinkService:
                 self.lease_cursor = next_cursor
                 self.lease_state = new_state
                 self.lease_busy = new_state in ("recording", "processing")
+                if new_state == "recording":
+                    self.capture_mute.hold("clip", 6.0)
+                else:
+                    self.capture_mute.release("clip")
 
             for ev in page.get("items") or []:
                 ev_name = ev.get("event")
@@ -2367,6 +2555,13 @@ def make_handler(service: PineLinkService):
                     timeout = 40.0 if sub.startswith("/live-link/") else 10.0
                     st, data = service.spark.post(target_sub, body, timeout=timeout)
                     self._send_json(data, st)
+                    return
+
+                if path == "/capture-mute":
+                    if self.headers.get("Origin"):  # browsers always send it with a POST
+                        self._send_json({"ok": False, "error": "not_for_web_pages"}, 403)
+                        return
+                    self._send_json(service.capture_mute_request(self._read_json()))
                     return
 
                 if path == "/pinebox/heartbeat":

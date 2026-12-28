@@ -11,6 +11,16 @@
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
 body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-end;gap:6px;padding:4px;user-select:none;-webkit-user-select:none}
 .activity{--accent:#91e8be;display:flex;align-items:center;gap:9px;width:100%;height:50px;flex:0 0 50px;min-width:0;padding:7px 8px 7px 11px;border:1px solid rgba(174,213,192,.3);border-radius:26px;background:rgba(13,24,20,.95);color:#edf7f1;box-shadow:0 2px 8px #0006;overflow:hidden;-webkit-app-region:no-drag}
+.bubble-menu{position:fixed;left:4px;right:4px;bottom:58px;height:40px;z-index:30;display:flex;align-items:center;gap:10px;padding:0 12px 0 14px;border:1px solid rgba(174,213,192,.3);border-radius:13px;background:rgba(13,24,20,.98);color:#edf7f1;font:600 12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:left;cursor:pointer;-webkit-app-region:no-drag}
+.bubble-menu[hidden]{display:none}
+.bubble-menu:hover:not(:disabled){background:rgba(24,44,36,.98)}
+.bubble-menu:disabled{cursor:default;color:#94b5a4}
+.bubble-menu span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bubble-menu i{position:relative;flex:0 0 34px;height:19px;border-radius:10px;background:#41544b;transition:background .15s}
+.bubble-menu i::after{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:left .15s}
+.bubble-menu[aria-checked="true"] i{background:#3fae7a}
+.bubble-menu[aria-checked="true"] i::after{left:17px}
+.bubble-menu:disabled i{opacity:.35}
 .icon{display:grid;place-items:center;width:29px;height:29px;flex:0 0 29px;border-radius:50%;padding:0;border:0;cursor:pointer;color:var(--accent);background:rgba(145,232,190,.09);-webkit-app-region:no-drag}
 .icon:hover:not(:disabled),.icon[aria-expanded="true"]{background:rgba(145,232,190,.2)}
 .icon:disabled{cursor:default;opacity:.55}
@@ -216,6 +226,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
   <div class="history-vocab-sub">Updates history &amp; teaches future dictations.</div>
  </div>
 </section>
+<button class="bubble-menu" type="button" role="switch" aria-checked="false" tabindex="-1" hidden><span>Mute While Recording</span><i aria-hidden="true"></i></button>
 <section class="activity" data-state="starting" aria-label="PineSpeak voice activity">
  <button class="icon history-toggle" type="button" title="Capture history" aria-label="Capture history" aria-controls="capture-history" aria-expanded="false" tabindex="-1">
   <svg class="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
@@ -1068,6 +1079,23 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    if(typeof api.onState==='function')unsubscribe=api.onState(update);
    if(typeof api.getStatus==='function')Promise.resolve(api.getStatus()).then(update).catch(()=>{status.textContent='Connection unavailable';});
  }else{status.textContent='Desktop connection required';host.dataset.state='unavailable';stop.disabled=true;}
+ const bubbleMenu=document.querySelector('.bubble-menu'),bubbleLabel=bubbleMenu.querySelector('span');
+ let muteTurn=0;
+ async function muteSetting(value){
+   const turn=++muteTurn;bubbleMenu.disabled=true;
+   try{
+     const result=await api.captureMute(value);if(turn!==muteTurn)return;
+     bubbleMenu.setAttribute('aria-checked',String(result.enabled));
+     bubbleLabel.textContent=result.supported?'Mute While Recording':'Muting is not available here';
+     bubbleMenu.disabled=!result.supported;
+   }catch(_){if(turn===muteTurn)bubbleLabel.textContent=value===undefined?'Mute needs PineLink running':'Could not save; right-click again';}
+ }
+ if(api&&typeof api.setMenu==='function'&&typeof api.captureMute==='function'){
+   api.onMenu(open=>{bubbleMenu.hidden=!open;if(open)muteSetting();else muteTurn++;});
+   host.addEventListener('contextmenu',event=>{event.preventDefault();api.setMenu(bubbleMenu.hidden).catch(()=>{});});
+   bubbleMenu.addEventListener('contextmenu',event=>{event.preventDefault();api.setMenu(false).catch(()=>{});});
+   bubbleMenu.addEventListener('click',event=>{event.stopPropagation();api.setMenu(true).catch(()=>{});muteSetting(bubbleMenu.getAttribute('aria-checked')!=='true');});
+ }
  window.addEventListener('unload',()=>{stopHistoryAudio();historyOpen=false;historySequence++;historyActionSequence++;clearTimeout(timer);clearTimeout(copyTimer);clearCopyReceipt();clearTimeout(historyRefreshTimer);if(typeof unsubscribe==='function')unsubscribe();if(typeof historyUnsubscribe==='function')historyUnsubscribe();});
 })();
 </script>

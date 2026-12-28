@@ -1138,13 +1138,13 @@ function createWidget(options){
   // Electron's screen export may be a lazy native-module getter. Do not even
   // read it, subscribe to it, or construct BrowserWindow until app is ready.
   const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,onSyncHistory,getTags,saveTags,tagHistory,correctWord,copyText,copyHistory,deleteHistory,getHistoryAudio,openHistoryFolder,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
-    schedule=setTimeout,cancel=clearTimeout,prewarm=false,onWindowReady=()=>{},onDismissNotice=()=>{},
+    schedule=setTimeout,cancel=clearTimeout,prewarm=false,onWindowReady=()=>{},onDismissNotice=()=>{},captureMute=null,
     html=path.join(__dirname,'pinespeak-activity.html'),
     preload=path.join(__dirname,'pinespeak-activity-preload.cjs')}=options;
   let screen=null,ready=false,destroyed=false,pendingPoint=null;
   let win=null,timer=null,lastState=null,point=null,visible=false,historyOpen=false,historyPoint=null,historyEpoch=0;
   let windowShown=false,searchFocused=false,lastBounds=null;
-  let nabu=null,nabuTimer=null,nabuHidden=false;
+  let nabu=null,nabuTimer=null,nabuHidden=false,menuOpen=false,menuTimer=null;
   let historyReads=0,copyBusy=false,insertBusy=false,historyInsertAbort=null,historyEnableAbort=null,enableBusy=false,dismissed=false,dismissedGeneration=null,historyGuard=null;
   const own=event=>{
     if(!win||win.isDestroyed()||event.sender!==win.webContents||!event.senderFrame||
@@ -1203,6 +1203,7 @@ function createWidget(options){
     return historyState();
   }
   function hideWindow(){
+    if(menuOpen){menuOpen=false;cancel(menuTimer);menuTimer=null;try{if(win&&!win.isDestroyed())win.webContents.send('pinespeak:activity-menu',false);}catch{}}
     windowShown=false;searchFocused=false;lastBounds=null;
     if(!win||win.isDestroyed())return;
     const target=win;
@@ -1245,6 +1246,24 @@ function createWidget(options){
   ipcMain.handle('pinespeak:activity-status',event=>{
     if(!(spare&&!spare.isDestroyed()&&event.sender===spare.webContents&&event.senderFrame&&event.senderFrame===spare.webContents.mainFrame))own(event);
     return shown(getStatus());
+  });
+  // Right-click menu of the bubble. It is drawn above the bubble inside this
+  // never-focused window: a native menu would take focus from the text box.
+  function setMenu(open){
+    cancel(menuTimer);menuTimer=null;
+    if(open){menuTimer=schedule(()=>setMenu(false),8000);menuTimer?.unref?.();}
+    if(menuOpen===open||destroyed)return;
+    menuOpen=open;
+    if(win&&!win.isDestroyed())win.webContents.send('pinespeak:activity-menu',open);
+    update(lastState||getStatus());
+  }
+  ipcMain.handle('pinespeak:activity-menu',(event,open)=>{own(event);setMenu(open===true);return {open:menuOpen};});
+  ipcMain.handle('pinespeak:activity-capture-mute',async(event,value)=>{
+    own(event);
+    if(value!==undefined&&typeof value!=='boolean')throw Error('Choose on or off.');
+    if(typeof captureMute!=='function')throw Error('Needs PineLink on this computer.');
+    const result=await captureMute(value);
+    return {enabled:result?.enabled===true,supported:result?.supported===true};
   });
   ipcMain.handle('pinespeak:activity-history-open',event=>{own(event);return setHistory(true);});
   ipcMain.handle('pinespeak:activity-history-close',event=>{own(event);return setHistory(false);});
@@ -1438,7 +1457,7 @@ function createWidget(options){
     const marginX=Math.min(12,Math.max(0,Math.floor(area.width/10)));
     const marginY=Math.min(20,Math.max(0,Math.floor(area.height/10)));
     const width=Math.max(1,Math.min(historyOpen?380:300,area.width-marginX*2));
-    const height=Math.max(1,Math.min(historyOpen?430:58,area.height-marginY*2));
+    const height=Math.max(1,Math.min(historyOpen?430:menuOpen?104:58,area.height-marginY*2));
     const desiredX=(historyOpen&&historyPoint&&Number.isFinite(historyPoint.x)&&typeof win.getNativeWindowHandle==='function')
       ?Math.max(area.x+marginX,Math.min(area.x+area.width-width-marginX,Math.round(historyPoint.x-width/2)))
       :Math.round(area.x+(area.width-width)/2);
@@ -1524,12 +1543,12 @@ function createWidget(options){
     const outcome=button?state.activity_visible===true:
       ['copied','delivered','finished','error','unavailable','waiting_for_text_field'].includes(state.state);
     // An earlier dismissal hides capture receipts, not a lost pendant.
-    visible=historyOpen||nabu!==null||(!dismissed||state.connection_notice===true)&&(active||outcome);
+    visible=historyOpen||menuOpen||nabu!==null||(!dismissed||state.connection_notice===true)&&(active||outcome);
     if(!ready)return;
     if(!visible){hideWindow();return;}
     ensure();if(!win||win.isDestroyed())return;
     position();win.webContents.send('pinespeak:activity-state',shown(state));showWindow();
-    if(!nabu&&!active&&!historyOpen)timer=schedule(()=>{
+    if(!nabu&&!active&&!historyOpen&&!menuOpen)timer=schedule(()=>{
       if(historyOpen)return;visible=false;hideWindow();
     },button?Math.max(1,Math.min(5000,Number(state.activity_ttl_ms)||1)):state.queued_chars?30000:5000);
   }
@@ -1553,7 +1572,7 @@ function createWidget(options){
   }
   function destroy(){
     if(destroyed)return;destroyed=true;
-    cancel(nabuTimer);nabuTimer=null;nabu=null;
+    cancel(nabuTimer);nabuTimer=null;nabu=null;cancel(menuTimer);menuTimer=null;menuOpen=false;
     cancel(warmTimer);cancel(pageTimer);warmTimer=pageTimer=null;historyPage=null;
     app?.removeListener?.('ready',activate);
     cancel(timer);timer=null;visible=false;releaseHistory();++historyEpoch;
@@ -1669,6 +1688,20 @@ function install(options){
     try{os.setPriority(pid,os.constants.priority.PRIORITY_ABOVE_NORMAL);}catch{}
   };
   raisePriority(process.pid);
+  // PineLink mutes the speakers while the Clip records for this PC. It drops
+  // the mute 6 s after the last report, so a Pine Box freeze cannot keep it.
+  let captureReported=false,captureTimer=null;
+  function reportCapture(){
+    if(!usePineLinkFastPath)return;
+    const recording=controller.enabled&&(controller.mode==='button'
+      ?controller.buttonRecording===true&&controller.buttonWatchState!=='waiting'
+      :controller.mode==='clipboard'&&controller.state==='listening');
+    if(recording===captureReported)return;
+    captureReported=recording;clearInterval(captureTimer);captureTimer=null;
+    const send=()=>pineLinkRequest('POST','/capture-mute',{recording:captureReported},1500).catch(()=>{});
+    send();
+    if(recording){captureTimer=setInterval(()=>{reportCapture();if(captureReported)send();},2000);captureTimer.unref?.();}
+  }
   let widget=null;const identity=options.identity||desktopIdentity(userData);
   const getIdleSeconds=typeof options.getIdleSeconds==='function'?options.getIdleSeconds:
     (app&&typeof app.isReady==='function'?()=>{
@@ -1679,8 +1712,9 @@ function install(options){
     rememberHistory:identity.persistent?()=>identity.remember():null,getIdleSeconds,clock:options.clock,schedule:options.schedule,cancel:options.cancel,eventWaitSeconds:usePineLinkFastPath?2:0,connectionNotices:usePineLinkFastPath,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
     onTarget:point=>widget?.target(point),onHistory:(point,current)=>widget?.toggleHistory(point,current),
     onRecordingStarted:()=>widget?.closeHistory(),
-    notify:state=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('pinespeak:live-state',state);widget?.update(state);}});
+    notify:state=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('pinespeak:live-state',state);widget?.update(state);reportCapture();}});
   if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,prewarm:usePineLinkFastPath,onDismissNotice:()=>controller.dismissConnectionNotice(),
+    captureMute:usePineLinkFastPath?value=>pineLinkRequest('POST','/capture-mute',value===undefined?{}:{enabled:value},2500):null,
     onWindowReady:created=>raisePriority(created.webContents.getOSProcessId?.()),
     getScreen:()=>typeof options.getScreen==='function'?options.getScreen():options.screen,
     ipcMain,getStatus:()=>controller.status(),

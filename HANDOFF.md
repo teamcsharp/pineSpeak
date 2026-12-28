@@ -290,6 +290,13 @@ node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pine
 - `e14b9c6` / `a5ef9f1` — Added `HANDOFF.md`, mirrored ReSpeaker Clip bridge & SDK patches, and wired `C:\_tools\pineSpeak` local Windows repo → instant Spark SSH push + 20 s GitHub auto-sync timer.
 - `0dfb412` / `887cc70` / `0141e55` — Added **Nabu Voice PE Triple-Press PineLink Dictation Mode** (emerald LED ring, doubled dead-air VAD `~2.5 s` / `60 s` cap, 2nd-press immediate transcribe, `35 ms` PineLink pickup) and **Double-Click Word Spelling Learning** (Clipboard History inline fix + Whisper prompt + history backfill).
 
+## Mute While Recording (2026-12-28)
+
+- Right-click the PineSpeak bubble → **Mute While Recording**. Off by default, saved per PC as `mute_while_recording` in PineLink's `config.json`.
+- PineLink's `CaptureMute` mutes the default playback device while the Nabu listens in dictation mode (this PC only if it will receive the words) or the Clip records for this PC (Pine Box reports it to `POST /capture-mute` every 2 s). Continuous Live Link is excluded.
+- Holds expire in 3 to 6 s without renewal; `speakers-muted.json` lets a restarted PineLink undo a mute. Sound the user muted is never unmuted.
+- The menu is drawn inside the never-focused bubble window. A native menu would take focus from the text box.
+
 ## PineLink on another PC (2026-12-28)
 
 - Pine Box → microphone menu → the install icon beside **Live Link** runs the bundled `desktop/pinelink/install-pinelink.ps1`. Nothing to type in.

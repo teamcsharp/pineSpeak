@@ -137,7 +137,7 @@ def test_pinelink_asks_again_when_spark_counts_from_a_lower_number():
         return 200, {"ok": True, "nabu_mode": "dictation", "next_cursor": 1, "items": []}
     me = types.SimpleNamespace(
         _stop=stop, spark=types.SimpleNamespace(configured=True, post=post), effective_client_instance="x",
-        _ext_dictation_cursor=9, _nabu_activity_seq=0, _seen_ext_ids=set(), nabu_mode="dictation",
+        capture_mute=types.SimpleNamespace(hold=lambda *a: None, release=lambda *a: None), _ext_dictation_cursor=9, _nabu_activity_seq=0, _seen_ext_ids=set(), nabu_mode="dictation",
         events=types.SimpleNamespace(publish=lambda *a: None), win32=types.SimpleNamespace(idle_seconds=lambda: 0, can_insert=lambda: True))
     cls = next(v for v in vars(service_mod).values() if hasattr(v, "_external_dictation_loop"))
     cls._external_dictation_loop(me)

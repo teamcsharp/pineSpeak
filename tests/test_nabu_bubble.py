@@ -63,7 +63,7 @@ def test_pinelink_publishes_each_step_once():
         return 200, replies.pop(0)
     me = types.SimpleNamespace(
         _stop=stop, spark=types.SimpleNamespace(configured=True, post=post), effective_client_instance="x",
-        _ext_dictation_cursor=0, _nabu_activity_seq=None, _seen_ext_ids=set(), nabu_mode="assistant", last_transcript=None,
+        capture_mute=types.SimpleNamespace(hold=lambda *a: None, release=lambda *a: None), _ext_dictation_cursor=0, _nabu_activity_seq=None, _seen_ext_ids=set(), nabu_mode="assistant", last_transcript=None,
         events=types.SimpleNamespace(publish=lambda n, d: shown.append(d["phase"]) if n == "nabu.activity" else None),
         win32=types.SimpleNamespace(idle_seconds=lambda: 0, can_insert=lambda: True, foreground_info=dict, set_clipboard=lambda t: None,
                                     probe_paste_target=lambda: {"ok": True, "editable": True, "target": "t"},
