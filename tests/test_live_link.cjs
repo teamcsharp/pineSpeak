@@ -1,5 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
+// Never reach the PineLink that is really running on this computer.
+process.env.PINELINK_URL='http://127.0.0.1:9';
 const {LiveLink,install,createWidget,plainText,formatDialogue,focusFailure}=require('../integrations/pinespeak-live-link.cjs');
 const BASE='/api/pinespeak/live-link';
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}

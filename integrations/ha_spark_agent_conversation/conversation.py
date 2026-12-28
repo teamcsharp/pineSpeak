@@ -101,7 +101,8 @@ class SparkAgentConversationEntity(
         nabu = getattr(self.prompt_manager, "nabu_dictation", None)
         if nabu is not None and nabu.should_intercept(user_input):
             spoken = (user_input.text or "").strip()
-            if spoken:
+            # stt.py normally delivered the words already, before any assistant step.
+            if spoken and not nabu.already_delivered(spoken):
                 ok, err = await nabu.async_send_dictation(spoken)
                 if not ok:
                     _LOGGER.warning("PineSpeak Nabu dictation ingest failed: %s", err)

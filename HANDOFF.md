@@ -31,7 +31,7 @@ The user wears a **ReSpeaker Clip pendant** (`Clip B1FB`) day-to-day across mult
 ```mermaid
 flowchart TB
     subgraph Hardware["Wearable Hardware"]
-        Clip["ReSpeaker Clip B1FB (nRF5340, fw v1.0.1)<br/>BLE MAC F9:6B:1C:0B:81:12<br/>5 GHz Wi-Fi: TacoNet (saved in flash, OFF in IDLE)"]
+        Clip["ReSpeaker Clip B1FB (nRF5340, fw v1.0.3)<br/>BLE MAC F9:6B:1C:0B:81:12<br/>5 GHz Wi-Fi: TacoNet (saved in flash, OFF in IDLE)"]
     end
 
     subgraph Spark["Spark Server — lilspark (ARM64 Linux, 10.89.1.246)"]
@@ -124,7 +124,7 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
 
 ## 4. Hardware Realities & Hard-Won Constraints (Do Not Violate!)
 
-### A. ReSpeaker Clip (`Clip B1FB`, MAC `F9:6B:1C:0B:81:12`, Firmware `v1.0.1`)
+### A. ReSpeaker Clip (`Clip B1FB`, MAC `F9:6B:1C:0B:81:12`, Firmware `v1.0.3`)
 1. **Single BLE Bond Only (`CONFIG_BT_MAX_PAIRED=1`, `CONFIG_BT_MAX_CONN=1`):** The Clip can only bond and connect to **one** Bluetooth host at a time. Spark (`lilspark`) is the sole BLE owner via `respeaker.service`. Never open a second BLE connection from another daemon or PC while Spark holds the bond.
 2. **Do NOT Force `LE 2M` PHY on Spark:** Tested live via `hcitool cmd 0x08 0x0032` — at `-74` to `-84 dBm` through household walls, `LE 2M` drops the BLE link immediately (`Not connected`). Keep `LE 1M` PHY (510-byte MTU).
 3. **Wi-Fi vs Recording Hardware RAM Sharing (`button.c:174-203`):**
@@ -142,11 +142,12 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
    - It only runs on firmware `>= 1.0.1`. `worker.py` skips the Wi-Fi burst for a recording that is arriving live, because Wi-Fi would cut it off.
    - **Reflashing is over USB in the charging dock, not Bluetooth.** The dock is on the Windows PC. Send `AT+USB=on` over BLE and the Clip appears as `2886:0069` (COM11); `clip.dfu.exe --port COM11 --list` puts it into recovery (`2886:8069`, COM9); then `clip.dfu.exe --bootloader --port COM9 --timeout 60 <zip>`. Takes about 90 s and keeps the bond and recordings. Never use `--erase-settings` or `--erase-sd`.
    - Packages: `%LOCALAPPDATA%\PineSpeak\firmware-update\clip-live-sync-1.0.1-ota.zip` (current) and `clip-idle-history-production-ota.zip` (1.0.0, known-good fallback).
-6. **Glyphy on the Clip's screen (firmware `1.0.2`).** `applications/clip/src/glyphy.c` draws the canonical face cell for cell from Quanta (`system/src/avatar/glyphy.js`) with Pine Box Radio's moods; do not restyle it. He listens during capture (mouth and side bars follow the voice), shows a random emotion when a recording ends, and shows tasks: Sending, Reading, Typed, History, Marked. Spark sends `AT+GLYPHY=reading|typed` in the background, only for a recording made in the last 2 minutes and only while the link is idle, so it never delays a transcription. Package: `clip-glyphy-1.0.2-ota.zip`; `clip-live-sync-1.0.1-ota.zip` is the version before it.
+6. **Glyphy on the Clip's screen (firmware `1.0.3`).** `applications/clip/src/glyphy.c` draws the canonical face cell for cell from Quanta (`system/src/avatar/glyphy.js`) with Pine Box Radio's moods; do not restyle it. He listens during capture (mouth and side bars follow the voice), shows a random emotion when a recording ends, and shows tasks: Reading, Typed, History, Marked. On the idle screen he is the battery and fills up to the charge level; while syncing he leans in from the side and winks (this wakes a dark screen, but never covers a recording). Spark sends `AT+GLYPHY=reading|typed` in the background, only for a recording made in the last 2 minutes and only while the link is idle, so it never delays a transcription. Package: `clip-glyphy-1.0.3-ota.zip`; `clip-glyphy-1.0.2-ota.zip` is the version before it.
 
 ### B. User UI & Double-Tap Contract
 - **Hardware double-tap MUST open ONLY Pine Box Desktop's original `Clipboard history` popup attached directly above the `PINESPEAK / LIVE LINK` activity pill (`pinespeak-activity.html`).**
 - **Do NOT re-enable `PineLinkTray.exe`'s automatic double-tap WinForms popup** (`?client=tray-overlay`). `GET http://127.0.0.1:8189/health` must report `"native_history_overlay": false`. The tray's own window is strictly manual (left-click the pine tree icon by the clock).
+- **Nabu dictation bubble:** the same activity pill shows Listening, Transcribing, Inserting and Text inserted. Path: Home Assistant `report_activity` → `POST /nabu/activity` → `/dictations/poll` (active PC only) → PineLink `/events` (`nabu.activity`) → `widget.showNabu`. Its close button hides that dictation only and never turns off Live Link.
 - **`auto_walkup_rtc` defaults to `false` (opt-in)** in `pinelink_service.py` so PineLink does not steal the Clip lease or fight PineBox for double-tap history.
 - **Formatting inserted text:** `formatDialogue()` in `pinespeak-live-link.cjs` cleans stray mid-sentence newlines/gaps, fixes capitalization, spacing around punctuation, and standalone `I`/`I'm`/`I've`/`I'll`/`I'd`.
 - **Never leave Pine Box Desktop closed:** After any edit or restart on Windows, verify `electron.exe` is running in **Session 1** with `MainWindowHandle != 0`.

@@ -126,6 +126,11 @@ class NabuModeUpdate(BaseModel):
     mode: Literal["assistant","dictation"]
     device_id: str|None=Field(default=None,max_length=64)
 
+class NabuActivity(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    phase: Literal["listening","transcribing","empty","failed"]
+    turn: int=Field(default=0,ge=0)
+
 class ExternalDictationIngest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     text: str=Field(min_length=1,max_length=100000)
@@ -135,6 +140,7 @@ class ExternalDictationIngest(BaseModel):
     started_at: float|None=None
     asr_ms: float|None=Field(default=None,ge=0,le=120000)
     asr_model: str=Field(default="wyoming-whisper",max_length=64)
+    dictation_id: str|None=Field(default=None,pattern=r"^[A-Za-z0-9_-]{8,60}$")
 
 class ExternalDictationPoll(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -764,6 +770,12 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             raise HTTPException(403,"Nabu dictation mode requires write and device permissions")
         return nabu.set_mode(req.mode,device_id=req.device_id)
 
+    @app.post(BASE+"/nabu/activity")
+    def nabu_activity(req:NabuActivity,client=passive_device):
+        if "write" not in client["scopes"]:
+            raise HTTPException(403,"Nabu activity requires write and device permissions")
+        return nabu.note_activity(req.phase,req.turn)
+
     @app.post(BASE+"/dictations/ingest")
     def dictations_ingest(req:ExternalDictationIngest,client=device):
         if "write" not in client["scopes"]:
@@ -776,6 +788,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             started_at=req.started_at,
             asr_ms=req.asr_ms,
             asr_model=req.asr_model,
+            dictation_id=req.dictation_id,
         )
 
     @app.post(BASE+"/dictations/transcribe")
@@ -786,8 +799,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         pcm=bytearray()
         async for part in request.stream():
             pcm.extend(part)
-            if len(pcm)>3_200_000:
-                raise HTTPException(413,"Dictation audio is limited to 100 seconds")
+            if len(pcm)>11_200_000:
+                raise HTTPException(413,"Dictation audio is limited to 350 seconds")
         if len(pcm)<3200 or len(pcm)%2:
             raise HTTPException(422,"Expected at least 0.1 seconds of 16-bit PCM")
         started=time.perf_counter()

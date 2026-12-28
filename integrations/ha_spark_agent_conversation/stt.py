@@ -33,7 +33,8 @@ FALLBACK_HOST, FALLBACK_PORT = "127.0.0.1", 10300
 RATE = 16000
 FRAME_BYTES = 640  # 20 ms, 16-bit mono
 PAUSE_FRAMES = 20  # 0.4 s of quiet starts an early transcription
-MAX_AUDIO_BYTES = 90 * RATE * 2
+MAX_AUDIO_BYTES = 330 * RATE * 2
+SPOKEN_FRAMES = 10  # 0.2 s above the room's noise: worth keeping
 
 
 def frame_level(frame: bytes) -> float:
@@ -57,6 +58,7 @@ class PauseTracker:
         self._quiet = 0
         self._heard = False
         self.snapshot_frames = 0
+        self.voiced = 0
 
     def threshold(self) -> float:
         ordered = sorted(self.levels[-1500:])
@@ -76,6 +78,7 @@ class PauseTracker:
                 continue
             if level > self.threshold():
                 self._quiet, self._heard = 0, True
+                self.voiced += 1
             else:
                 self._quiet += 1
                 if self._quiet == PAUSE_FRAMES and self._heard:
@@ -109,6 +112,7 @@ class PineSpeakSpeechToText(stt.SpeechToTextEntity):
 
     def __init__(self, entry: ConfigEntry) -> None:
         self._controller = entry.runtime_data.nabu_dictation
+        self._controller.transcriber = self.async_words
         self._attr_unique_id = f"{entry.entry_id}_pinespeak_gpu_stt"
         self.entity_id = ENTITY_ID
 
@@ -134,7 +138,7 @@ class PineSpeakSpeechToText(stt.SpeechToTextEntity):
             TRANSCRIBE_URL,
             data=pcm,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream"},
-            timeout=ClientTimeout(total=20),
+            timeout=ClientTimeout(total=45),
         ) as resp:
             resp.raise_for_status()
             return str((await resp.json())["text"]).strip()
@@ -156,12 +160,25 @@ class PineSpeakSpeechToText(stt.SpeechToTextEntity):
                     return Transcript.from_event(event).text.strip()
         raise OSError("Wyoming Whisper closed the connection")
 
+    async def async_words(self, pcm: bytes) -> str:
+        """Words from kept audio. An empty answer is only believed from both engines."""
+        try:
+            text = await self._transcribe(pcm)
+        except (ClientError, TimeoutError, KeyError, ValueError) as err:
+            _LOGGER.warning("PineSpeak GPU speech unavailable (%s); using CPU Whisper", err)
+            text = ""
+        return text or await self._fallback(pcm)
+
     async def async_process_audio_stream(
         self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> stt.SpeechResult:
+        controller = self._controller
+        dictating = controller.enabled
+        key = controller.new_utterance()
         audio = bytearray()
         tracker = PauseTracker()
         early: asyncio.Task[str] | None = None
+        kept: asyncio.Task | None = None
         try:
             async for chunk in stream:
                 if len(audio) < MAX_AUDIO_BYTES:
@@ -175,28 +192,60 @@ class PineSpeakSpeechToText(stt.SpeechToTextEntity):
                         else:
                             tracker.snapshot_frames = 0
             ended = time.monotonic()
-            text: str | None = None
+            pcm = bytes(audio)
+            spoken = tracker.voiced >= SPOKEN_FRAMES
+            controller.report_activity("transcribing")
+            if spoken:
+                kept = controller.keep_audio(key, pcm, inject=dictating)
+            text = ""
             engine = "gpu-large-v3-turbo"
             if early is not None and tracker.still_valid():
                 try:
                     text = await early
                     engine = "gpu-large-v3-turbo-early"
                 except (ClientError, TimeoutError, KeyError, ValueError):
-                    text = None
-            if text is None:
+                    text = ""
+            if not text:
+                engine = "gpu-large-v3-turbo"
                 try:
-                    text = await self._transcribe(bytes(audio))
+                    text = await self._transcribe(pcm)
                 except (ClientError, TimeoutError, KeyError, ValueError) as err:
                     _LOGGER.warning("PineSpeak GPU speech unavailable (%s); using CPU Whisper", err)
-                    text = await self._fallback(bytes(audio))
+                    text = await self._fallback(pcm)
                     engine = "wyoming-whisper"
+                else:
+                    if not text and spoken:
+                        text = await self._fallback(pcm)
+                        engine = "wyoming-whisper"
             took = (time.monotonic() - ended) * 1000
-            self._controller.last_asr = (time.monotonic(), took, engine)
+            controller.last_asr = (time.monotonic(), took, engine)
             _LOGGER.info("Nabu speech ready %.0f ms after listening ended (%s)", took, engine)
+            if kept is not None:
+                await kept
+            if not text:
+                controller.report_activity("empty")
+                await controller.async_discard(key)
+            elif dictating:
+                await controller.async_deliver(key, text, inject=True)
+            else:
+                # The assistant answers without waiting for its copy in history.
+                done = self.hass.async_create_task(controller.async_deliver(key, text, inject=False))
+                done.add_done_callback(lambda _task: controller.release(key))
+                key = ""
             return stt.SpeechResult(text, stt.SpeechResultState.SUCCESS)
+        except asyncio.CancelledError:
+            # Stopped from outside: what was said still goes to history.
+            if kept is None and tracker.voiced >= SPOKEN_FRAMES:
+                kept = controller.keep_audio(key, bytes(audio), inject=False)
+            raise
         except Exception:
             _LOGGER.exception("Nabu speech-to-text failed")
+            if kept is None and tracker.voiced >= SPOKEN_FRAMES:
+                kept = controller.keep_audio(key, bytes(audio), inject=dictating)
+            controller.report_activity("failed")
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
         finally:
             if early is not None and not early.done():
                 early.cancel()
+            if key:
+                controller.release(key)

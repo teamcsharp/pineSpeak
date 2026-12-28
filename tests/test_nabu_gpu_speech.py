@@ -58,9 +58,23 @@ def sound(seconds, level):
     return array.array("h", [int(rng.gauss(0, level)) for _ in range(int(16000 * seconds))]).tobytes()
 
 
-def run(mod, pieces, replies, chunk=2048):
+def run(mod, pieces, replies, chunk=2048, enabled=True, breaks=None):
     calls = []
-    controller = types.SimpleNamespace(last_asr=None)
+    controller = types.SimpleNamespace(last_asr=None, steps=[], kept=[], sent=[], gone=[], enabled=enabled)
+    controller.report_activity = controller.steps.append
+    controller.new_utterance = lambda: "key"
+    controller.release = lambda key: None
+
+    def keep_audio(key, pcm, *, inject):
+        controller.kept.append((len(pcm), inject))
+        return asyncio.get_running_loop().create_task(asyncio.sleep(0))
+
+    async def deliver(key, text, *, inject):
+        controller.sent.append((text, inject))
+
+    async def discard(key):
+        controller.gone.append(key)
+    controller.keep_audio, controller.async_deliver, controller.async_discard = keep_audio, deliver, discard
     entity = mod.PineSpeakSpeechToText(types.SimpleNamespace(
         runtime_data=types.SimpleNamespace(nabu_dictation=controller), entry_id="e"))
 
@@ -82,10 +96,17 @@ def run(mod, pieces, replies, chunk=2048):
         for start in range(0, len(data), chunk):
             yield data[start : start + chunk]
             await asyncio.sleep(0)
+        if breaks:
+            raise breaks
 
     async def main():
         entity.hass = types.SimpleNamespace(async_create_task=asyncio.get_running_loop().create_task)
-        return await entity.async_process_audio_stream(None, stream())
+        try:
+            result = await entity.async_process_audio_stream(None, stream())
+        except asyncio.CancelledError:
+            result = None
+        await asyncio.sleep(0.01)
+        return result
 
     return asyncio.run(main()), calls, controller, sum(map(len, pieces))
 
@@ -96,6 +117,37 @@ def test_words_are_ready_when_listening_ends(stt_module):
     assert result.text == "early words"
     assert len(calls) == 1 and calls[0] < total
     assert controller.last_asr[2].endswith("early")
+    assert controller.steps == ["transcribing"]
+
+
+def test_silence_is_shown_as_nothing_heard(stt_module):
+    _, _, controller, _ = run(stt_module, [sound(1, 40)], [""])
+    assert controller.steps == ["transcribing", "empty"] and controller.kept == [] and controller.sent == []
+
+
+SPEECH = [sound(0.5, 40), sound(2, 2000)]
+
+
+def test_audio_is_kept_and_words_are_sent_before_any_assistant_step(stt_module):
+    _, _, controller, total = run(stt_module, SPEECH, ["my words"])
+    assert controller.kept == [(total, True)] and controller.sent == [("my words", True)] and not controller.gone
+
+
+def test_assistant_requests_go_to_history_without_being_typed(stt_module):
+    result, _, controller, _ = run(stt_module, SPEECH, ["lights on"], enabled=False)
+    assert result.text == "lights on" and controller.sent == [("lights on", False)]
+
+
+def test_speech_the_gpu_returns_nothing_for_gets_a_second_opinion(stt_module):
+    result, calls, controller, total = run(stt_module, SPEECH, [""])
+    assert result.text == "cpu words" and calls == [total, -total] and controller.sent == [("cpu words", True)]
+
+
+def test_interrupted_speech_is_kept_for_history(stt_module):
+    result, _, controller, total = run(stt_module, SPEECH, ["x"], breaks=asyncio.CancelledError())
+    assert result is None and controller.kept == [(total, False)]
+    _, _, controller, total = run(stt_module, SPEECH, ["x"], breaks=OSError("link lost"))
+    assert controller.kept == [(total, True)] and controller.steps == ["failed"]
 
 
 @pytest.mark.parametrize("level", [2000, 250])
@@ -132,7 +184,7 @@ def test_transcribe_route_checks_scope_and_audio(nabu_app, monkeypatch):  # noqa
     with TestClient(app) as client:
         assert client.post(url, content=b"\0" * 6400, headers=_auth("nabu-reader-tok")).status_code == 403
         assert client.post(url, content=b"\0" * 10, headers=_auth("nabu-voice-tok")).status_code == 422
-        assert client.post(url, content=b"\0" * 3_200_002, headers=_auth("nabu-voice-tok")).status_code == 413
+        assert client.post(url, content=b"\0" * 11_200_002, headers=_auth("nabu-voice-tok")).status_code == 413
         ok = client.post(url, content=b"\0" * 6400, headers=_auth("nabu-voice-tok"))
         assert ok.status_code == 200 and ok.json()["text"] == "Hello."
     assert seen == [b"\0" * 6400]

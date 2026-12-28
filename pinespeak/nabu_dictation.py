@@ -33,13 +33,32 @@ class ExternalDictationRouter:
         self.mode_updated_at = 0.0
         self.dictation_count = 0
         self.last_dictation_at: float | None = None
-        self.cursor = 0
+        # Time based: PineLink remembers the last number it saw, so counting
+        # from zero again after a restart made it skip new dictations.
+        self.cursor = int(time.time() * 1000)
         self.queue: deque[dict[str, Any]] = deque(maxlen=self.MAX_QUEUE)
         self.active_pc_hash: str | None = None
         self.active_pc_name: str | None = None
         self.active_pc_at: float = 0.0
         self.seen_pcs: dict[str, dict[str, Any]] = {}
+        # What the speaker is doing right now, for the on-screen bubble.
+        self.activity: dict[str, Any] = {"seq": 0, "phase": None, "at": 0.0}
+        self._activity_turn = 0
+        self._activity_done_turn = -1
         self._load_persisted_mode()
+
+    def note_activity(self, phase: str, turn: int = 0) -> dict[str, Any]:
+        """Record a step of a dictation. A late step of a finished turn is ignored."""
+        now = time.time()
+        with self._lock:
+            if turn < self._activity_turn or turn <= self._activity_done_turn:
+                return {"ok": True, "accepted": False}
+            self._activity_turn = turn
+            if phase in ("empty", "failed"):
+                self._activity_done_turn = turn
+            # Time based, so numbers keep rising across a restart.
+            self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": phase, "at": now}
+        return {"ok": True, "accepted": True}
 
     def _load_persisted_mode(self) -> None:
         try:
@@ -163,6 +182,7 @@ class ExternalDictationRouter:
         started_at: float | None = None,
         asr_ms: float | None = None,
         asr_model: str = "wyoming-whisper",
+        dictation_id: str | None = None,
     ) -> dict[str, Any]:
         cleaned = str(text or "").strip()
         if not cleaned:
@@ -180,7 +200,10 @@ class ExternalDictationRouter:
             if isinstance(started_at, (int, float)) and math.isfinite(started_at) and started_at > 0
             else now
         )
-        capture_id = f"{clean_source}_{uuid.uuid4().hex[:12]}"
+        capture_id = f"{clean_source}_{dictation_id or uuid.uuid4().hex[:12]}"
+        if dictation_id and self.store.get_history(f"capture:{capture_id}"):
+            # Its first confirmation was lost on the way back; never insert twice.
+            return {"ok": True, "duplicate": True, "history_id": f"capture:{capture_id}", "session_id": capture_id}
         history_entry = self.store.save_capture(
             capture_id,
             clean_source,
@@ -215,6 +238,7 @@ class ExternalDictationRouter:
 
         with self._lock:
             self.dictation_count += 1
+            self._activity_done_turn = self._activity_turn
             self.last_dictation_at = now
             item_id = None
             target_pc = self.active_pc_name
@@ -308,4 +332,6 @@ class ExternalDictationRouter:
                 "next_cursor": self.cursor,
                 "server_time": now,
                 "items": claimed,
+                # Only the PC that will receive the words shows the bubble.
+                "activity": {**self.activity, "age": round(now - self.activity["at"], 2)} if is_primary else None,
             }

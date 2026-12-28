@@ -1089,6 +1089,46 @@ class LiveLink {
   }
 }
 
+// The Nabu speaker works without the Clip, so its steps are shown over whatever
+// the bubble says about Live Link, and give way again when they are done.
+const NABU_STEPS={
+  mode_dictation:['ready','Dictation mode on','Press the Nabu button and speak',3500],
+  mode_assistant:['finished','Assistant mode on','Nabu answers instead of typing',3000],
+  listening:['listening','Listening on Nabu','Press again or pause to insert',75000],
+  transcribing:['transcribing','Transcribing','Turning your words into text',25000],
+  inserting:['transcribing','Inserting text','Typing into the focused text box',10000],
+  inserted:['delivered','Text inserted','Ready for the next dictation',2500],
+  clipboard:['copied','Copied to clipboard','No text box was focused; press Ctrl+V',5000],
+  empty:['finished','Nothing heard','Press the Nabu button to try again',2500],
+  failed:['error','Could not insert yet','Your words are kept and will be in history',6000]
+};
+function listenToPineLink(url,onEvent,{retryMs=2000,setTimer=setTimeout}={}){
+  let closed=false,request=null,timer=null;
+  function connect(){
+    if(closed)return;
+    let done=false;
+    const again=()=>{if(done||closed)return;done=true;try{request?.destroy();}catch{}timer=setTimer(connect,retryMs);timer?.unref?.();};
+    // PineLink sends a keepalive every 15 s, so a longer silence is a dead link.
+    request=http.get(url,{headers:{Accept:'text/event-stream'},timeout:40000},res=>{
+      if(res.statusCode!==200){res.resume();again();return;}
+      let buffer='';res.setEncoding('utf8');
+      res.on('data',chunk=>{
+        buffer+=chunk;if(buffer.length>1048576){again();return;}
+        let end;
+        while((end=buffer.indexOf('\n\n'))>=0){
+          const block=buffer.slice(0,end);buffer=buffer.slice(end+2);
+          const name=/^event: (.*)$/m.exec(block)?.[1],data=/^data: (.*)$/m.exec(block)?.[1];
+          if(!name||!data)continue;
+          try{onEvent(name,JSON.parse(data));}catch{}
+        }
+      });
+      res.on('end',again);res.on('close',again);res.on('error',again);
+    });
+    request.on('timeout',again);request.on('error',again);
+  }
+  connect();
+  return ()=>{closed=true;clearTimeout(timer);try{request?.destroy();}catch{}};
+}
 function createWidget(options){
   // Electron's screen export may be a lazy native-module getter. Do not even
   // read it, subscribe to it, or construct BrowserWindow until app is ready.
@@ -1099,6 +1139,7 @@ function createWidget(options){
   let screen=null,ready=false,destroyed=false,pendingPoint=null;
   let win=null,timer=null,lastState=null,point=null,visible=false,historyOpen=false,historyPoint=null,historyEpoch=0;
   let windowShown=false,searchFocused=false,lastBounds=null;
+  let nabu=null,nabuTimer=null,nabuHidden=false;
   let historyReads=0,copyBusy=false,insertBusy=false,historyInsertAbort=null,historyEnableAbort=null,enableBusy=false,dismissed=false,dismissedGeneration=null,historyGuard=null;
   const own=event=>{
     if(!win||win.isDestroyed()||event.sender!==win.webContents||!event.senderFrame||
@@ -1198,7 +1239,7 @@ function createWidget(options){
   // The spare may read status while loading; every action still requires win.
   ipcMain.handle('pinespeak:activity-status',event=>{
     if(!(spare&&!spare.isDestroyed()&&event.sender===spare.webContents&&event.senderFrame&&event.senderFrame===spare.webContents.mainFrame))own(event);
-    return getStatus();
+    return shown(getStatus());
   });
   ipcMain.handle('pinespeak:activity-history-open',event=>{own(event);return setHistory(true);});
   ipcMain.handle('pinespeak:activity-history-close',event=>{own(event);return setHistory(false);});
@@ -1365,6 +1406,7 @@ function createWidget(options){
   ipcMain.handle('pinespeak:activity-stop',event=>{
     own(event);const state=getStatus();
     if(historyOpen){dismissHistory();return getStatus();}
+    if(nabu){nabuHidden=true;endNabu();return getStatus();}
     // Closing this notice must not turn off Live Link.
     if(state.connection_notice===true){onDismissNotice();return getStatus();}
     const finishCapture=state.enabled&&!state.finishing&&state.mode!=='button'&&
@@ -1434,12 +1476,33 @@ function createWidget(options){
       if(spare===created){dropRetired();notifySpare();return;}
       if(historyOpen&&historyGuard&&!historyGuard()){releaseHistory();notifyHistory();update(lastState||getStatus());return;}
       if(!destroyed&&ready&&win===created&&visible&&lastState&&!created.isDestroyed()){
-        win.webContents.send('pinespeak:activity-state',lastState);notifyHistory();position();showWindow(true);
+        win.webContents.send('pinespeak:activity-state',shown(lastState));notifyHistory();position();showWindow(true);
       }
     });
     created.on('closed',()=>{if(spare===created)spare=null;if(retired===created)retired=null;if(win!==created)return;releaseHistory();cancel(timer);timer=null;visible=false;windowShown=false;searchFocused=false;lastBounds=null;win=null;});
     created.loadFile(html).catch(()=>{if((win===created||spare===created)&&!created.isDestroyed())created.destroy();});
     return created;
+  }
+  function shown(state){
+    return nabu?{...nabu,enabled:state?.enabled===true,base_mode:state?.mode,history_warning:state?.history_warning,
+      inserted_segments:state?.inserted_segments}:state;
+  }
+  function endNabu(){
+    cancel(nabuTimer);nabuTimer=null;
+    if(!nabu)return;
+    nabu=null;update(lastState||getStatus());
+  }
+  function showNabu(phase){
+    const step=Object.hasOwn(NABU_STEPS,phase)?NABU_STEPS[phase]:null;
+    if(destroyed||!step)return;
+    // Closing the bubble hides the rest of that dictation, not the next one.
+    if(phase==='listening'||phase.startsWith('mode_'))nabuHidden=false;
+    if(nabuHidden)return;
+    if(phase==='inserted'||phase==='clipboard')queuePage(400);
+    cancel(nabuTimer);
+    nabu={state:step[0],mode:'nabu',progress:step[1],reason:step[2]};
+    nabuTimer=schedule(endNabu,step[3]);
+    update(lastState||getStatus());
   }
   function update(state){
     if(destroyed)return;
@@ -1456,12 +1519,12 @@ function createWidget(options){
     const outcome=button?state.activity_visible===true:
       ['copied','delivered','finished','error','unavailable','waiting_for_text_field'].includes(state.state);
     // An earlier dismissal hides capture receipts, not a lost pendant.
-    visible=historyOpen||(!dismissed||state.connection_notice===true)&&(active||outcome);
+    visible=historyOpen||nabu!==null||(!dismissed||state.connection_notice===true)&&(active||outcome);
     if(!ready)return;
     if(!visible){hideWindow();return;}
     ensure();if(!win||win.isDestroyed())return;
-    position();win.webContents.send('pinespeak:activity-state',state);showWindow();
-    if(!active&&!historyOpen)timer=schedule(()=>{
+    position();win.webContents.send('pinespeak:activity-state',shown(state));showWindow();
+    if(!nabu&&!active&&!historyOpen)timer=schedule(()=>{
       if(historyOpen)return;visible=false;hideWindow();
     },button?Math.max(1,Math.min(5000,Number(state.activity_ttl_ms)||1)):state.queued_chars?30000:5000);
   }
@@ -1485,6 +1548,7 @@ function createWidget(options){
   }
   function destroy(){
     if(destroyed)return;destroyed=true;
+    cancel(nabuTimer);nabuTimer=null;nabu=null;
     cancel(warmTimer);cancel(pageTimer);warmTimer=pageTimer=null;historyPage=null;
     app?.removeListener?.('ready',activate);
     cancel(timer);timer=null;visible=false;releaseHistory();++historyEpoch;
@@ -1498,7 +1562,7 @@ function createWidget(options){
     if(typeof app.whenReady==='function')Promise.resolve(app.whenReady()).then(activate).catch(()=>{});
     else app.once?.('ready',activate);
   }else activate();
-  return {update,target,destroy,openHistory:(nativePoint,current)=>{
+  return {update,target,destroy,showNabu,openHistory:(nativePoint,current)=>{
     if(destroyed||typeof current==='function'&&!current())return {open:false};
     if(nativePoint)target(nativePoint);return setHistory(true,current);
   },toggleHistory:(nativePoint,current)=>{
@@ -1823,7 +1887,10 @@ function install(options){
   };
   for(const [name,handle]of Object.entries(handlers))ipcMain.handle(name,(event,arg)=>{own(event);return handle(arg);});
   const bound=new WeakSet();
-  const close=()=>{localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
+  const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
+    if(name==='nabu.activity')widget.showNabu(String(data?.phase||''));
+  }):null;
+  const close=()=>{stopNabu?.();localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
   let localAsr=null;
   if(options.localAsr!==false&&app&&typeof app.isReady==='function'&&fs.existsSync(path.join(__dirname,'pinespeak-local-asr.cjs'))){
     try{
@@ -1858,4 +1925,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={install,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={install,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

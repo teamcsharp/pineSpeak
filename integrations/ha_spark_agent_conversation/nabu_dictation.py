@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
 
+from .nabu_outbox import NabuOutbox
+
 _LOGGER = logging.getLogger(__name__)
 
 CONF_NABU_DICTATION_MODE = "nabu_dictation_mode"
@@ -31,17 +34,21 @@ NABU_VAD_SELECT_ENTITY = "select.home_assistant_voice_09f8a8_finished_speaking_d
 DEFAULT_NABU_DEVICE_ID = "a1bd33cc8ed13ad7fe50ef34d9e1955d"
 PINESPEAK_URL = "http://127.0.0.1:8179"
 PINESPEAK_TOKEN_PATH = Path("/config/.pinespeak_nabu.token")
+OUTBOX_PATH = Path("/config/.pinespeak_nabu_outbox")
+OUTBOX_RETRY_SECONDS = 5.0
+# Later than this the words go to history only: the user has moved on.
+OUTBOX_INSERT_SECONDS = 15.0
 DICTATION_LED_RGB = [34, 211, 138]  # PineLink emerald green
 DICTATION_LED_BRIGHTNESS = 180
 
 # Dictation mode dead-air tolerance:
 # Double the silence wait before cutting to transcription + allow slightly more
-# natural breathing/dead-air pauses and up to 60s continuous dictation.
+# natural breathing/dead-air pauses and up to 5 minutes continuous dictation.
 DICTATION_SILENCE_MULTIPLIER = 2.0
 DICTATION_MIN_SILENCE_SECONDS = 2.0
 DICTATION_IN_COMMAND_SPEECH_THRESHOLD = 0.38
 DICTATION_RESET_SECONDS = 1.6
-DICTATION_TIMEOUT_SECONDS = 60.0
+DICTATION_TIMEOUT_SECONDS = 300.0
 
 _ORIG_SEGMENTER_CLS = assist_vad_mod.VoiceCommandSegmenter
 _ORIG_ABORT_PIPELINE = esphome_sat_mod.EsphomeAssistSatellite._abort_pipeline
@@ -54,7 +61,7 @@ class NabuDictationController:
     - While dictation mode is active:
       * Switches Voice PE finished-speaking detection to "relaxed" and doubles
         the VAD silence cutoff (min 2.0s, ~2.5s when relaxed) with gentler
-        mid-sentence dead-air tolerance and a 60s utterance cap.
+        mid-sentence dead-air tolerance and a 5 minute utterance cap.
       * Single-pressing and speaking sends transcribed speech directly to
         PineSpeak/PineLink for history + active-PC text-box injection, bypassing
         the Spark Agent LLM and staying silent.
@@ -73,6 +80,17 @@ class NabuDictationController:
         # (finished_monotonic, wait_ms, engine) from stt.py for the latency profiler.
         self.last_asr: tuple[float, float, str] | None = None
         self._led_refresh_task: asyncio.Task | None = None
+        # On-screen bubble: a turn starts when the button is pressed.
+        self._activity_turn = 0
+        self._activity_phase: str | None = None
+        self._activity_tasks: set[asyncio.Task] = set()
+        self.outbox = NabuOutbox(OUTBOX_PATH)
+        self._outbox_lock = asyncio.Lock()
+        self._outbox_busy: set[str] = set()
+        self._outbox_task: asyncio.Task | None = None
+        self._delivered: tuple[float, str] | None = None
+        # Set by stt.py: turns kept audio into words.
+        self.transcriber: Callable[[bytes], Awaitable[str]] | None = None
         self._vad_patched: bool = False
         self._abort_patched: bool = False
         self._graceful_task_ids: set[int] = set()
@@ -252,6 +270,9 @@ class NabuDictationController:
                 self.hass, [NABU_SATELLITE_ENTITY], self._handle_satellite_state_change
             )
         )
+        self._outbox_task = self.hass.async_create_background_task(
+            self._outbox_loop(), "pinespeak_nabu_outbox"
+        )
         self.hass.async_create_task(self._sync_mode_to_pinespeak(self.enabled))
         if self.enabled:
             self.hass.async_create_task(self._apply_vad_select(True))
@@ -270,6 +291,8 @@ class NabuDictationController:
             except Exception:
                 pass
         self._unsubs.clear()
+        if self._outbox_task and not self._outbox_task.done():
+            self._outbox_task.cancel()
         if self._led_refresh_task and not self._led_refresh_task.done():
             self._led_refresh_task.cancel()
 
@@ -296,11 +319,48 @@ class NabuDictationController:
         self.hass.async_create_task(self.async_set_mode(target, announce=True))
 
     @callback
+    def report_activity(self, phase: str) -> None:
+        """Tell PineSpeak what the speaker is doing. Never delays or fails a dictation."""
+        if not self.enabled:
+            return
+        if phase == "listening":
+            self._activity_turn = max(self._activity_turn + 1, int(time.time() * 1000))
+        elif self._activity_phase not in ("listening", "transcribing"):
+            return
+        self._activity_phase = phase
+        turn = self._activity_turn
+
+        async def _send() -> None:
+            try:
+                token = await self._async_read_token()
+                if not token:
+                    return
+                async with async_get_clientsession(self.hass).post(
+                    f"{PINESPEAK_URL}/api/v1/pinespeak/nabu/activity",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"phase": phase, "turn": turn},
+                    timeout=2,
+                ):
+                    pass
+            except (ClientError, TimeoutError) as err:
+                _LOGGER.debug("Could not report Nabu activity: %s", err)
+
+        task = self.hass.async_create_task(_send())
+        self._activity_tasks.add(task)
+        task.add_done_callback(self._activity_tasks.discard)
+
+    @callback
     def _handle_satellite_state_change(self, event: Event) -> None:
         if not self.enabled:
             return
         new_state = event.data.get("new_state")
+        if new_state is not None and new_state.state == "listening":
+            old_state = event.data.get("old_state")
+            if old_state is None or old_state.state != "listening":
+                self.report_activity("listening")
         if new_state is not None and new_state.state == "idle":
+            if self._activity_phase == "listening":
+                self.report_activity("empty")  # cancelled before any words
             self._schedule_led_refresh(0.5)
 
     def _schedule_led_refresh(self, delay_s: float) -> None:
@@ -398,19 +458,118 @@ class NabuDictationController:
             if self.enabled:
                 self._schedule_led_refresh(2.6)
 
-    async def async_send_dictation(self, text: str) -> tuple[bool, str | None]:
+    async def _outbox_call(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        async with self._outbox_lock:
+            return await self.hass.async_add_executor_job(lambda: method(*args, **kwargs))
+
+    def new_utterance(self) -> str:
+        key = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+        self._outbox_busy.add(key)
+        return key
+
+    def release(self, key: str) -> None:
+        """Whatever is still on disk now belongs to the retry loop."""
+        self._outbox_busy.discard(key)
+
+    def keep_audio(self, key: str, pcm: bytes, *, inject: bool) -> asyncio.Task:
+        """Write the audio without delaying its transcription."""
+
+        async def _keep() -> None:
+            try:
+                await self._outbox_call(self.outbox.add, key, pcm, inject=inject)
+            except OSError:
+                _LOGGER.exception("Could not keep Nabu audio on disk")
+
+        return self.hass.async_create_task(_keep())
+
+    async def async_deliver(self, key: str, text: str, *, inject: bool) -> bool:
+        """Hand the words to PineSpeak; they stay on disk until it confirms them."""
+        ok, detail = await self.async_send_dictation(text, dictation_id=key, inject=inject)
+        try:
+            if ok:
+                await self._outbox_call(self.outbox.remove, key)
+            else:
+                _LOGGER.warning("Nabu words kept for retry: %s", detail)
+                await self._outbox_call(self.outbox.set_text, key, text)
+        except OSError:
+            _LOGGER.exception("Could not update the Nabu outbox")
+        if inject:
+            # The assistant step that follows must not send these words again.
+            self._delivered = (time.monotonic(), text.strip())
+            if not ok:
+                self._activity_phase = "transcribing"
+                self.report_activity("failed")
+        return ok
+
+    def already_delivered(self, text: str) -> bool:
+        done, self._delivered = self._delivered, None
+        return bool(done and time.monotonic() - done[0] < 30 and done[1] == text.strip())
+
+    async def async_discard(self, key: str) -> None:
+        await self._outbox_call(self.outbox.remove, key)
+
+    async def async_retry_outbox(self) -> None:
+        for item in await self._outbox_call(self.outbox.entries):
+            if item["id"] in self._outbox_busy:
+                continue
+            try:
+                await self._retry_one(item)
+            except asyncio.CancelledError:
+                raise
+            except FileNotFoundError:
+                await self.async_discard(item["id"])  # neither words nor audio left
+            except Exception as err:
+                # One bad entry must not hold up the others.
+                _LOGGER.debug("Nabu outbox will retry %s: %s", item["id"], err)
+
+    async def _retry_one(self, item: dict[str, Any]) -> None:
+        key, text = item["id"], item.get("text")
+        if not text:
+            if self.transcriber is None:
+                return
+            pcm = await self._outbox_call(self.outbox.audio, key)
+            text = (await self.transcriber(pcm)).strip()
+            if not text:
+                await self.async_discard(key)  # two engines agree nothing was said
+                return
+            await self._outbox_call(self.outbox.set_text, key, text)
+        fresh = time.time() - float(item.get("at") or 0) < OUTBOX_INSERT_SECONDS
+        ok, detail = await self.async_send_dictation(
+            text, dictation_id=key, inject=bool(item.get("inject")) and fresh
+        )
+        if not ok:
+            raise OSError(detail)
+        await self.async_discard(key)
+        _LOGGER.info("Recovered Nabu words into PineSpeak history")
+
+    async def _outbox_loop(self) -> None:
+        while True:
+            try:
+                await self.async_retry_outbox()
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                _LOGGER.debug("Nabu outbox will retry: %s", err)
+            await asyncio.sleep(OUTBOX_RETRY_SECONDS)
+
+    async def async_send_dictation(
+        self, text: str, *, dictation_id: str | None = None, inject: bool = True
+    ) -> tuple[bool, str | None]:
         """Deliver spoken text straight to PineSpeak for history + active-PC injection."""
         token = await self._async_read_token()
         if not token:
             return False, "PineSpeak Nabu token file is missing."
+        self._activity_phase = "sent"
         session = async_get_clientsession(self.hass)
         payload = {
             "text": text,
             "source": "nabu",
             "device_id": "Nabu_09f8a8",
-            "inject": True,
+            "inject": inject,
             "asr_model": "wyoming-whisper",
         }
+        if dictation_id:
+            payload["dictation_id"] = dictation_id
         if self.last_asr and time.monotonic() - self.last_asr[0] < 5:
             payload["asr_ms"] = round(self.last_asr[1], 1)
             payload["asr_model"] = self.last_asr[2]

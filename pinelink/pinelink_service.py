@@ -945,6 +945,7 @@ class PineLinkService:
         # Nabu Voice PE triple-press dictation mode & active-PC delivery loop
         self.nabu_mode: str = "assistant"
         self._ext_dictation_cursor: int = 0
+        self._nabu_activity_seq: int | None = None
         self._seen_ext_ids: set[str] = set()
 
         self._threads: list[threading.Thread] = []
@@ -1222,16 +1223,32 @@ class PineLinkService:
                     continue
 
                 new_mode = str(res.get("nabu_mode") or "assistant")
+                first_poll = self._nabu_activity_seq is None
                 if new_mode != self.nabu_mode:
                     self.nabu_mode = new_mode
+                    if not first_poll and res.get("active_pc"):
+                        self.events.publish("nabu.activity", {"phase": "mode_" + new_mode})
                     self.events.publish(
                         "nabu.mode",
                         {"mode": new_mode, "dictation_active": new_mode == "dictation", "at": time.time()},
                     )
 
+                activity = res.get("activity")
+                if first_poll:
+                    self._nabu_activity_seq = 0
+                if isinstance(activity, dict) and int(activity.get("seq") or 0) > self._nabu_activity_seq:
+                    self._nabu_activity_seq = int(activity["seq"])
+                    # An old step is not news: PineLink or this PC was away.
+                    if activity.get("phase") and float(activity.get("age") or 0) < 5:
+                        self.events.publish("nabu.activity", {"phase": str(activity["phase"])})
+
                 next_cur = int(res.get("next_cursor") or 0)
-                if next_cur > self._ext_dictation_cursor:
-                    self._ext_dictation_cursor = next_cur
+                if next_cur < self._ext_dictation_cursor:
+                    # Spark counts from a lower number again. Ask for everything
+                    # still waiting; anything already handled is recognised by ID.
+                    self._ext_dictation_cursor = 0
+                    continue
+                self._ext_dictation_cursor = next_cur
 
                 srv_time = res.get("server_time")
                 for item in res.get("items") or []:
@@ -1247,6 +1264,7 @@ class PineLinkService:
                     if not text:
                         continue
 
+                    self.events.publish("nabu.activity", {"phase": "inserting"})
                     now_local = time.time()
                     offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
                     recv_srv = now_local + offset
@@ -1271,6 +1289,10 @@ class PineLinkService:
                     else:
                         self.win32.set_clipboard(text)
 
+                    self.events.publish(
+                        "nabu.activity",
+                        {"phase": "inserted" if delivery == "nabu_inserted" else "clipboard"},
+                    )
                     delivered_srv = time.time() + offset
                     sid = str(item.get("session_id") or cid)
                     if sid:
