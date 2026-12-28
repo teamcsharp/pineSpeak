@@ -81,6 +81,7 @@ deploy_changed() {
     for target_dir in "/home/ehm_eckx/PineStack/desktop/pinelink" "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinelink"; do
       if [[ -d "$target_dir" ]]; then
         cp -f "$REPO/pinelink/pinelink_service.py" "$target_dir/" 2>/dev/null || true
+        cp -f "$REPO/pinelink/library_backup.py" "$target_dir/" 2>/dev/null || true
         cp -f "$REPO/pinelink/profiler.html" "$target_dir/" 2>/dev/null || true
         cp -f "$REPO/pinelink/windows/PineLinkTray.cs" "$target_dir/" 2>/dev/null || true
         cp -f "$REPO/pinelink/windows/install-pinelink.ps1" "$target_dir/" 2>/dev/null || true

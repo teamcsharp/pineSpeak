@@ -33,7 +33,7 @@ A **New** badge marks unread additions on this computer. The initial view includ
 
 ## Storage and practical limits
 
-PineSpeak requests synchronization with automatic device deletion disabled. It keeps downloaded audio and saved text until an explicit library management action removes them. Nonempty device recordings have no fixed retention timer. Explicit device cleanup (`AT+GC`) can remove empty sessions and sessions already marked fully synchronized; it does not run automatically at boot. A normal stop can remove an empty recording that contains no audio. Keep the saved Spark copy as the archive.
+PineSpeak requests synchronization with automatic device deletion disabled. It keeps downloaded audio and saved text until an explicit library management action removes them. Device recordings whose words were pasted or copied are removed from the Clip a day later, after the Spark copy is verified; unused ones have no retention timer. See [Recording management](RECORDING_MANAGEMENT.md#automatic-removal-after-use). Explicit device cleanup (`AT+GC`) can remove empty sessions and sessions already marked fully synchronized; it does not run automatically at boot. A normal stop can remove an empty recording that contains no audio. Keep the saved Spark copy as the archive.
 
 Recording needs sufficient battery and usable free storage. The current firmware treats storage as full at 95% usage; this can reject a new recording or stop one in progress. Critically low battery can also reject or stop recording. Stop normally and allow the Clip to finish saving before powering it off. An abrupt power loss can lose the active audio segment or its metadata. This is not an unlimited or lossless recording guarantee.
 

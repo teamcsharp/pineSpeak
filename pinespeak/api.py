@@ -12,8 +12,7 @@ from pydantic import BaseModel,Field,ConfigDict,field_validator,StrictBool
 from .config import Config
 from .store import Store,StoreConflict
 from .session_reference import validate_override
-from .worker import Worker,DeviceUnavailable
-from .media import digest_file
+from .worker import Worker,DeviceUnavailable,DeviceDeleteError
 from .live_link import LiveLink,LiveError
 from .button_link import ButtonLink
 from .nabu_dictation import ExternalDictationRouter
@@ -488,49 +487,12 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             raise HTTPException(409,"A device operation is active; wait before deleting")
         async with worker.operation:
             try:
-                status=await worker.refresh_status()
-            except DeviceUnavailable as exc:
-                raise HTTPException(503,str(exc))
-            if status.get("state")!="IDLE" or status.get("recording") or status.get("sync"):
-                raise HTTPException(409,"Stop the recording or transfer before deleting a device session")
-            with store.connection() as db:
-                raw=db.execute("SELECT * FROM recordings WHERE session_id=? AND device_id=? AND trashed_at IS NULL",(sid,did)).fetchone()
-                row=store.decode(raw)
-            if row is None or not row["metadata"].get("device_inventory_verified") or row["verification_error"]:
-                raise HTTPException(409,"A verified saved recording is required before deleting its device copy")
-            try:
-                path=worker.media.audio(row["id"])
-                if await asyncio.to_thread(digest_file,path)!=row["digest"]:
-                    raise ValueError("Saved recording changed")
-            except (KeyError,ValueError,OSError):
-                raise HTTPException(409,"Saved audio must be available and unchanged before device deletion")
-            previous=None
-            attempted=False
-            try:
-                # Reserve before awaiting inventory so trash/sync cannot race this action.
-                previous=store.begin_device_delete(sid)
-                inventory=await worker.clip.sessions()
-                item=next((item for item in inventory if str(item.get("id"))==sid),None)
-                if item is None:
-                    store.finish_device_delete(sid,client["name"],previous,True)
-                    return {"ok":True,"session_id":sid,"device_deleted":True,"local_preserved":True,"already_deleted":True}
-                if item.get("recording") or item.get("state") in ("RECORDING","PAUSED"):
-                    raise HTTPException(409,"Cannot delete an active recording")
-                saved_inventory=store.session(sid)["metadata"]
-                if any(item.get(key)!=saved_inventory.get(key) for key in ("files","size")):
-                    raise HTTPException(409,"Device session changed; synchronize and review it first")
-                attempted=True
-                await worker.clip.delete_session(sid)
-                store.finish_device_delete(sid,client["name"],previous,True)
+                result=await worker.delete_device_session(sid,client["name"])
+            except DeviceDeleteError as exc:
+                raise HTTPException(exc.status,str(exc)) from exc
+            finally:
                 worker.next_poll=0
-                return {"ok":True,"session_id":sid,"device_deleted":True,"local_preserved":True}
-            except BaseException as exc:
-                if previous is not None:
-                    store.finish_device_delete(sid,client["name"],previous,False,uncertain=attempted)
-                worker.next_poll=0
-                if isinstance(exc,(HTTPException,StoreConflict,asyncio.CancelledError)):
-                    raise
-                raise HTTPException(503,"Device deletion was not confirmed; saved copy retained") from exc
+            return result
 
     @app.get(BASE+"/sessions")
     def sessions(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),client=read):
@@ -856,6 +818,10 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
 
     @app.post(BASE+"/profiler/delivery")
     def profiler_delivery(req:ProfilerDelivery,client=passive_device):
+        if req.delivery_mode in ("history_inserted","history_copied"):
+            # Reusing an older transcript is not a dictation delivery: note the
+            # use without rewriting that recording's latency trace.
+            return {"ok":store.mark_used(req.session_id),"session_id":req.session_id}
         store.trace_upsert(
             req.session_id,
             client_received_at=req.client_received_at,

@@ -22,6 +22,9 @@ class Config:
     model: str = "large-v3-turbo"
     language: str = "en"
     max_attempts: int = 4
+    # Remove a recording from the Clip this long after its words were last
+    # pasted or copied. The Spark copy always stays. 0 turns this off.
+    offload_used_after_hours: float = 24.0
 
     @classmethod
     def load(cls):
@@ -42,4 +45,6 @@ class Config:
         if (config.interval < 10 or config.max_attempts < 1 or config.presence_interval < 5
                 or config.presence_stale_after < config.presence_interval * 2):
             raise ValueError("Invalid scheduler interval or retry limit")
+        if config.offload_used_after_hours != 0 and config.offload_used_after_hours < 1:
+            raise ValueError("offload_used_after_hours must be 0 (off) or at least 1")
         return config

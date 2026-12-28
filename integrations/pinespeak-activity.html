@@ -1004,6 +1004,8 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      state==='waiting_for_text_field'&&focusHints[snapshot.focus_code]?
      focusHints[snapshot.focus_code]:messages[state]||['Voice capture',String(snapshot.progress||state).replace(/_/g,' ')];
 
+   const notice=physical&&snapshot.connection_notice===true;
+   if(notice){message[0]=progressText;message[1]=reasonText;}
    mode.textContent=physical?'PineSpeak / Live Link':snapshot.mode==='clipboard'?'PineSpeak / Quick clipboard':snapshot.mode==='live'?'PineSpeak / Live Link':'PineSpeak';
    const showDetails=['error','unavailable','reconnecting'].includes(state);
    status.textContent=message[0];description.textContent=showDetails?message[1]:historyWarning?'History not saved':message[1];
@@ -1017,13 +1019,14 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    host.setAttribute('aria-label',mode.textContent+': '+message[0]+'. '+message[1]+(historyWarning?' '+historyWarningText:'')+(snapshot.queued_chars?' Earlier words are held; use Copy held words in the microphone menu.':''));
    const listening=!physical&&snapshot.enabled&&['listening','delivered'].includes(snapshot.state)&&!snapshot.finishing;
    const canCancelFinish=stopPending&&stopWasRecording&&Boolean(snapshot.finishing||snapshot.state==='transcribing');
-   const stopLabel=historyOpen?'Close PineSpeak window':physical?'Turn off Live Link':snapshot.finishing||snapshot.state==='transcribing'?'Stop processing':
+   const stopLabel=historyOpen?'Close PineSpeak window':notice?'Dismiss notice':physical?'Turn off Live Link':snapshot.finishing||snapshot.state==='transcribing'?'Stop processing':
      stopPending&&stopWasRecording?'Finishing transcription':listening?'Stop recording and transcribe':
      Number(snapshot.queued_chars)>0?'Stop operation and clear held words':'Stop operation';
    stop.setAttribute('aria-label',stopLabel);
-   stop.title=historyOpen?'Close PineSpeak window. Live Link and recording stay unchanged.':physical?'Turn off Live Link. This does not stop a recording on the Clip.':stopLabel;
+   stop.title=historyOpen?'Close PineSpeak window. Live Link and recording stay unchanged.':notice?'Dismiss notice. Live Link stays on.':physical?'Turn off Live Link. This does not stop a recording on the Clip.':stopLabel;
    historyClose.title='Close PineSpeak window. Live Link and recording stay unchanged.';
    if(historyOpen)stop.setAttribute('aria-description','Dismiss history and the activity bar. Live Link stays armed; recording is not stopped.');
+   else if(notice)stop.setAttribute('aria-description','Hides this message. Live Link stays armed.');
    else if(physical)stop.setAttribute('aria-description','Press the Clip button to stop a recording; this only turns off the computer link.');
    else if(Number(snapshot.queued_chars)>0)stop.setAttribute('aria-description','Clear pending words and close activity. Saved history is kept.');
    else stop.removeAttribute('aria-description');

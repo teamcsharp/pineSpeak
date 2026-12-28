@@ -54,6 +54,10 @@ $LocalBleSrc = Join-Path $PineLinkSrc "local_ble.py"
 if (Test-Path $LocalBleSrc) {
   Copy-Item -Force $LocalBleSrc (Join-Path $InstallDir "local_ble.py")
 }
+$BackupSrc = Join-Path $PineLinkSrc "library_backup.py"
+if (Test-Path $BackupSrc) {
+  Copy-Item -Force $BackupSrc (Join-Path $InstallDir "library_backup.py")
+}
 $ProfilerSrc = Join-Path $PineLinkSrc "profiler.html"
 if (Test-Path $ProfilerSrc) {
   Copy-Item -Force $ProfilerSrc (Join-Path $InstallDir "profiler.html")

@@ -240,3 +240,7 @@ window launch or a network request:
 Do not run `tests/test_live_link.cjs` on a PC with PineLink running unless
 `PINELINK_URL` points at an unused port (for example `http://127.0.0.1:9`).
 Otherwise the install tests send start requests to the live service.
+
+## Weak or lost Bluetooth link
+
+A tap made while the Clip is disconnected is discarded by the Clip itself. PineSpeak limits those gaps: a drop seen in the button journal triggers a reconnect at once, then every 2 seconds for 5 minutes. A command on a dead link now fails immediately instead of holding the connection for up to 42 seconds. After a brief gap only the newest page of recordings is listed, and a link that drops 3 times in 30 minutes gets fewer routine listings. Pine Box shows "Pendant disconnected" once a gap lasts 4 seconds.

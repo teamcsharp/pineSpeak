@@ -215,8 +215,9 @@ function silenceValue(value,fallback=false){
   throw Error('Choose a silence delay from 0.02 to 4 seconds.');
 }
 class LiveLink {
-  constructor({get,post,native,clipboard,notify=()=>{},onTarget=()=>{},onHistory=null,onRecordingStarted=null,diagnostic=()=>{},clientInstance=crypto.randomUUID(),historyWake=false,rememberHistory=null,getIdleSeconds=null,readSilence=()=>1.5,writeSilence=()=>{},clock=()=>Date.now(),schedule=setTimeout,cancel=clearTimeout,eventWaitSeconds=0}) {
+  constructor({get,post,native,clipboard,notify=()=>{},onTarget=()=>{},onHistory=null,onRecordingStarted=null,diagnostic=()=>{},clientInstance=crypto.randomUUID(),historyWake=false,rememberHistory=null,getIdleSeconds=null,readSilence=()=>1.5,writeSilence=()=>{},clock=()=>Date.now(),schedule=setTimeout,cancel=clearTimeout,eventWaitSeconds=0,connectionNotices=false}) {
     this.eventWaitSeconds=eventWaitSeconds;this.eventLongPoll=false;
+    this.connectionNotices=connectionNotices;this.connectionTimer=null;this.connectionLost=false;this.connectionNotice=false;
     Object.assign(this,{get,post,native,clipboard,notify,onTarget,onHistory,onRecordingStarted,diagnostic,getIdleSeconds,writeSilence,clock,schedule,cancel});
     try{this.silenceSeconds=silenceValue(readSilence(),true);}catch{this.silenceSeconds=1.5;}this.settingsChain=Promise.resolve();
     this.enabled=false;this.finishing=false;this.mode=null;this.state='disabled';this.reason='';this.progress='';this.copied=false;this.focusCode='';this.focusReason='';
@@ -237,6 +238,7 @@ class LiveLink {
       delivery_diagnostic:this.deliveryDiagnostic?{...this.deliveryDiagnostic}:null,
       live_speak_enabled:this.mode==='button'&&this.enabled,live_speak_active:this.mode==='button'&&this.buttonActive,
       activity_visible:this.mode==='button'?((this.buttonActive&&this.buttonWatchState!=='waiting')||this.clock()<this.buttonReceiptUntil):false,
+      connection_notice:this.mode==='button'&&this.connectionNotice&&this.clock()<this.buttonReceiptUntil,
       waiting_for_clip:this.mode==='button'&&this.enabled&&this.buttonWatchState==='waiting',
       pending_recordings:this.mode==='button'?this.targets.size:0,
       activity_ttl_ms:this.mode==='button'?Math.max(0,this.buttonReceiptUntil-this.clock()):undefined,
@@ -252,7 +254,12 @@ class LiveLink {
   emit(){const status=this.status();try{this.notify(status);}catch{}return status;}
   pendingText(){this.status();return this.held.map(item=>item.text).join(' ');}
   setUiBlocked(value,source='popup'){if(value)this.blockers.add(source);else this.blockers.delete(source);this.uiBlocked=this.blockers.size>0;if(this.uiBlocked){this.buttonFocus=null;this.lastFocus=null;for(const saved of this.targets.values())saved.target=null;}return this.status();}
-  reset(){this.lastFieldPoint=null;this.lastCopiedButtonOrder=0;this.deliveryDiagnostic=null;this.cancel(this.heartbeatTimer);this.heartbeatTimer=null;this.leaseExpiresAt=0;this.buttonPollFailedAt=null;this.buttonReceiptUntil=0;this.buttonWatchState='armed';this.nativeReady=true;this.historyWarning='';this.buttonFocus=null;this.buttonActive=false;this.buttonRecording=false;this.finishing=false;this.cancel(this.timer);this.timer=null;this.targets.clear();this.seen.clear();this.held=[];this.parts=[];this.cursor=0;this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.copied=false;this.lastFocus=null;this.focusCode='';this.focusReason='';}
+  reset(){this.cancelConnectionNotice();this.connectionLost=false;this.lastFieldPoint=null;this.lastCopiedButtonOrder=0;this.deliveryDiagnostic=null;this.cancel(this.heartbeatTimer);this.heartbeatTimer=null;this.leaseExpiresAt=0;this.buttonPollFailedAt=null;this.buttonReceiptUntil=0;this.buttonWatchState='armed';this.nativeReady=true;this.historyWarning='';this.buttonFocus=null;this.buttonActive=false;this.buttonRecording=false;this.finishing=false;this.cancel(this.timer);this.timer=null;this.targets.clear();this.seen.clear();this.held=[];this.parts=[];this.cursor=0;this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.copied=false;this.lastFocus=null;this.focusCode='';this.focusReason='';}
+  // Lets Spark free the Clip's copy a day after its words were used.
+  reportHistoryUse(id,mode){
+    const recording=/^recording:([A-Za-z0-9_-]{1,80})$/.exec(String(id));
+    if(recording)Promise.resolve().then(()=>this.post('/api/pinespeak/profiler/delivery',{session_id:recording[1],delivery_mode:mode})).catch(()=>{});
+  }
   async insertHistory(id,current,signal){
     const turn=this.epoch;
     const check=()=>{current();if(signal?.aborted||turn!==this.epoch)throw Error('The History action was cancelled.');};
@@ -307,6 +314,7 @@ class LiveLink {
       if(result?.code==='focus_changed')return fail('focus_changed','The text field changed. Select it again, or use Copy.');
       return fail('insertion_unconfirmed','Insertion could not be confirmed. Check the text field before trying again or using Copy.');
     }
+    this.reportHistoryUse(id,'history_inserted');
     return {inserted:true,id};
   }
   async probeFocus(){
@@ -436,8 +444,33 @@ class LiveLink {
       this.progress=this.buttonRecording?'Recording on Clip; press its button again to transcribe':'Syncing and transcribing your recording';
     }else if(this.enabled)this.buttonIdle();
   }
+  cancelConnectionNotice(){this.cancel(this.connectionTimer);this.connectionTimer=null;this.connectionNotice=false;}
+  // A tap made while the pendant is disconnected is discarded by the pendant.
+  // Say so once per gap, after a short grace period, and when it is back.
+  watchConnection(connected){
+    if(!this.connectionNotices||connected&&!this.connectionLost&&!this.connectionTimer)return;
+    if(connected){
+      const told=this.connectionLost;this.cancel(this.connectionTimer);this.connectionTimer=null;this.connectionLost=false;
+      if(told&&!this.buttonActive){this.buttonReceipt('finished','Pendant reconnected','Double-tap opens History again.',2200);this.connectionNotice=true;}
+      return;
+    }
+    if(this.connectionLost||this.connectionTimer)return;
+    const turn=this.epoch;
+    this.connectionTimer=this.schedule(()=>{
+      this.connectionTimer=null;
+      if(turn!==this.epoch||!this.enabled||this.mode!=='button'||this.buttonWatchState!=='waiting')return;
+      this.connectionLost=true;
+      this.buttonReceipt('unavailable','Pendant disconnected','Double-taps won\u2019t register until it reconnects.',4500);
+      this.connectionNotice=true;this.trace('connection_notice');this.emit();
+    },4000);
+    this.connectionTimer?.unref?.();
+  }
+  dismissConnectionNotice(){
+    if(!this.connectionNotice)return;
+    this.connectionNotice=false;this.buttonReceiptUntil=0;if(this.enabled&&!this.buttonActive)this.buttonIdle();this.emit();
+  }
   buttonReceipt(state,progress,reason='',duration=2200){
-    this.state=state;this.progress=progress;this.reason=reason;this.buttonReceiptUntil=this.clock()+duration;
+    this.connectionNotice=false;this.state=state;this.progress=progress;this.reason=reason;this.buttonReceiptUntil=this.clock()+duration;
   }
   clearButtonRouting(retained=[]){
     const active=this.buttonActive,wasWaiting=this.buttonWatchState==='waiting',previous=this.targets.size;
@@ -789,6 +822,7 @@ class LiveLink {
       const stable=before&&after&&before.target===after.target&&this.clock()-requestedAt<1500;
       // A reconnect/reset drops unfinished targets before delivery. Only explicit
       // retained metadata survives; every old field pin is revoked.
+      if(events.state==='waiting'){if(events.reason==='disconnected')this.watchConnection(false);}
       const resetIndex=items.findLastIndex(event=>Number(event.id)>this.cursor&&event.event==='watch.reset');
       if(resetIndex>=0||events.state==='waiting'){
         // Stop proof can arrive before the reset on a separate event page.
@@ -801,7 +835,7 @@ class LiveLink {
         }
         this.clearButtonRouting(resetIndex>=0?items[resetIndex].payload?.retained_segments:events.retained_segments);
       }
-      if(['armed','ready','processing','recording'].includes(events.state))this.buttonAvailable();
+      if(['armed','ready','processing','recording'].includes(events.state)){this.buttonAvailable();this.watchConnection(true);}
       for(let index=0;index<items.length;index++){
         const event=items[index],id=Number(event.id);
         if(!Number.isSafeInteger(id)||id<=this.cursor)continue;this.cursor=id;
@@ -1059,7 +1093,7 @@ function createWidget(options){
   // Electron's screen export may be a lazy native-module getter. Do not even
   // read it, subscribe to it, or construct BrowserWindow until app is ready.
   const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,onSyncHistory,getTags,saveTags,tagHistory,correctWord,copyText,copyHistory,deleteHistory,getHistoryAudio,openHistoryFolder,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
-    schedule=setTimeout,cancel=clearTimeout,prewarm=false,onWindowReady=()=>{},
+    schedule=setTimeout,cancel=clearTimeout,prewarm=false,onWindowReady=()=>{},onDismissNotice=()=>{},
     html=path.join(__dirname,'pinespeak-activity.html'),
     preload=path.join(__dirname,'pinespeak-activity-preload.cjs')}=options;
   let screen=null,ready=false,destroyed=false,pendingPoint=null;
@@ -1331,6 +1365,8 @@ function createWidget(options){
   ipcMain.handle('pinespeak:activity-stop',event=>{
     own(event);const state=getStatus();
     if(historyOpen){dismissHistory();return getStatus();}
+    // Closing this notice must not turn off Live Link.
+    if(state.connection_notice===true){onDismissNotice();return getStatus();}
     const finishCapture=state.enabled&&!state.finishing&&state.mode!=='button'&&
       ['listening','delivered'].includes(state.state);
     if(finishCapture){
@@ -1419,7 +1455,8 @@ function createWidget(options){
     const active=button?state.live_speak_active===true&&state.activity_visible===true&&state.waiting_for_clip!==true:state.enabled||state.state==='starting';
     const outcome=button?state.activity_visible===true:
       ['copied','delivered','finished','error','unavailable','waiting_for_text_field'].includes(state.state);
-    visible=historyOpen||!dismissed&&(active||outcome);
+    // An earlier dismissal hides capture receipts, not a lost pendant.
+    visible=historyOpen||(!dismissed||state.connection_notice===true)&&(active||outcome);
     if(!ready)return;
     if(!visible){hideWindow();return;}
     ensure();if(!win||win.isDestroyed())return;
@@ -1570,11 +1607,11 @@ function install(options){
       try{const pm=require('electron').powerMonitor;return typeof pm?.getSystemIdleTime==='function'?pm.getSystemIdleTime():null;}catch{return null;}
     }:null);
   const controller=new LiveLink({get,post,clipboard,readSilence,writeSilence,clientInstance:identity.clientInstance,historyWake:identity.remembered,
-    rememberHistory:identity.persistent?()=>identity.remember():null,getIdleSeconds,clock:options.clock,schedule:options.schedule,cancel:options.cancel,eventWaitSeconds:usePineLinkFastPath?2:0,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
+    rememberHistory:identity.persistent?()=>identity.remember():null,getIdleSeconds,clock:options.clock,schedule:options.schedule,cancel:options.cancel,eventWaitSeconds:usePineLinkFastPath?2:0,connectionNotices:usePineLinkFastPath,diagnostic:options.diagnostic||diagnosticWriter(userData),native:native||makeNative({userData,source}),
     onTarget:point=>widget?.target(point),onHistory:(point,current)=>widget?.toggleHistory(point,current),
     onRecordingStarted:()=>widget?.closeHistory(),
     notify:state=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('pinespeak:live-state',state);widget?.update(state);}});
-  if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,prewarm:usePineLinkFastPath,
+  if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,prewarm:usePineLinkFastPath,onDismissNotice:()=>controller.dismissConnectionNotice(),
     onWindowReady:created=>raisePriority(created.webContents.getOSProcessId?.()),
     getScreen:()=>typeof options.getScreen==='function'?options.getScreen():options.screen,
     ipcMain,getStatus:()=>controller.status(),
@@ -1683,6 +1720,7 @@ function install(options){
       if(item.text.length>2000000)throw Error('This transcript exceeds the clipboard size limit.');
       const copyOut=controller.native?.universalButtonPaste===true?(formatDialogue(item.text)||item.text.trim()):item.text;
       clipboard.writeText(copyOut);
+      controller.reportHistoryUse(id,'history_copied');
       return {copied:true,id};
     }});
   function own(event){const main=getWindow();if(!main||event.sender!==main.webContents||!event.senderFrame||

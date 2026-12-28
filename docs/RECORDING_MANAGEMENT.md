@@ -1,6 +1,6 @@
 # Recording management
 
-PineSpeak separates the saved library from the Clip's device storage. Library Trash is reversible and does not remove audio files, transcripts, edits, revisions, or device originals. Deleting a confirmed device session removes only that session from the Clip and retains the verified saved recording. There is no bulk delete, format, purge, or permanent local-delete API.
+PineSpeak separates the saved library from the Clip's device storage. Library Trash is reversible and does not remove audio files, transcripts, edits, revisions, or device originals. Deleting a confirmed device session removes only that session from the Clip and retains the verified saved recording. There is no bulk delete, format or purge API. Recordings whose words were used are later removed from the Clip automatically; see below.
 
 ## Library routes
 
@@ -31,6 +31,20 @@ The operation requires device controls enabled, no Live link, no other device op
 A positive firmware deleted=true receipt produces { "ok": true, "session_id": "...", "device_deleted": true, "local_preserved": true }. A fresh inventory that confirms the session is already absent returns the same response with already_deleted=true and sends no delete command. A failed/unconfirmed operation returns an error and does not claim success or automatically retry deletion. If a command may have been sent, or the service restarts with a deletion reservation, state becomes delete_unconfirmed. The next complete inventory reconciles whether the original is present or absent without replaying DELETE. Sync waits for that reconciliation. The user may also explicitly retry with a new matching confirmation.
 
 The saved file and transcript remain accessible after confirmed device deletion; sync back to a known deleted original is blocked. Device actions are audited under the authenticated client and emit a session deletion/unconfirmed event. Nothing in a transcript can invoke this operation.
+
+## Automatic removal after use
+
+Once a recording's words have been pasted or copied, PineSpeak removes the Clip's copy after `offload_used_after_hours` (default 24; set it in `runtime/config.json`, 0 turns it off). Automatic insertion, automatic clipboard delivery, and inserting or copying from Clipboard History all count; using the words again restarts the wait. History use is stored as `recordings.used_at` and does not alter latency traces. A recording with no recorded use is never removed automatically.
+
+Removal runs one session at a time under the device lock, right after a complete listing, and applies every check of the explicit route above: IDLE, verified and unchanged saved audio, matching file count and size, no active work. It also needs a nonempty transcript. The audit actor is `auto-offload`. A failure waits 15 minutes and leaves `delete_unconfirmed` to be settled by the next full listing.
+
+Without a set clock the Clip names recordings by uptime, so a restart can give a new recording the name of a deleted one. The Clip service therefore sets the clock on every connection (`sync_time=True`), and removal stays off until the Clip lists at least one dated (`20...`) recording.
+
+## Shared-folder backup
+
+A PineLink computer with `"backup_dir"` in `%APPDATA%\PineLink\config.json` copies the whole library there: `Recordings\YYYY-MM` (audio and text), `Captures\YYYY-MM` (text) and `pinespeak.sqlite3` (tables `entries` and `versions`). It checks for new items every minute and re-reads everything hourly. Audio is verified by SHA-256 and copies are read back. The backup is one way and never deletes; edited text and replaced audio are kept in `versions`.
+
+Spark always keeps the full library. When the folder is unreachable, new items wait in `%APPDATA%\PineLink\backup` and move across when it returns. `GET http://127.0.0.1:8189/status` reports `library_backup`. Set `backup_dir` on one computer only: each keeps its own database and would replace the other's.
 
 ## Migration and tests
 

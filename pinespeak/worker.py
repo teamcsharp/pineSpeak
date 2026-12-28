@@ -6,11 +6,14 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import time
+from collections import deque
 from pathlib import Path
 import httpx
 from .adapters import Clip,Whisper,session_id
 from .media import Media,atomic_json,digest_file
+from .store import StoreConflict
 
 log=logging.getLogger("pinespeak.worker")
 
@@ -136,6 +139,12 @@ def transient_provider_error(error):
 class DeviceUnavailable(RuntimeError):
     """The existing Clip owner could not confirm a live device connection."""
 
+class DeviceDeleteError(RuntimeError):
+    """A device copy was not deleted; status is the matching HTTP status."""
+    def __init__(self,status,message):
+        super().__init__(message)
+        self.status=status
+
 class Worker:
     def __init__(self,config,store):
         self.config,self.store=config,store
@@ -167,7 +176,16 @@ class Worker:
         self.last_discovered=None
         self.last_full_discover=0.0
         self.FULL_DISCOVER_INTERVAL=600.0
+        # Listing keeps the Clip busy, and firmware discards a double-tap that
+        # waits over a second. On a link that keeps dropping, list less often;
+        # finished recordings are synced from their own stop event regardless.
+        self.UNSTABLE_DROPS,self.UNSTABLE_WINDOW=3,1800.0
+        self.UNSTABLE_FULL_DISCOVER_INTERVAL,self.UNSTABLE_INTERVAL=3600.0,180.0
+        self.RECONNECT_FAST_WINDOW,self.RECONNECT_FAST_SECONDS=300.0,2.0
+        self.drops=deque(maxlen=16)
+        self.recent_unknown=0
         self.last_inventory=[]
+        self.next_offload=0.0
         self.inventory_receipt=None
         self.inventory_sequence=0
         self.last_synced=None
@@ -280,6 +298,7 @@ class Worker:
 
     def note_unavailable(self,error):
         changed=self.connected or self.last_checked is None
+        if self.connected:self.drops.append(time.time())
         self.connected=False
         self.inventory_ready=False
         self.status={"state":"unavailable"}
@@ -296,6 +315,30 @@ class Worker:
         snapshot=getattr(observer,"last_snapshot",None)
         recent=time.time()-getattr(observer,"last_snapshot_at",0)
         return bool(snapshot and 0<=recent<=max_age and snapshot.get("connected") is True),snapshot
+
+    def _ble_dropped(self):
+        """The owner's journal reports a lost link before the next status check."""
+        observer=getattr(self,"button_link",None)
+        snapshot=getattr(observer,"last_snapshot",None)
+        seen=getattr(observer,"last_snapshot_at",0)
+        return bool(self.connected and snapshot and snapshot.get("connected") is False
+                    and 0<=time.time()-seen<=2.0 and seen>(self.last_seen or 0))
+
+    def link_unstable(self):
+        now=time.time()
+        return sum(now-at<=self.UNSTABLE_WINDOW for at in self.drops)>=self.UNSTABLE_DROPS
+
+    def recent_discovery_is_enough(self):
+        """A brief gap needs only the newest page, not every stored recording."""
+        limit=self.UNSTABLE_FULL_DISCOVER_INTERVAL if self.link_unstable() else self.FULL_DISCOVER_INTERVAL
+        if not self.last_full_discover or time.time()-self.last_full_discover>=limit:
+            return False
+        if self.inventory_ready:
+            return True
+        # Recovering an interrupted recording requires a complete inventory.
+        lease=getattr(getattr(self,"button_link",None),"current",None)
+        return not (lease and not lease["closed"] and any(
+            item.get("continuity") for item in lease["pending"].values()))
 
     def _should_yield_discovery(self):
         connected,snapshot=self._fresh_ble_connected(2.0)
@@ -331,7 +374,11 @@ class Worker:
         finally:
             self.checking=False
             ble_up,_=self._fresh_ble_connected(2.0)
-            retry_in=1.5 if (not self.connected and ble_up) else self.config.presence_interval
+            if self.connected:retry_in=self.config.presence_interval
+            elif ble_up:retry_in=1.5
+            # The Clip was just here: keep trying, then settle to the normal pace.
+            elif self.last_seen and time.time()-self.last_seen<=self.RECONNECT_FAST_WINDOW:retry_in=self.RECONNECT_FAST_SECONDS
+            else:retry_in=self.config.presence_interval
             self.next_presence=time.time()+retry_in
 
     async def poll_presence(self):
@@ -339,6 +386,9 @@ class Worker:
         # requests still go through Clip Control and the one operation lock.
         while True:
             try:
+                if self._ble_dropped() and not self.operation.locked():
+                    self.note_unavailable("Clip disconnected; reconnecting")
+                    self.next_presence=0
                 if ((self.config.scheduler or self.config.device_operations) and not self.config.legacy_scheduler
                         and not (self.live_link and self.live_link.active)
                         and time.time()>=self.next_presence and not self.operation.locked()):
@@ -346,7 +396,7 @@ class Worker:
                         try:
                             await self.refresh_status()
                         except DeviceUnavailable:
-                            log.info("device_away; retrying in %ss",self.config.presence_interval)
+                            log.info("device_away; retrying in %.1fs",max(0,self.next_presence-time.time()))
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -397,8 +447,10 @@ class Worker:
                 return False
             recent=await self.clip.recent_sessions(per_page=12)
             self.note_status(self.status)
+            self.recent_unknown=0
             for item in recent:
                 sid=session_id(str(item["id"]))
+                if self.store.session(sid) is None:self.recent_unknown+=1
                 if item.get("recording") or item.get("state") in ("RECORDING","PAUSED") or item.get("size")==0:
                     continue
                 self.store.session(sid,item)
@@ -764,6 +816,89 @@ class Worker:
                     db.execute("UPDATE jobs SET payload=json_set(payload,'$.retry_on_return',1) WHERE id=?",(job["id"],))
             log.warning("job_failed id=%s kind=%s state=%s error=%s",job["id"],job["kind"],state,type(exc).__name__)
 
+    OFFLOAD_PAUSE=5
+    OFFLOAD_BACKOFF=900
+    OFFLOAD_INVENTORY_MAX_AGE=600
+
+    async def delete_device_session(self,sid,actor,inventory=None):
+        """Delete one verified session from the Clip; the caller holds operation.
+
+        The saved audio and words always stay. inventory may be a recent complete
+        listing, otherwise a fresh one is read.
+        """
+        try:
+            status=await self.refresh_status()
+        except DeviceUnavailable as exc:
+            raise DeviceDeleteError(503,str(exc)) from exc
+        if status.get("state")!="IDLE" or status.get("recording") or status.get("sync"):
+            raise DeviceDeleteError(409,"Stop the recording or transfer before deleting a device session")
+        with self.store.connection() as db:
+            row=self.store.decode(db.execute("SELECT * FROM recordings WHERE session_id=? AND device_id='Clip_B1FB' AND trashed_at IS NULL",(sid,)).fetchone())
+        if row is None or not row["metadata"].get("device_inventory_verified") or row["verification_error"]:
+            raise DeviceDeleteError(409,"A verified saved recording is required before deleting its device copy")
+        try:
+            path=self.media.audio(row["id"])
+            if await asyncio.to_thread(digest_file,path)!=row["digest"]:
+                raise ValueError("Saved recording changed")
+        except (KeyError,ValueError,OSError) as exc:
+            raise DeviceDeleteError(409,"Saved audio must be available and unchanged before device deletion") from exc
+        previous=None
+        attempted=False
+        try:
+            # Reserve before awaiting inventory so trash/sync cannot race this action.
+            previous=self.store.begin_device_delete(sid)
+            if inventory is None:
+                inventory=await self.clip.sessions()
+            item=next((item for item in inventory if str(item.get("id"))==sid),None)
+            if item is None:
+                self.store.finish_device_delete(sid,actor,previous,True)
+                return {"ok":True,"session_id":sid,"device_deleted":True,"local_preserved":True,"already_deleted":True}
+            if item.get("recording") or item.get("state") in ("RECORDING","PAUSED"):
+                raise DeviceDeleteError(409,"Cannot delete an active recording")
+            saved=self.store.session(sid)["metadata"]
+            if any(item.get(key)!=saved.get(key) for key in ("files","size")):
+                raise DeviceDeleteError(409,"Device session changed; synchronize and review it first")
+            attempted=True
+            await self.clip.delete_session(sid)
+            self.store.finish_device_delete(sid,actor,previous,True)
+            return {"ok":True,"session_id":sid,"device_deleted":True,"local_preserved":True}
+        except BaseException as exc:
+            if previous is not None:
+                self.store.finish_device_delete(sid,actor,previous,False,uncertain=attempted)
+            if isinstance(exc,StoreConflict):
+                raise DeviceDeleteError(409,str(exc)) from exc
+            if isinstance(exc,(DeviceDeleteError,asyncio.CancelledError)):
+                raise
+            raise DeviceDeleteError(503,"Device deletion was not confirmed; saved copy retained") from exc
+
+    async def offload_used(self):
+        """Free one already-used recording from the Clip, after a grace period."""
+        now=time.time()
+        hours=self.config.offload_used_after_hours
+        if (not hours or not self.config.device_operations or now<self.next_offload
+                or not self.inventory_ready or now-self.last_full_discover>self.OFFLOAD_INVENTORY_MAX_AGE):
+            return False
+        self.next_offload=now+self.OFFLOAD_PAUSE
+        # Without a clock the Clip names recordings by uptime, and a restart can
+        # hand a deleted name to a new recording. Dated names prove the clock is set.
+        if not any(re.fullmatch(r"20[0-9]{12}",str(item.get("id"))) for item in self.last_inventory):
+            return False
+        present={str(item.get("id")) for item in self.last_inventory}
+        sid=next((sid for sid in self.store.offload_candidates(now-hours*3600)
+                  if sid in present and re.fullmatch(r"[0-9]{14}",sid)),None)
+        if sid is None:
+            self.next_offload=now+60
+            return False
+        try:
+            await self.delete_device_session(sid,"auto-offload",self.last_inventory)
+        except DeviceDeleteError as exc:
+            self.next_offload=now+self.OFFLOAD_BACKOFF
+            log.warning("offload_deferred session=%s reason=%s",sid,str(exc)[:200])
+            return False
+        self.last_inventory=[item for item in self.last_inventory if str(item.get("id"))!=sid]
+        log.info("offloaded session=%s",sid)
+        return True
+
     async def run_device(self):
         # BLE extraction is independent of local inference. A returning Clip
         # gets its chance to transfer even while a previous long rant processes.
@@ -784,8 +919,16 @@ class Worker:
                         if not ran_fast and self.config.scheduler and time.time()>=self.next_poll:
                             discovered=False
                             try:
-                                if self.inventory_ready and (time.time()-self.last_full_discover)<self.FULL_DISCOVER_INTERVAL:
-                                    discovered=await self.discover_recent(priority=5)
+                                if self.recent_discovery_is_enough():
+                                    returning=not self.inventory_ready
+                                    discovered=await self.discover_recent(priority=10 if returning else 5)
+                                    if discovered and returning:
+                                        # Nothing new: the last full inventory still holds.
+                                        # Otherwise fetch it, after the new recording syncs.
+                                        if self.recent_unknown:
+                                            self.last_full_discover=0.0
+                                            discovered=False
+                                        else:self.inventory_ready=True
                                 else:
                                     discovered=await self.discover()
                                 self.failures=0
@@ -793,11 +936,13 @@ class Worker:
                                 self.error=str(exc)[:300]
                                 self.failures+=1
                                 log.warning("discovery_failed error=%s",type(exc).__name__)
-                            self.next_poll=time.time()+(self.config.interval if discovered else 3)
+                            self.next_poll=time.time()+((max(self.config.interval,self.UNSTABLE_INTERVAL) if self.link_unstable() else self.config.interval) if discovered else 3)
                         if not ran_fast and self.connected and (self.inventory_ready or not self.config.scheduler):
                             job=self.store.claim(device_ready=True,kind="device")
                             if job:
                                 await self.execute(job)
+                            elif self.config.scheduler:
+                                await self.offload_used()
                 self.device_wake.clear()
                 try: await asyncio.wait_for(self.device_wake.wait(),timeout=0.25)
                 except asyncio.TimeoutError: pass

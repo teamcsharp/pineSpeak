@@ -86,7 +86,7 @@ def load_config() -> dict[str, Any]:
                     "host", "port", "spark_url", "api_key", "api_prefix",
                     "pinespeak_url", "pinespeak_token", "standalone_live_link",
                     "auto_walkup_rtc", "rtc_idle_pause_seconds", "rtc_silence_seconds",
-                    "silence_seconds", "local_asr_enabled", "local_asr_url",
+                    "silence_seconds", "local_asr_enabled", "local_asr_url", "backup_dir",
                 ):
                     if key in saved and saved[key] not in (None, ""):
                         cfg[key] = saved[key]
@@ -932,6 +932,7 @@ class PineLinkService:
 
         # Optional Direct Local PC Bluetooth LE bridge
         self.local_ble = self._init_local_ble()
+        self.library_backup = self._init_library_backup()
 
         # Native 0ms Tray Clipboard History overlay clients & gesture watcher
         self._overlay_clients: int = 0
@@ -947,6 +948,25 @@ class PineLinkService:
         self._seen_ext_ids: set[str] = set()
 
         self._threads: list[threading.Thread] = []
+
+    def _init_library_backup(self):
+        if not self.config.get("backup_dir"):
+            return None
+        try:
+            import importlib.util
+            path = self.script_dir / "library_backup.py"
+            spec = importlib.util.spec_from_file_location("pinelink_library_backup", str(path))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod.LibraryBackup(self.spark, self.config["backup_dir"], pinelink_data_dir() / "backup", log)
+        except Exception as exc:
+            log.error("Library backup could not start: %s", exc)
+            return None
+
+    def _report_history_use(self, history_id: str, mode: str) -> None:
+        if history_id.startswith("recording:"):
+            threading.Thread(target=self.spark.post, daemon=True, args=(
+                "/profiler/delivery", {"session_id": history_id[10:], "delivery_mode": mode}, 5.0)).start()
 
     def _init_local_ble(self):
         try:
@@ -1162,6 +1182,13 @@ class PineLinkService:
             ("pinelink-external-dictation", self._external_dictation_loop),
         ):
             t = threading.Thread(target=target, name=name, daemon=True)
+            t.start()
+            self._threads.append(t)
+        self._start_library_backup()
+
+    def _start_library_backup(self) -> None:
+        if self.library_backup is not None:
+            t = threading.Thread(target=self.library_backup.run, args=(self._stop,), name="pinelink-library-backup", daemon=True)
             t.start()
             self._threads.append(t)
 
@@ -1912,6 +1939,7 @@ class PineLinkService:
             "local_ble": self.local_ble.status() if self.local_ble else {"available": False},
             "idle_seconds": self.win32.idle_seconds(),
             "local_asr": self.asr.snapshot(),
+            "library_backup": self.library_backup.status() if self.library_backup else {"state": "off"},
             "last_transcript": self.last_transcript,
         }
 
@@ -2437,10 +2465,14 @@ def make_handler(service: PineLinkService):
                     formatted_text = format_dialogue(item["text"]) or item["text"].strip()
                     if action == "copy":
                         ok = service.win32.set_clipboard(formatted_text)
+                        if ok:
+                            service._report_history_use(hid, "history_copied")
                         self._send_json({"ok": ok, "id": hid, "chars": len(formatted_text)}, 200 if ok else 500)
                         return
                     if action == "insert":
                         res = service.win32.insert_text(formatted_text)
+                        if res.get("ok"):
+                            service._report_history_use(hid, "history_inserted")
                         self._send_json({"ok": bool(res.get("ok")), "id": hid, **res}, 200 if res.get("ok") else 409)
                         return
 

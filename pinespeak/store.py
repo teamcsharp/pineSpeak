@@ -102,7 +102,7 @@ class Store:
             db.executescript(SCHEMA)
             away_metadata.initialize(db)
             columns={row[1] for row in db.execute("PRAGMA table_info(recordings)")}
-            for column in ("trashed_at","device_deleted_at"):
+            for column in ("trashed_at","device_deleted_at","used_at"):
                 if column not in columns:
                     db.execute("ALTER TABLE recordings ADD COLUMN "+column+" REAL")
             if "session_reference_override" not in columns:
@@ -783,6 +783,28 @@ class Store:
             db.execute("UPDATE recordings SET trashed_at=?,version=version+1 WHERE id=?",(None if restore else now,rid))
             self.event(db,"recording.restored" if restore else "recording.trashed",{"recording_id":rid,"actor":actor})
             return self.decode(db.execute("SELECT * FROM recordings WHERE id=?",(rid,)).fetchone())
+
+    USED_DELIVERIES=("inserted","clipboard","clipboard_fallback","rtc_inserted","nabu_inserted","nabu_clipboard_fallback")
+
+    def mark_used(self,rid):
+        """Remember that the user pasted or copied this recording's words."""
+        with self.connection() as db:
+            return db.execute("UPDATE recordings SET used_at=? WHERE id=?",(time.time(),rid)).rowcount>0
+
+    def offload_candidates(self,cutoff):
+        """Saved, transcribed recordings last used before cutoff and still on the Clip."""
+        marks=",".join("?" for _ in self.USED_DELIVERIES)
+        active=",".join("?" for _ in ACTIVE)
+        with self.connection() as db:
+            return [row[0] for row in db.execute("""SELECT session_id FROM (
+                SELECT r.session_id, max(coalesce(r.used_at,0),coalesce((SELECT t.delivered_at FROM dictation_traces t
+                  WHERE t.session_id=r.session_id AND t.delivery_mode IN ("""+marks+""")),0)) AS used
+                FROM recordings r JOIN sessions s ON s.id=r.session_id
+                WHERE s.state='complete' AND r.trashed_at IS NULL AND r.device_deleted_at IS NULL
+                  AND trim(coalesce(r.edited_text,r.machine_text,''))!=''
+                  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE (j.session_id=r.session_id OR j.recording_id=r.id)
+                    AND j.state IN ("""+active+"""))
+                ) WHERE used>0 AND used<=? ORDER BY used""",(*self.USED_DELIVERIES,*ACTIVE,cutoff))]
 
     def begin_device_delete(self,sid):
         with self.connection() as db:

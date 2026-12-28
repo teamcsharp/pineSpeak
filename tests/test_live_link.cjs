@@ -1920,6 +1920,21 @@ test('History paste diagnostics contain counts only and never transcript, target
   }finally{f.controller.destroy();}
 });
 
+test('pasting or copying from History tells Spark the recording was used, by identifier only',async()=>{
+  const f=installedHistoryHarness();
+  try{
+    const ev=await openInstalledHistory(f);await f.handlers['pinespeak:activity-history-insert'](ev,f.item.id);
+    f.controller.reportHistoryUse('capture:abc','history_copied');
+    f.controller.reportHistoryUse('recording:r1','history_copied');
+    await new Promise(r=>setImmediate(r));
+    const used=f.posts.filter(x=>x.route.endsWith('/profiler/delivery')).map(x=>x.body);
+    assert.deepEqual(used.filter(x=>x.session_id==='r1'),[{session_id:'r1',delivery_mode:'history_copied'}]);
+    assert.equal(used.some(x=>x.session_id==='abc'),false);
+    if(f.item.id.startsWith('recording:'))assert.ok(used.some(x=>x.delivery_mode==='history_inserted'));
+    assert.equal(JSON.stringify(used).includes(f.item.text),false);
+  }finally{f.controller.destroy();}
+});
+
 
 async function armedHistoryHarness(){
   const f=installedHistoryHarness();f.controller.clock=f.link.clock;
@@ -2340,5 +2355,42 @@ test('a quick re-tap reuses the hidden window only until its replacement has loa
     tap();assert.equal(next.shows>0,true);
     // A replacement that never loads cannot keep a dismissed window alive.
     run();tap();await settle();assert.equal(next.dead,undefined);run();assert.equal(next.dead,true);
+  }finally{f.widget.destroy();}
+});
+
+test('a lost pendant is announced once per gap without hiding behind or disabling Live Link',async()=>{
+  const f=fixture();f.link.connectionNotices=true;const due=new Map();let n=0;
+  f.link.schedule=(cb,ms)=>{due.set(++n,{cb,ms});return n;};f.link.cancel=id=>due.delete(id);
+  const page=(state,reason)=>f.responses.push({items:[],next_cursor:0,state,reason,closed:false,server_time:1});
+  const fire=()=>{const [id,item]=[...due].find(([,x])=>x.ms===4000)||[];if(id){due.delete(id);item.cb();}return !!id;};
+  await f.link.setLiveSpeakEnabled(true);
+  // A short flap stays quiet.
+  page('waiting','disconnected');await f.link.tick();page('armed');await f.link.tick();
+  assert.equal(fire(),false);assert.equal(f.link.status().connection_notice,false);
+  // A longer gap is announced once, then its return is.
+  page('waiting','disconnected');await f.link.tick();f.advance(4000);assert.equal(fire(),true);
+  let status=f.link.status();assert.equal(status.connection_notice,true);assert.equal(status.progress,'Pendant disconnected');assert.equal(status.activity_visible,true);
+  f.advance(5000);page('waiting','disconnected');await f.link.tick();assert.equal(fire(),false);
+  assert.equal(f.link.status().connection_notice,false);assert.equal(f.link.status().enabled,true);
+  page('armed');await f.link.tick();status=f.link.status();
+  assert.equal(status.progress,'Pendant reconnected');assert.equal(status.connection_notice,true);
+  f.link.dismissConnectionNotice();status=f.link.status();
+  assert.equal(status.connection_notice,false);assert.equal(status.activity_visible,false);assert.equal(status.enabled,true);assert.equal(status.state,'armed');
+  // Other waiting reasons are not a lost pendant.
+  page('waiting','waiting_for_idle');await f.link.tick();assert.equal(fire(),false);
+  await f.link.stop();assert.equal([...due.values()].some(x=>x.ms===4000),false);
+});
+
+test('connection notice shows after an earlier dismissal and its X only hides it',()=>{
+  let dismissed=0,cancelled=0;
+  const quiet={enabled:true,state:'armed',mode:'button',activity_visible:false,capture_generation:0};
+  const notice={...quiet,state:'unavailable',activity_visible:true,activity_ttl_ms:4500,connection_notice:true};
+  const f=activityHarness({state:notice,onDismissNotice:()=>{dismissed++;},onDismiss:()=>{cancelled++;}});
+  try{
+    f.handlers['pinespeak:activity-history-open'](f.event);f.handlers['pinespeak:activity-history-dismiss'](f.event);
+    f.update(quiet);assert.equal(f.win.hidden,true);
+    f.update({...notice,connection_notice:false});assert.equal(f.win.hidden,true);
+    f.update(notice);assert.equal(f.win.hidden,false);
+    f.handlers['pinespeak:activity-stop'](f.event);assert.equal(dismissed,1);assert.equal(cancelled,0);assert.equal(f.stops(),0);
   }finally{f.widget.destroy();}
 });
