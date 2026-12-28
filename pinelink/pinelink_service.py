@@ -1001,6 +1001,7 @@ class CaptureMute:
         self._speakers = speakers
         self._holds: dict[str, float] = {}
         self._wake = threading.Condition()
+        self._changed = False  # a signal sent while the worker is busy is not lost
         self._closing = False
         self._seen: set[str] = set()
         self._ours: set[str] = set()
@@ -1010,22 +1011,26 @@ class CaptureMute:
         except (OSError, ValueError, TypeError):
             pass
 
+    def _signal(self) -> None:
+        self._changed = True
+        self._wake.notify()
+
     def hold(self, source: str, seconds: float) -> None:
         with self._wake:
             fresh = source not in self._holds
             self._holds[source] = time.monotonic() + seconds
             if fresh:
-                self._wake.notify()
+                self._signal()
 
     def release(self, source: str) -> None:
         with self._wake:
             if self._holds.pop(source, None) is not None:
-                self._wake.notify()
+                self._signal()
 
     def set_enabled(self, enabled: bool) -> None:
         with self._wake:
             self.enabled = enabled
-            self._wake.notify()
+            self._signal()
 
     def _remember(self) -> None:
         if self._ours:
@@ -1076,12 +1081,13 @@ class CaptureMute:
             with self._wake:
                 if self._closing:
                     return
-                self._wake.wait(wait)
+                self._wake.wait_for(lambda: self._changed, wait)
+                self._changed = False
 
     def close(self) -> None:
         with self._wake:
             self._closing = True
-            self._wake.notify()
+            self._signal()
 
 
 # ---------------------------------------------------------------------------
@@ -1529,7 +1535,7 @@ class PineLinkService:
                     if not text:
                         continue
 
-                    self.events.publish("nabu.activity", {"phase": "inserting"})
+                    self.events.publish("nabu.activity", {"phase": "inserting", "text": text[:20000]})
                     now_local = time.time()
                     offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
                     recv_srv = now_local + offset

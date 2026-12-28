@@ -58,12 +58,12 @@ def test_observed_drop_reconnects_at_once_and_keeps_trying(worker):
     asyncio.run(scenario())
 
 
-def test_long_absence_returns_to_the_normal_retry_pace(worker):
+def test_long_absence_keeps_searching_so_arrival_connects_promptly(worker):
     async def scenario():
         async def status():
             raise RuntimeError("away")
         worker.clip.status = status
-        for age, limit in ((10, 3), (900, 11)):
+        for age, limit in ((10, 2), (900, 3), (86400, 3)):
             worker.last_seen = time.time() - age
             with pytest.raises(DeviceUnavailable):
                 await worker.refresh_status()

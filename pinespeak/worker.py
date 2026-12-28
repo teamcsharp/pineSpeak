@@ -182,6 +182,11 @@ class Worker:
         self.UNSTABLE_DROPS,self.UNSTABLE_WINDOW=3,1800.0
         self.UNSTABLE_FULL_DISCOVER_INTERVAL,self.UNSTABLE_INTERVAL=3600.0,180.0
         self.RECONNECT_FAST_WINDOW,self.RECONNECT_FAST_SECONDS=300.0,2.0
+        # Away longer: near-continuous search, so walking in connects promptly.
+        self.RECONNECT_AWAY_SECONDS=3.0
+        # Wi-Fi someone turned on by hand is switched off after this long unused.
+        self.WIFI_IDLE_SECONDS=20.0
+        self.wifi_idle_since=None
         self.drops=deque(maxlen=16)
         self.recent_unknown=0
         self.last_inventory=[]
@@ -376,10 +381,25 @@ class Worker:
             ble_up,_=self._fresh_ble_connected(2.0)
             if self.connected:retry_in=self.config.presence_interval
             elif ble_up:retry_in=1.5
-            # The Clip was just here: keep trying, then settle to the normal pace.
+            # The Clip was just here: keep trying, then settle to the away pace.
             elif self.last_seen and time.time()-self.last_seen<=self.RECONNECT_FAST_WINDOW:retry_in=self.RECONNECT_FAST_SECONDS
-            else:retry_in=self.config.presence_interval
+            else:retry_in=min(self.RECONNECT_AWAY_SECONDS,self.config.presence_interval)
             self.next_presence=time.time()+retry_in
+
+    async def release_wifi(self):
+        """Never leave the Clip in Wi-Fi mode, where its button does nothing useful."""
+        status=self.status
+        if not self.connected or status.get("state")!="WIFI_SYNC" or status.get("recording") or status.get("sync"):
+            self.wifi_idle_since=None
+            return
+        now=time.monotonic()
+        if self.wifi_idle_since is None:self.wifi_idle_since=now
+        if now-self.wifi_idle_since<self.WIFI_IDLE_SECONDS:return
+        self.wifi_idle_since=None  # a failed attempt is retried after the same wait
+        async with self.operation:
+            await self.clip.request("POST","/api/wifi/off",{})
+            log.info("clip_wifi_released")
+            self.next_presence=0
 
     async def poll_presence(self):
         # This task continues during local Whisper inference. All Bluetooth
@@ -397,6 +417,9 @@ class Worker:
                             await self.refresh_status()
                         except DeviceUnavailable:
                             log.info("device_away; retrying in %.1fs",max(0,self.next_presence-time.time()))
+                if (self.config.device_operations and not self.config.legacy_scheduler
+                        and not (self.live_link and self.live_link.active) and not self.operation.locked()):
+                    await self.release_wifi()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -587,49 +610,10 @@ class Worker:
                     return
                 self.store.trace_upsert(job["session_id"],sync_started_at=time.time(),status="syncing")
                 transfer_pending=True
-                wifi_burst_woke=False
-                try:
-                    # Smart auto-off 5 GHz Wi-Fi burst ONLY for huge recordings (>=120KB / >=22s)
-                    # or multi-clip away backlogs (>=2 queued syncs). Everyday short clips stay on
-                    # BLE so the Clip remains in IDLE and physical recording is NEVER blocked!
-                    sess_row=self.store.session(job["session_id"])
-                    sess_size=int(((sess_row or {}).get("metadata") or {}).get("size") or 0)
-                    rec_dur_s=0.0
-                    with self.store.connection() as db:
-                        queued_syncs=db.execute(
-                            "SELECT count(*) FROM jobs WHERE kind='sync' AND state IN ('queued','awaiting_retry')"
-                        ).fetchone()[0]
-                        if sess_size<=0:
-                            tr=db.execute(
-                                "SELECT recording_started_at, recording_stopped_at FROM dictation_traces WHERE session_id=?",
-                                (job["session_id"],),
-                            ).fetchone()
-                            if tr and tr["recording_started_at"] and tr["recording_stopped_at"]:
-                                rec_dur_s=max(0.0,float(tr["recording_stopped_at"])-float(tr["recording_started_at"]))
-                    # Wi-Fi would cut off a recording that already arrived while it was made.
-                    if (sess_size>=120000 or rec_dur_s>=22.0 or queued_syncs>=2) and not await self.clip.receiving_live(job["session_id"]):
-                        try:
-                            ws=await self.clip.request("GET","/api/wifi/status")
-                            if ws.get("router_configured") and not ws.get("sta_up"):
-                                woke=await self.clip.request("POST","/api/wifi/wake",{})
-                                wifi_burst_woke=bool(woke.get("sta_up"))
-                        except Exception:
-                            wifi_burst_woke=False
-                    sync_resp=await self.clip.sync(job["session_id"])
-                finally:
-                    # Always turn Wi-Fi OFF immediately once no more big/queued syncs remain
-                    # so press-and-hold recording & double-tap work 100% of the time!
-                    if wifi_burst_woke:
-                        with self.store.connection() as db:
-                            rem_syncs=db.execute(
-                                "SELECT count(*) FROM jobs WHERE kind='sync' AND id!=? AND state IN ('queued','awaiting_retry')",
-                                (job["id"],),
-                            ).fetchone()[0]
-                        if rem_syncs==0:
-                            try:
-                                await self.clip.request("POST","/api/wifi/off",{})
-                            except Exception:
-                                pass
+                # Always Bluetooth. Firmware ignores double-taps and refuses to record
+                # while Wi-Fi is on, and a backlog arrives just as the user walks in
+                # and reaches for the button. Taps still work during a BLE transfer.
+                sync_resp=await self.clip.sync(job["session_id"])
                 transfer_pending=False
                 t_sync_done=time.time()
                 self.note_status(self.status)

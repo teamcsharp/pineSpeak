@@ -124,7 +124,7 @@ def test_changed_and_unplugged_devices_come_back_too(make):
 def test_the_worker_reacts_at_once_and_unmutes_on_exit(tmp_path):
     s = Speakers()
     m = service.CaptureMute(tmp_path / "muted.json", True, s)
-    t = threading.Thread(target=m.run)
+    t = threading.Thread(target=m.run, daemon=True)
     t.start()
 
     def until(value):
@@ -137,6 +137,29 @@ def test_the_worker_reacts_at_once_and_unmutes_on_exit(tmp_path):
     m.close()
     t.join(2)
     assert not t.is_alive() and s.state["desk"] is False
+
+
+def test_a_recording_that_starts_while_the_worker_is_busy_still_mutes(tmp_path):
+    s = Speakers()
+    m = service.CaptureMute(tmp_path / "muted.json", True, s)
+    look, started = m.step, []
+
+    def step():
+        wait = look()
+        if not started:  # the signal lands after the look and before the wait
+            started.append(1)
+            m.hold("nabu", 30)
+        return wait
+    m.step = step
+    t = threading.Thread(target=m.run, daemon=True)
+    t.start()
+    end = time.time() + 5
+    while not s.state["desk"] and time.time() < end:
+        time.sleep(0.005)
+    muted = s.state["desk"]
+    m.close()
+    t.join(2)
+    assert muted and s.state["desk"] is False
 
 
 def test_only_a_listening_nabu_mutes_and_the_choice_is_saved(tmp_path, monkeypatch):

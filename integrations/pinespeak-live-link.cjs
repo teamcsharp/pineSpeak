@@ -24,6 +24,17 @@ const FOCUS_REASONS=Object.freeze({
   focus_unavailable:'The focused application does not expose a writable text field.',
   pinebox_ui_active:'Close the PineSpeak popup, then click the text field where you want to dictate.'
 });
+// Projects whose icon marks an entry. Speech engines often split or hyphenate the
+// names. The icons themselves live in pinespeak-activity.html under the same ids.
+const PROJECTS=Object.freeze([
+  ['docbox','doc[\\s-]?box(?:es)?'],['boxcutter','box[\\s-]?cutters?'],['hardops','hard[\\s-]?ops'],
+  ['nsolve','(?:n|en)[\\s-]?solve'],['vidbox','vid[\\s-]?box(?:es)?'],['imageboard','image[\\s-]?boards?'],
+  ['quanta','quanta'],['pinebox','pine[\\s-]?box'],['gbox','(?:g|gee|jee)[\\s-]?box']
+].map(([id,words])=>Object.freeze({id,pattern:new RegExp('(?<![\\p{L}\\p{N}])(?:'+words+')(?![\\p{L}\\p{N}])','iu')})));
+function projectsIn(...texts){
+  const text=texts.filter(value=>typeof value==='string').join('\n');
+  return PROJECTS.filter(project=>project.pattern.test(text)).map(project=>project.id);
+}
 function focusFailure(probe){
   const code=typeof probe?.code==='string'&&Object.hasOwn(FOCUS_REASONS,probe.code)?probe.code:'focus_unavailable';
   return {code,reason:FOCUS_REASONS[code]};
@@ -228,15 +239,17 @@ class LiveLink {
     this.enabled=false;this.finishing=false;this.mode=null;this.state='disabled';this.reason='';this.progress='';this.copied=false;this.focusCode='';this.focusReason='';
     this.epoch=0;this.cursor=0;this.lease=null;this.timer=null;this.busyTurn=null;this.uiBlocked=false;this.blockers=new Set();
     this.targets=new Map();this.seen=new Set();this.held=[];this.parts=[];this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.lastFocus=null;
-    this.historyGestures=new Set();this.lastHistoryGestureAt=-Infinity;this.lastFieldPoint=null;this.captureGeneration=0;
+    this.projects=[];this.historyGestures=new Set();this.lastHistoryGestureAt=-Infinity;this.lastFieldPoint=null;this.captureGeneration=0;
     this.observerInstance=crypto.randomUUID();this.historyWakeEnabled=historyWake===true;this.rememberHistory=rememberHistory;this.historyWakeTimer=null;this.historyWakeBusy=false;this.historyWakeClosed=false;this.historyWakeSerial=0;this.claimBusy=false;this.lastClaimAt=0;this.activateBusy=false;this.lastActivateSyncAt=0;
     this.isServerRecipient=null;this.userWasIdle=false;this.transferredAwayAt=0;this.presenceTimer=null;this.presenceClosed=false;
     this.historyWarning='';this.clientInstance=clientInstance;this.buttonFocus=null;this.buttonActive=false;this.buttonRecording=false;
     this.buttonReceiptUntil=0;this.buttonWatchState='armed';this.nativeReady=true;
     this.heartbeatTimer=null;this.heartbeatBusyTurn=null;this.leaseExpiresAt=0;this.buttonPollFailedAt=null;this.lastCopiedButtonOrder=0;this.deliveryDiagnostic=null;
   }
+  noteProjects(text){this.projects=[...new Set([...this.projects,...projectsIn(text)])];}
   status(){this.expireButtonReceipt();for(const [id,target]of this.targets)if(this.mode!=='button'&&this.clock()-target.at>=30000)this.targets.delete(id);this.held=this.held.filter(item=>this.clock()-item.at<30000);const support=this.native.capability();
     return {supported:support.supported,button_supported:support.supported||typeof this.clipboard?.writeText==='function',quick_supported:!!this.clipboard,enabled:this.enabled,mode:this.mode,
+      projects:this.buttonRecording||this.mode==='button'&&['armed','waiting','ready'].includes(this.state)?[]:[...this.projects],
       state:this.state,reason:this.reason||(!support.supported&&this.mode!=='clipboard'&&this.mode!=='button'?support.reason:''),progress:this.progress,copied:this.copied,
       silence_seconds:this.silenceSeconds,finishing:this.finishing,history_warning:this.historyWarning,
       capture_generation:this.captureGeneration,
@@ -259,7 +272,7 @@ class LiveLink {
   emit(){const status=this.status();try{this.notify(status);}catch{}return status;}
   pendingText(){this.status();return this.held.map(item=>item.text).join(' ');}
   setUiBlocked(value,source='popup'){if(value)this.blockers.add(source);else this.blockers.delete(source);this.uiBlocked=this.blockers.size>0;if(this.uiBlocked){this.buttonFocus=null;this.lastFocus=null;for(const saved of this.targets.values())saved.target=null;}return this.status();}
-  reset(){this.cancelConnectionNotice();this.connectionLost=false;this.lastFieldPoint=null;this.lastCopiedButtonOrder=0;this.deliveryDiagnostic=null;this.cancel(this.heartbeatTimer);this.heartbeatTimer=null;this.leaseExpiresAt=0;this.buttonPollFailedAt=null;this.buttonReceiptUntil=0;this.buttonWatchState='armed';this.nativeReady=true;this.historyWarning='';this.buttonFocus=null;this.buttonActive=false;this.buttonRecording=false;this.finishing=false;this.cancel(this.timer);this.timer=null;this.targets.clear();this.seen.clear();this.held=[];this.parts=[];this.cursor=0;this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.copied=false;this.lastFocus=null;this.focusCode='';this.focusReason='';}
+  reset(){this.projects=[];this.cancelConnectionNotice();this.connectionLost=false;this.lastFieldPoint=null;this.lastCopiedButtonOrder=0;this.deliveryDiagnostic=null;this.cancel(this.heartbeatTimer);this.heartbeatTimer=null;this.leaseExpiresAt=0;this.buttonPollFailedAt=null;this.buttonReceiptUntil=0;this.buttonWatchState='armed';this.nativeReady=true;this.historyWarning='';this.buttonFocus=null;this.buttonActive=false;this.buttonRecording=false;this.finishing=false;this.cancel(this.timer);this.timer=null;this.targets.clear();this.seen.clear();this.held=[];this.parts=[];this.cursor=0;this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.copied=false;this.lastFocus=null;this.focusCode='';this.focusReason='';}
   // Lets Spark free the Clip's copy a day after its words were used.
   reportHistoryUse(id,mode){
     const recording=/^recording:([A-Za-z0-9_-]{1,80})$/.exec(String(id));
@@ -475,6 +488,8 @@ class LiveLink {
     this.connectionNotice=false;this.buttonReceiptUntil=0;if(this.enabled&&!this.buttonActive)this.buttonIdle();this.emit();
   }
   buttonReceipt(state,progress,reason='',duration=2200){
+    // Leave time to see which project a dictation belongs to.
+    if(this.projects.length&&['delivered','copied'].includes(state))duration=Math.max(duration,4000);
     this.connectionNotice=false;this.state=state;this.progress=progress;this.reason=reason;this.buttonReceiptUntil=this.clock()+duration;
   }
   clearButtonRouting(retained=[]){
@@ -586,6 +601,7 @@ class LiveLink {
       this.buttonRecording=[...this.targets.values()].some(item=>item.recording);
       if(saved.failed){this.buttonReceipt('error','','This recording could not finish processing. Check its saved entry in PineSpeak.',4500);continue;}
       const original=saved.text,baseText=plainText(original);
+      this.projects=projectsIn(original);
       const text=this.native?.universalButtonPaste===true?(formatDialogue(original)||baseText):baseText;
       if(!hasWords(text)){
         this.copied=false;this.trace('no_words',{chars:original.length,start_event_id:saved.order});
@@ -1027,6 +1043,7 @@ class LiveLink {
           const baseText=plainText(body.text);
           const text=this.native?.universalButtonPaste===true?(formatDialogue(body.text)||baseText):baseText;
           if(!hasWords(text)){this.noWordsDetected=true;this.targets.delete(sid);this.trace('no_words',{chars:text.length});continue;}
+          this.noteProjects(text);
           if(text.length>10000){this.errorSeen=true;this.reason='A phrase exceeded the safe text limit.';continue;}
           if(this.mode==='clipboard'){if(this.parts.reduce((n,v)=>n+v.length,0)+text.length>100000){this.errorSeen=true;this.reason='Capture exceeded the clipboard text limit.';continue;}this.parts.push(text);this.state='transcribing';this.progress='Preparing clipboard text';}
           else if(!this.errorSeen){
@@ -1516,7 +1533,7 @@ function createWidget(options){
     if(!nabu)return;
     nabu=null;update(lastState||getStatus());
   }
-  function showNabu(phase){
+  function showNabu(phase,text=''){
     const step=Object.hasOwn(NABU_STEPS,phase)?NABU_STEPS[phase]:null;
     if(destroyed||!step)return;
     // Closing the bubble hides the rest of that dictation, not the next one.
@@ -1524,8 +1541,9 @@ function createWidget(options){
     if(nabuHidden)return;
     if(phase==='inserted'||phase==='clipboard')queuePage(400);
     cancel(nabuTimer);
-    nabu={state:step[0],mode:'nabu',progress:step[1],reason:step[2]};
-    nabuTimer=schedule(endNabu,step[3]);
+    const projects=phase==='inserting'?projectsIn(text):['inserted','clipboard'].includes(phase)?nabu?.projects||[]:[];
+    nabu={state:step[0],mode:'nabu',progress:step[1],reason:step[2],projects};
+    nabuTimer=schedule(endNabu,projects.length?Math.max(step[3],4000):step[3]);
     update(lastState||getStatus());
   }
   function update(state){
@@ -1702,6 +1720,8 @@ function install(options){
     send();
     if(recording){captureTimer=setInterval(()=>{reportCapture();if(captureReported)send();},2000);captureTimer.unref?.();}
   }
+  let projectCache=null;const clockNow=()=>Date.now();
+  const itemProjects=item=>projectsIn(item.title,item.text,...(Array.isArray(item.tags)?item.tags:[]));
   let widget=null;const identity=options.identity||desktopIdentity(userData);
   const getIdleSeconds=typeof options.getIdleSeconds==='function'?options.getIdleSeconds:
     (app&&typeof app.isReady==='function'?()=>{
@@ -1731,9 +1751,27 @@ function install(options){
       finally{signal.removeEventListener('abort',abort);}
     },
     getHistory:async({limit,offset,q})=>{
-      const result=await get('/api/pinespeak/history?limit='+limit+'&offset='+offset+'&q='+encodeURIComponent(q));
-      if(!result||!Array.isArray(result.items)||!Number.isSafeInteger(result.total)||result.total<0)
-        throw Error('PineSpeak returned an invalid history page.');
+      const page=async(count,from,query)=>{
+        const result=await get('/api/pinespeak/history?limit='+count+'&offset='+from+'&q='+encodeURIComponent(query));
+        if(!result||!Array.isArray(result.items)||!Number.isSafeInteger(result.total)||result.total<0)
+          throw Error('PineSpeak returned an invalid history page.');
+        return result;
+      };
+      // One project can be spelled several ways, which the plain word search cannot match.
+      const wanted=/^project:([a-z]+)$/.exec(q)?.[1];let result;
+      if(wanted){
+        const newest=await page(30,0,''),key=JSON.stringify([newest.total,newest.items]);
+        if(projectCache?.key!==key||clockNow()-projectCache.at>30000){
+          const all=[...newest.items];
+          while(all.length<newest.total&&all.length<20000){
+            const more=await page(500,all.length,'');if(!more.items.length)break;all.push(...more.items);
+          }
+          const seen=new Set();
+          projectCache={key,at:clockNow(),items:all.filter(item=>item&&!seen.has(item.id)&&seen.add(item.id))};
+        }
+        const matches=projectCache.items.filter(item=>itemProjects(item).includes(wanted));
+        result={items:matches.slice(offset,offset+limit),total:matches.length};
+      }else result=await page(limit,offset,q);
       const items=result.items.slice(0,limit).map(item=>{
         if(!item||typeof item.id!=='string'||!/^(recording|capture):[A-Za-z0-9_-]{1,80}$/.test(item.id))
           throw Error('PineSpeak returned an invalid history entry.');
@@ -1743,6 +1781,7 @@ function install(options){
           saved_at:typeof item.saved_at==='string'||typeof item.saved_at==='number'?item.saved_at:null,
           recording_id:typeof item.recording_id==='string'?item.recording_id:null,
           capture_id:typeof item.capture_id==='string'?item.capture_id:null,
+          projects:itemProjects(item),
           tags:Array.isArray(item.tags)?item.tags.filter(t=>typeof t==='string'&&t.trim()).slice(0,60):[],
           audio_available:item.audio_available===true,transcript_ready:item.transcript_ready===true,
           status:['ready','pending','partial'].includes(item.status)?item.status:(item.transcript_ready?'ready':'pending'),
@@ -1775,10 +1814,12 @@ function install(options){
       return {tags:Array.isArray(result?.tags)?result.tags:[]};
     },
     tagHistory:async(id,tags,addToRules=true)=>{
+      projectCache=null;
       const result=await post('/api/pinespeak/history/'+encodeURIComponent(id)+'/tags',{tags,add_to_rules:addToRules!==false});
       return {id,tags:Array.isArray(result?.tags)?result.tags:[],saved_tags:Array.isArray(result?.saved_tags)?result.saved_tags:null};
     },
     correctWord:async({wrong,right,history_id,update_history=true})=>{
+      projectCache=null;
       return await post('/api/pinespeak/vocabulary/corrections',{
         wrong,right,history_id:history_id||null,update_history:update_history!==false
       });
@@ -1928,7 +1969,7 @@ function install(options){
   for(const [name,handle]of Object.entries(handlers))ipcMain.handle(name,(event,arg)=>{own(event);return handle(arg);});
   const bound=new WeakSet();
   const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
-    if(name==='nabu.activity')widget.showNabu(String(data?.phase||''));
+    if(name==='nabu.activity')widget.showNabu(String(data?.phase||''),data?.text);
   }):null;
   const close=()=>{stopNabu?.();localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
   let localAsr=null;
@@ -1965,4 +2006,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={install,installerProblem,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={PROJECTS,projectsIn,install,installerProblem,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

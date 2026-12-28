@@ -86,13 +86,6 @@ class Clip:
         except Exception:
             pass
 
-    async def receiving_live(self,sid):
-        """True when the Clip owner already received this recording as it was made."""
-        try:
-            return (await self.request("GET","/api/live-sync/"+session_id(sid))).get("receiving") is True
-        except Exception:
-            return False
-
     async def sync(self,sid):
         session_id(sid)
         body={"delete_after":False}

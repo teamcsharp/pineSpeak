@@ -14,7 +14,7 @@ The user wears a **ReSpeaker Clip pendant** (`Clip B1FB`) day-to-day across mult
 
 1. **Press & hold the Clip button (or pause to auto-stop)** → Speak → Audio syncs to **Spark** (`lilspark`, `10.89.1.246`) → Transcribed via Spark's GPU (`whisper.cpp` CUDA `large-v3-turbo`) or raced against local Windows **Handy Parakeet V3** ONNX (`PineLink`) → Automatically formatted as clean dialogue and inserted into the active Windows text field (or clipboard fallback) on whichever PC the user walked up to.
 2. **Double-tap the Clip button while idle** → Instantly toggles Pine Box Desktop's **`Clipboard history`** popup attached directly above the **`PINESPEAK / LIVE LINK`** activity pill on the active Windows PC (with search, auto-tagging bubbles, click-to-insert, copy, audio playback, reveal-in-Explorer, and delete).
-3. **Walk out of range & return home** → Offline recordings stored on Clip SD/flash are automatically detected, synced (using BLE for small single clips or auto-on/auto-off 5 GHz Wi-Fi UDP burst for large clips / multi-clip backlogs), transcribed, and surfaced in History & Library.
+3. **Walk out of range & return home** → Offline recordings stored on Clip SD/flash are automatically detected, synced (over BLE, so the button keeps working), transcribed, and surfaced in History & Library.
 4. **3D Latency Profiler** → Live Three.js HTC-styled flowchart & stage-by-stage timing tables at `http://127.0.0.1:8189/profiler` tracking every millisecond from Clip button release → sync → OGG import → ASR → event delivery → Win32 focus probe → Ctrl+V paste.
 5. **Desk Nabu Voice PE Triple-Press Dictation Mode (`home_assistant_voice_09f8a8`):**
    - **Triple-press** the Nabu center button → toggles **Assistant Mode ↔ PineLink Dictation Mode** (announces mode, lights LED ring PineLink emerald green, exposes `switch.nabu_dictation_mode` in Home Assistant).
@@ -48,7 +48,7 @@ flowchart TB
     end
 
     Clip <-->|"BLE LE 1M (commands, audio, button events)"| RC
-    Clip -.->|"5 GHz LAN UDP :8089 (auto-off burst for >=120KB or >=2 queued)"| RC
+    Clip -.->|"5 GHz LAN UDP :8089 (manual only)"| RC
     RC <-->|"HTTP loopback :5000"| PS
     PS <-->|"HTTP loopback :8178"| WH
     PS <-->|"Direct fast-path :8179 (Bearer token)"| PL
@@ -81,7 +81,7 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
 | File | Responsibility |
 |---|---|
 | `pinespeak/api.py` | FastAPI app (`BASE = /api/v1/pinespeak`), scoped auth, recordings, history, tags, button-link, live-link, `/gestures`, `/wifi/*`, `/local-asr/*`, `/profiler/*`, destinations/inboxes, mounted MCP HTTP app |
-| `pinespeak/worker.py` | Single background scheduler: Clip presence monitor, paginated discovery, sync jobs (BLE + auto-off 5 GHz Wi-Fi burst), OGG validation/import, Whisper CUDA / Local ASR parallel race orchestration |
+| `pinespeak/worker.py` | Single background scheduler: Clip presence monitor, paginated discovery, sync jobs (BLE), OGG validation/import, Whisper CUDA / Local ASR parallel race orchestration |
 | `pinespeak/button_link.py` | Physical button lease manager, gesture stream (`/gestures`), passive `history-wake/poll`, multi-PC active-PC `claim`, auto-rearm, silence pause-to-stop |
 | `pinespeak/nabu_dictation.py` | `ExternalDictationRouter`: persists Nabu dictation mode (`assistant`/`dictation`), ingests formatted + vocab-corrected Nabu dictations into history & 3D Profiler, and routes atomically to the active Windows PC |
 | `pinespeak/live_link.py` | Real-time RTC (`AT+RTC`) streaming capture lease manager (mutually exclusive with physical recording) |
@@ -132,17 +132,19 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
    - **Therefore, Clip MUST stay in `IDLE` (Wi-Fi OFF, `AT+UDP=auto,0`) during everyday use!**
 4. **How Hybrid Bluetooth + 5 GHz Wi-Fi Actually Works Today:**
    - **Short everyday dictations:** Stay in `IDLE` over BLE 100% of the time so hold-to-record and double-tap ALWAYS respond immediately. BLE Fast-Sync skips `AT+LIST=<sid>` when `start_file` is unset or `"0001.opus"`, saving ~1.0–1.5 s per clip.
-   - **Large clips (`>= 120 KB`) or multi-clip backlogs (`>= 2` queued syncs, e.g. returning home):** `pinespeak/worker.py` automatically wakes Clip's saved 5 GHz router network (`TacoNet` → `10.89.1.192:8089`), transfers over LAN UDP (`0x01`/`0x10`/`0x11`/`0x12` with per-frame + full-file CRC32), and **immediately turns Wi-Fi OFF (`AT+WIFI=off`) in `finally:`** once no queued syncs remain.
-   - **Why Wi-Fi isn't used for short 2–10 s clips:** Clip's Wi-Fi STA handshake takes ~12–18 s from cold OFF (`IDLE` → `WIFI_SYNC`), whereas transferring a 10–25 KB clip over BLE takes ~3–7 s. So BLE is genuinely faster for short clips, while auto-off 5 GHz Wi-Fi burst is vastly faster for large clips & backlogs.
+   - **Large clips and backlogs (returning home) also use BLE, since 2026-12-28.** The old automatic Wi-Fi burst blocked double-tap and recording for ~20 s on arrival, and a multi-clip backlog never switched Wi-Fi off again (only the job that woke it could). BLE is slower (roughly 3-15 KB/s), but the button works throughout. `Worker.release_wifi` also switches off Wi-Fi left on by hand after ~20 s unused. Do not bring the burst back.
+   - **Reconnecting:** while the Clip is away `worker.py` searches almost continuously (3 s between attempts).
    - **1-Click PC-to-Clip 5 GHz Auto-Link:** `POST http://127.0.0.1:8189/wifi/auto-join` reads the PC's currently connected Wi-Fi SSID and saved WPA2 key in memory via `netsh wlan show profile name="..." key=clear`, forwards it to Spark's `/api/v1/pinespeak/wifi/join`, saves it on Clip flash, and never persists, logs, or returns the password.
 
 5. **Live sync: the recording arrives while it is being made (firmware `1.0.1`, 2026-12-27).**
    - The firmware closes a file every 3 s while it is being downloaded (`CONFIG_CLIP_AUDIO_SEGMENT_DURATION_SYNC=3`), records at 24 kbps, and ends a live transfer promptly after the last file. Stock 1.0.0 used 60 s files, so nothing was sent until recording stopped.
    - `integrations/pinespeak_live_sync.py` (in the Clip owner, `respeaker.service`) starts the download at `recording.started`. It hands the result to `/api/sync` only when the Clip's own final file count matches a gapless set. Otherwise the ordinary download runs and resumes from what arrived. The Clip keeps the full recording either way.
-   - It only runs on firmware `>= 1.0.1`. `worker.py` skips the Wi-Fi burst for a recording that is arriving live, because Wi-Fi would cut it off.
+   - It only runs on firmware `>= 1.0.1`.
    - **Reflashing is over USB in the charging dock, not Bluetooth.** The dock is on the Windows PC. Send `AT+USB=on` over BLE and the Clip appears as `2886:0069` (COM11); `clip.dfu.exe --port COM11 --list` puts it into recovery (`2886:8069`, COM9); then `clip.dfu.exe --bootloader --port COM9 --timeout 60 <zip>`. Takes about 90 s and keeps the bond and recordings. Never use `--erase-settings` or `--erase-sd`.
    - Packages: `%LOCALAPPDATA%\PineSpeak\firmware-update\clip-live-sync-1.0.1-ota.zip` (current) and `clip-idle-history-production-ota.zip` (1.0.0, known-good fallback).
 6. **Glyphy on the Clip's screen (firmware `1.0.3`).** `applications/clip/src/glyphy.c` draws the canonical face cell for cell from Quanta (`system/src/avatar/glyphy.js`) with Pine Box Radio's moods; do not restyle it. He listens during capture (mouth and side bars follow the voice), shows a random emotion when a recording ends, and shows tasks: Reading, Typed, History, Marked. On the idle screen he is the battery and fills up to the charge level; while syncing he leans in from the side and winks (this wakes a dark screen, but never covers a recording). Spark sends `AT+GLYPHY=reading|typed` in the background, only for a recording made in the last 2 minutes and only while the link is idle, so it never delays a transcription. Package: `clip-glyphy-1.0.3-ota.zip`; `clip-glyphy-1.0.2-ota.zip` is the version before it.
+
+   **Project icons in Clipboard History (2026-12-28).** `PROJECTS` in `pinespeak-live-link.cjs` holds the words that select a project; `PROJECTS` in `pinespeak-activity.html` holds its name and embedded 64 px icon under the same id (`tests/test_project_icons.cjs` keeps them in step). An entry belongs to a project when its words or its tags name it. Clicking an icon sends the query `project:<id>`, which Pine Box resolves itself because the server's word search cannot match several spellings. The bubble receives project ids only, never the transcript.
 
 ### B. User UI & Double-Tap Contract
 - **Hardware double-tap MUST open ONLY Pine Box Desktop's original `Clipboard history` popup attached directly above the `PINESPEAK / LIVE LINK` activity pill (`pinespeak-activity.html`).**
