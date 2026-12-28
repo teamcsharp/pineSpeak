@@ -148,6 +148,7 @@ class DeviceDeleteError(RuntimeError):
 class Worker:
     def __init__(self,config,store):
         self.config,self.store=config,store
+        self.quick_retries={}
         self.media=Media(config,store)
         self.clip,self.whisper=Clip(config.clip_url,self.media.resume_file),Whisper(config)
         self.whisper.prompt_provider=self.store.vocabulary_prompt
@@ -780,9 +781,13 @@ class Worker:
             offline=isinstance(exc,DeviceUnavailable)
             ble_up,_=self._fresh_ble_connected(2.0)
             if job["kind"] in ("sync","discover") and not offline and not isinstance(exc,ValueError):
-                if ble_up:
+                # Progress restores the quick retries; without it they run out,
+                # because each one occupies the link the button taps need.
+                quick=0 if getattr(exc,"progress",False) else self.quick_retries.get(job["id"],0)
+                if ble_up and quick<self.QUICK_RETRIES:
                     # BLE link is still live (single transient AT command timeout
                     # on a weak signal); retry quickly without blacking out the Clip.
+                    self.quick_retries[job["id"]]=quick+1
                     self.store.transition(job["id"],"awaiting_retry",str(exc)[:300],1.5,refund_attempt=True)
                     self.wake_device()
                     return
@@ -810,6 +815,7 @@ class Worker:
             log.warning("job_failed id=%s kind=%s state=%s error=%s",job["id"],job["kind"],state,type(exc).__name__)
 
     OFFLOAD_PAUSE=5
+    QUICK_RETRIES=20
     OFFLOAD_BACKOFF=900
     OFFLOAD_INVENTORY_MAX_AGE=600
 

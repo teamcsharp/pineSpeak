@@ -228,7 +228,7 @@ index 91d778b..2bcf005 100644
              self._canceled = False
  
 diff --git a/applications/clip/tests/clip/transfer.py b/applications/clip/tests/clip/transfer.py
-index 5fc498c..773687e 100644
+index 5fc498c..75c6972 100644
 --- a/applications/clip/tests/clip/transfer.py
 +++ b/applications/clip/tests/clip/transfer.py
 @@ -19,7 +19,7 @@ from .utils import error_message
@@ -465,7 +465,7 @@ index 5fc498c..773687e 100644
          )
          result["status"] = "synced"
  
-@@ -512,11 +570,16 @@ class SessionSync(FileTransfer):
+@@ -512,11 +570,30 @@ class SessionSync(FileTransfer):
          # in the directory are counted, not only this run's files: a resume
          # starts in the middle of the session.
          on_disk = len(self._chunk_files(output_dir))
@@ -477,6 +477,20 @@ index 5fc498c..773687e 100644
 +        received_names = {item["name"] for item in result.get("files", [])}
 +        result["complete"] = (total_files > 0 and on_disk >= total_files
 +                              and required_names.issubset(received_names))
++        # pinespeak: a recording stopped on a segment boundary leaves an empty
++        # last file, which the device lists but never sends. When it now reports
++        # exactly the bytes of the earlier segments, nothing is missing.
++        if (not continuous and not result["complete"] and total_files > 1
++                and required_names - received_names == {f"{total_files:04d}.opus"}):
++            chunks = self._chunk_files(output_dir)
++            names = [f"{number:04d}.opus" for number in range(1, total_files)]
++            if [chunk.name for chunk in chunks] == names:
++                try:
++                    now = await self.commands.get_session_info(session_id)
++                    result["complete"] = (now.files == total_files and now.size > 0
++                                          and now.size == sum(chunk.stat().st_size for chunk in chunks))
++                except Exception:
++                    pass
 +        if not continuous and total_files > 0 and not result["complete"]:
              result["status"] = "incomplete"
 -            logger.warning("%s: %d of %d file(s) on the disk, kept on the device",
