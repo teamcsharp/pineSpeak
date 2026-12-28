@@ -80,9 +80,10 @@ deploy_changed() {
   if echo "$changed" | grep -q '^pinelink/'; then
     for target_dir in "/home/ehm_eckx/PineStack/desktop/pinelink" "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinelink"; do
       if [[ -d "$target_dir" ]]; then
-        cp -f "$REPO/pinelink/pinelink_service.py" "$target_dir/" 2>/dev/null || true
-        cp -f "$REPO/pinelink/library_backup.py" "$target_dir/" 2>/dev/null || true
-        cp -f "$REPO/pinelink/profiler.html" "$target_dir/" 2>/dev/null || true
+        # Pine Box installs exactly these on every PC (PINELINK_FILES in pinespeak-live-link.cjs).
+        for pf in pinelink_service.py pinelink_cli.py pinelink.cmd local_ble.py library_backup.py profiler.html; do
+          cp -f "$REPO/pinelink/$pf" "$target_dir/" 2>/dev/null || true
+        done
         cp -f "$REPO/pinelink/windows/PineLinkTray.cs" "$target_dir/" 2>/dev/null || true
         cp -f "$REPO/pinelink/windows/install-pinelink.ps1" "$target_dir/" 2>/dev/null || true
         sync_desktop=1

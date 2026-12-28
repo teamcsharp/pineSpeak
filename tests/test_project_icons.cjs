@@ -1,12 +1,15 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),EventEmitter=require('node:events');
-const {PROJECTS,projectsIn,createWidget,LiveLink,install}=require('../integrations/pinespeak-live-link.cjs');
+const {PROJECTS,projectsIn,entryProjects,createWidget,LiveLink,install}=require('../integrations/pinespeak-live-link.cjs');
 const html=fs.readFileSync(path.join(__dirname,'../integrations/pinespeak-activity.html'),'utf8');
 
 test('spoken spellings are recognised and ordinary words are not',()=>{
   for(const [text,ids]of [['In doc box, open it',['docbox']],["DocBox's menu",['docbox']],['the Box-Cutter and Hard Ops tools',['boxcutter','hardops']],
-    ['use N-Solve or en solve',['nsolve']],['VidBox, image board and Quanta.',['vidbox','imageboard','quanta']],['PineBox then G box',['pinebox','gbox']],
+    ['use N-Solve or en solve',['nsolve']],['VidBox, image board and Quanta.',['vidbox','imageboard','quanta']],['PineBox then G box',['pinebox','gbox']],['make sure btalk and b-tok work',['btok']],['manga kit, F box and V snip',['mangakit','fbox','vsnip']],
+    ['the chosen monk hears an orchestra; save power and talk',[]],
     ['documents in a box, a big box, hard options, resolve and solve, quantity, a video, an image',[]],['mygboxes',[]],['',[]]])
     assert.deepEqual(projectsIn(text),ids,text);
+  assert.deepEqual(entryProjects({text:'nothing',tags:['btok','Monk','Power Save','other',7]}),['btok','powersave','monk']);
+  assert.deepEqual(entryProjects({}),[]);
   assert.deepEqual(projectsIn(null,undefined,'x',['gbox']),[]);
 });
 test('every project has a name and an embedded icon, and nothing remote may load',()=>{

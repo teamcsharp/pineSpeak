@@ -90,7 +90,10 @@ Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-local-asr.py") (Join-Pat
 Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-live-input.cs") (Join-Path $InstallDir "pinespeak-live-input.cs")
 Copy-Item -Force $MyInvocation.MyCommand.Path (Join-Path $InstallDir "install-pinelink.ps1")
 $TrayCsSrc = @((Join-Path $ScriptDir "PineLinkTray.cs"), (Join-Path $PineLinkSrc "windows\PineLinkTray.cs")) | Where-Object { Test-Path $_ } | Select-Object -First 1
+$TrayChanged = -not (Test-Path (Join-Path $InstallDir "PineLinkTray.exe"))
 if ($TrayCsSrc) {
+  $TrayOld = Join-Path $InstallDir "PineLinkTray.cs"
+  if (-not (Test-Path $TrayOld) -or (Get-FileHash $TrayOld).Hash -ne (Get-FileHash $TrayCsSrc).Hash) { $TrayChanged = $true }
   Copy-Item -Force $TrayCsSrc (Join-Path $InstallDir "PineLinkTray.cs")
 }
 Set-Content -Path (Join-Path $InstallDir "python_path.txt") -Value $PythonExe -Encoding ASCII
@@ -142,13 +145,13 @@ if ($parts -notcontains $InstallDir) {
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -like "*pinelink_service.py*" } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Get-Process PineLinkTray -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+if ($TrayChanged) { Get-Process PineLinkTray -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 400
 
 # Compile native Windows Pine Tree tray icon (PineLinkTray.exe) using built-in .NET csc.exe
 $TrayExe = Join-Path $InstallDir "PineLinkTray.exe"
 $TrayCs = Join-Path $InstallDir "PineLinkTray.cs"
-if (Test-Path $TrayCs) {
+if ($TrayChanged -and (Test-Path $TrayCs)) {
   $fw = @("Framework64", "Framework") | ForEach-Object { Join-Path $env:WINDIR "Microsoft.NET\$_\v4.0.30319" } | Where-Object { Test-Path (Join-Path $_ "csc.exe") } | Select-Object -First 1
   if ($fw) {
     Write-Host "Compiling PineLinkTray.exe ..."

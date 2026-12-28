@@ -29,11 +29,21 @@ const FOCUS_REASONS=Object.freeze({
 const PROJECTS=Object.freeze([
   ['docbox','doc[\\s-]?box(?:es)?'],['boxcutter','box[\\s-]?cutters?'],['hardops','hard[\\s-]?ops'],
   ['nsolve','(?:n|en)[\\s-]?solve'],['vidbox','vid[\\s-]?box(?:es)?'],['imageboard','image[\\s-]?boards?'],
-  ['quanta','quanta'],['pinebox','pine[\\s-]?box'],['gbox','(?:g|gee|jee)[\\s-]?box']
-].map(([id,words])=>Object.freeze({id,pattern:new RegExp('(?<![\\p{L}\\p{N}])(?:'+words+')(?![\\p{L}\\p{N}])','iu')})));
+  ['quanta','quanta'],['pinebox','pine[\\s-]?box'],['gbox','(?:g|gee|jee)[\\s-]?box'],
+  ['btok','(?:b|be|bee)[\\s-]?(?:tok|tock|talk)|box[\\s-]?talk'],['mangakit','mang[ao][\\s-]?kit'],['fbox','(?:f|eff)[\\s-]?box'],
+  ['powersave','powersave'],['powerlink','powerlink'],['powerbackup','powerbackup'],['hypercursor','hyper[\\s-]?cursor'],
+  ['vsnip','v[\\s-]?snip'],['bandcart','band[\\s-]?cart'],
+  // Ordinary words: only a tag selects these.
+  ['chosen',null],['monk',null],['orchestra',null]
+].map(([id,words])=>Object.freeze({id,pattern:words&&new RegExp('(?<![\\p{L}\\p{N}])(?:'+words+')(?![\\p{L}\\p{N}])','iu')})));
 function projectsIn(...texts){
   const text=texts.filter(value=>typeof value==='string').join('\n');
-  return PROJECTS.filter(project=>project.pattern.test(text)).map(project=>project.id);
+  return PROJECTS.filter(project=>project.pattern?.test(text)).map(project=>project.id);
+}
+function entryProjects(item){
+  const tags=(Array.isArray(item?.tags)?item.tags:[]).filter(tag=>typeof tag==='string'),plain=tags.map(tag=>tag.toLowerCase().replace(/[\s_-]+/g,''));
+  const named=projectsIn(item?.title,item?.text,...tags);
+  return PROJECTS.filter(({id})=>named.includes(id)||plain.includes(id)).map(({id})=>id);
 }
 function focusFailure(probe){
   const code=typeof probe?.code==='string'&&Object.hasOwn(FOCUS_REASONS,probe.code)?probe.code:'focus_unavailable';
@@ -1604,7 +1614,7 @@ function createWidget(options){
     if(typeof app.whenReady==='function')Promise.resolve(app.whenReady()).then(activate).catch(()=>{});
     else app.once?.('ready',activate);
   }else activate();
-  return {update,target,destroy,showNabu,openHistory:(nativePoint,current)=>{
+  return {update,target,destroy,showNabu,inUse:()=>historyOpen||menuOpen||nabu!==null,openHistory:(nativePoint,current)=>{
     if(destroyed||typeof current==='function'&&!current())return {open:false};
     if(nativePoint)target(nativePoint);return setHistory(true,current);
   },toggleHistory:(nativePoint,current)=>{
@@ -1616,6 +1626,77 @@ function createWidget(options){
     if(!liveDesktop&&nativePoint)target(nativePoint);
     return setHistory(true,current,liveDesktop);
   },closeHistory:()=>setHistory(false),dismissHistory};
+}
+// PineLink runs from its own folder, so Pine Box carries new versions to it.
+// Paths are relative to Pine Box's desktop folder; the installed copy is flat.
+const PINELINK_FILES=Object.freeze(['pinelink/pinelink_service.py','pinelink/pinelink_cli.py','pinelink/pinelink.cmd','pinelink/local_ble.py',
+  'pinelink/library_backup.py','pinelink/profiler.html','pinelink/PineLinkTray.cs','pinelink/install-pinelink.ps1','pinespeak-local-asr.py','pinespeak-live-input.cs']);
+const PINELINK_NEEDED=Object.freeze(['pinelink/pinelink_service.py','pinelink/install-pinelink.ps1','pinespeak-local-asr.py','pinespeak-live-input.cs']);
+class PineLinkUpdater{
+  // sources: desktop folders, newest first. runInstaller(ps1) replaces the copy and
+  // restarts it. isRunning() asks PineLink itself. isBusy() is true during any capture.
+  constructor({sources,installDir,workDir,runInstaller,isRunning,isBusy,trace=()=>{},wait=ms=>new Promise(r=>setTimeout(r,ms)),settleMs=3000,healthTries=60}){
+    Object.assign(this,{sources,installDir,workDir,runInstaller,isRunning,isBusy,trace,wait,settleMs,healthTries});this.working=false;this.closed=false;
+  }
+  async read(dir,flat=false){
+    const files=new Map();
+    for(const name of PINELINK_FILES){
+      try{files.set(name,await fs.promises.readFile(path.join(dir,flat?path.basename(name):name)));}
+      catch(error){if(error.code!=='ENOENT')throw error;}
+    }
+    return files;
+  }
+  version(files){
+    const hash=crypto.createHash('sha256');
+    for(const [name,data]of files)hash.update(name+'\0'+data.length+'\0').update(data);
+    return hash.digest('hex').slice(0,16);
+  }
+  async newest(){
+    for(const dir of this.sources){
+      try{
+        const files=await this.read(dir);if(!PINELINK_NEEDED.every(name=>files.get(name)?.length))continue;
+        // Spark may be replacing these files right now: take only a set that holds still.
+        await this.wait(this.settleMs);
+        if(this.version(await this.read(dir))===this.version(files))return files;
+      }catch{}
+    }
+    return null;
+  }
+  async stage(name,files){
+    const dir=path.join(this.workDir,name);await fs.promises.rm(dir,{recursive:true,force:true});
+    for(const [file,data]of files){const to=path.join(dir,file);await fs.promises.mkdir(path.dirname(to),{recursive:true});await fs.promises.writeFile(to,data);}
+    return path.join(dir,'pinelink','install-pinelink.ps1');
+  }
+  async healthy(){
+    for(let i=0;i<this.healthTries;i++){if(await this.isRunning().catch(()=>false))return true;await this.wait(1000);}
+    return false;
+  }
+  async check(){
+    if(this.working||this.closed)return 'busy';
+    this.working=true;
+    try{
+      const current=await this.read(this.installDir,true);
+      if(!current.has('pinelink/pinelink_service.py'))return 'not_installed';
+      const next=await this.newest();if(!next)return 'no_source';
+      if([...next].every(([name,data])=>current.get(name)?.equals(data)))return 'current';
+      const version=this.version(next),record=path.join(this.workDir,'state.json');let state={};
+      try{state=JSON.parse(await fs.promises.readFile(record,'utf8'))||{};}catch{}
+      const failures=state.version===version?Number(state.failures)||0:0;
+      if(failures>=2)return 'rejected';
+      if(this.closed||await this.isBusy())return 'waiting';
+      const restore=PINELINK_NEEDED.every(name=>current.has(name))?await this.stage('previous',current):null;
+      const installer=await this.stage('next',next);
+      if(this.closed||await this.isBusy())return 'waiting';
+      let ok=false;
+      try{await this.runInstaller(installer);ok=await this.healthy();}catch{ok=await this.isInstalled(next)&&await this.healthy();}
+      if(ok){await fs.promises.writeFile(record,JSON.stringify({version,failures:0,at:Date.now()}));this.trace('pinelink_updated','updated');return 'updated';}
+      await fs.promises.writeFile(record,JSON.stringify({version,failures:failures+1,at:Date.now()}));
+      if(restore){try{await this.runInstaller(restore);}catch{}}
+      const back=await this.healthy();this.trace('pinelink_update_failed',back?'previous_restored':'not_running');return back?'restored':'failed';
+    }catch{this.trace('pinelink_update_failed','error');return 'error';}
+    finally{this.working=false;}
+  }
+  async isInstalled(files){const now=await this.read(this.installDir,true).catch(()=>new Map());return [...files].every(([name,data])=>now.get(name)?.equals(data));}
 }
 function install(options){
   const {ipcMain,getWindow,userData,clipboard,app,BrowserWindow,
@@ -1721,7 +1802,6 @@ function install(options){
     if(recording){captureTimer=setInterval(()=>{reportCapture();if(captureReported)send();},2000);captureTimer.unref?.();}
   }
   let projectCache=null;const clockNow=()=>Date.now();
-  const itemProjects=item=>projectsIn(item.title,item.text,...(Array.isArray(item.tags)?item.tags:[]));
   let widget=null;const identity=options.identity||desktopIdentity(userData);
   const getIdleSeconds=typeof options.getIdleSeconds==='function'?options.getIdleSeconds:
     (app&&typeof app.isReady==='function'?()=>{
@@ -1769,7 +1849,7 @@ function install(options){
           const seen=new Set();
           projectCache={key,at:clockNow(),items:all.filter(item=>item&&!seen.has(item.id)&&seen.add(item.id))};
         }
-        const matches=projectCache.items.filter(item=>itemProjects(item).includes(wanted));
+        const matches=projectCache.items.filter(item=>entryProjects(item).includes(wanted));
         result={items:matches.slice(offset,offset+limit),total:matches.length};
       }else result=await page(limit,offset,q);
       const items=result.items.slice(0,limit).map(item=>{
@@ -1781,7 +1861,7 @@ function install(options){
           saved_at:typeof item.saved_at==='string'||typeof item.saved_at==='number'?item.saved_at:null,
           recording_id:typeof item.recording_id==='string'?item.recording_id:null,
           capture_id:typeof item.capture_id==='string'?item.capture_id:null,
-          projects:itemProjects(item),
+          projects:entryProjects(item),
           tags:Array.isArray(item.tags)?item.tags.filter(t=>typeof t==='string'&&t.trim()).slice(0,60):[],
           audio_available:item.audio_available===true,transcript_ready:item.transcript_ready===true,
           status:['ready','pending','partial'].includes(item.status)?item.status:(item.transcript_ready?'ready':'pending'),
@@ -1920,7 +2000,7 @@ function install(options){
   let pineLinkInstallBusy=false;
   async function installPineLinkService(){
     if(process.platform!=='win32')throw Error('PineLink service installation is only supported on Windows.');
-    if(pineLinkInstallBusy)throw Error('PineLink installation is already in progress.');
+    if(pineLinkInstallBusy||updater?.working)throw Error('PineLink installation is already in progress.');
     const candidates=[
       path.join(__dirname,'pinelink','install-pinelink.ps1'),
       path.join(__dirname,'..','pinelink','windows','install-pinelink.ps1'),
@@ -1968,10 +2048,26 @@ function install(options){
   };
   for(const [name,handle]of Object.entries(handlers))ipcMain.handle(name,(event,arg)=>{own(event);return handle(arg);});
   const bound=new WeakSet();
+  let updateTimer=null,updater=null;
+  if(usePineLinkFastPath&&userData&&process.env.LOCALAPPDATA&&process.env.PINE_NO_SELFSYNC!=='1'&&options.pineLinkUpdates!==false){
+    updater=new PineLinkUpdater({
+      sources:[path.join(process.env.PINE_AGENT_ROOT||'\\\\10.89.1.246\\ehm_eckx\\pinevoice-stack\\spark-agent','desktop'),__dirname],
+      installDir:path.join(process.env.LOCALAPPDATA,'PineLink'),workDir:path.join(userData,'pinelink-update'),
+      runInstaller:file=>child('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',file],'',600000),
+      isRunning:async()=>(await getPineLinkStatus()).running,
+      // Never restart PineLink under someone's words, a pending paste or an open list.
+      isBusy:()=>pineLinkInstallBusy||controller.buttonRecording||controller.buttonActive||controller.targets.size>0||
+        controller.enabled&&controller.mode!=='button'||controller.finishing||widget?.inUse?.()===true,
+      trace:(event,reason)=>controller.trace(event,{reason})});
+    const next=async delay=>{updateTimer=setTimeout(async()=>{
+      const result=await updater.check();if(!updater.closed)next(result==='waiting'?20000:300000);
+    },delay);updateTimer.unref?.();};
+    next(20000);
+  }
   const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
     if(name==='nabu.activity')widget.showNabu(String(data?.phase||''),data?.text);
   }):null;
-  const close=()=>{stopNabu?.();localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
+  const close=()=>{if(updater)updater.closed=true;clearTimeout(updateTimer);stopNabu?.();localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
   let localAsr=null;
   if(options.localAsr!==false&&app&&typeof app.isReady==='function'&&fs.existsSync(path.join(__dirname,'pinespeak-local-asr.cjs'))){
     try{
@@ -2006,4 +2102,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={PROJECTS,projectsIn,install,installerProblem,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,projectsIn,entryProjects,install,installerProblem,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
