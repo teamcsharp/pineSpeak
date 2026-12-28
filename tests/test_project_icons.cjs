@@ -4,6 +4,7 @@ const html=fs.readFileSync(path.join(__dirname,'../integrations/pinespeak-activi
 
 test('spoken spellings are recognised and ordinary words are not',()=>{
   for(const [text,ids]of [['In doc box, open it',['docbox']],["DocBox's menu",['docbox']],['the Box-Cutter and Hard Ops tools',['boxcutter','hardops']],
+    ['Hops needs a fix',['hardops']],['hard hops',['hardops']],['Hopscutter, then hops cutter',['boxcutter','hardops']],['the hop-cutters',['boxcutter','hardops']],['hop on, shops, hopscotch, chops, hoping',[]],
     ['use N-Solve or en solve',['nsolve']],['VidBox, image board and Quanta.',['vidbox','imageboard','quanta']],['PineBox then G box',['pinebox','gbox']],['make sure btalk and b-tok work',['btok']],['manga kit, F box and V snip',['mangakit','fbox','vsnip']],
     ['the chosen monk hears an orchestra; save power and talk',[]],
     ['documents in a box, a big box, hard options, resolve and solve, quantity, a video, an image',[]],['mygboxes',[]],['',[]]])

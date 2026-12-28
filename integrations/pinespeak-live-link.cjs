@@ -25,9 +25,10 @@ const FOCUS_REASONS=Object.freeze({
   pinebox_ui_active:'Close the PineSpeak popup, then click the text field where you want to dictate.'
 });
 // Projects whose icon marks an entry. Speech engines often split or hyphenate the
-// names. The icons themselves live in pinespeak-activity.html under the same ids.
+// names. "Hops" is the user's name for HardOps, "hopscutter" for HardOps and
+// BoxCutter together. The icons themselves live in pinespeak-activity.html under the same ids.
 const PROJECTS=Object.freeze([
-  ['docbox','doc[\\s-]?box(?:es)?'],['boxcutter','box[\\s-]?cutters?'],['hardops','hard[\\s-]?ops'],
+  ['docbox','doc[\\s-]?box(?:es)?'],['boxcutter','(?:box|hops?)[\\s-]?cutters?'],['hardops','hard[\\s-]?ops|hops|hops?[\\s-]?cutters?'],
   ['nsolve','(?:n|en)[\\s-]?solve'],['vidbox','vid[\\s-]?box(?:es)?'],['imageboard','image[\\s-]?boards?'],
   ['quanta','quanta'],['pinebox','pine[\\s-]?box'],['gbox','(?:g|gee|jee)[\\s-]?box'],
   ['btok','(?:b|be|bee)[\\s-]?(?:tok|tock|talk)|box[\\s-]?talk'],['mangakit','mang[ao][\\s-]?kit'],['fbox','(?:f|eff)[\\s-]?box'],
