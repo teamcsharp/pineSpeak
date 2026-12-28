@@ -37,11 +37,26 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
 # Locate Python 3.x (prefer pythonw.exe for windowless background service)
-$PythonCmd = Get-Command python -ErrorAction SilentlyContinue
-if (-not $PythonCmd) {
-  throw "Python 3 was not found in PATH. Install Python 3.10+ first."
+function Find-Python3 {
+  $found = @(Get-Command python -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+  $found += @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe", "$env:ProgramFiles\Python3*\python.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+  foreach ($exe in $found) {
+    # The Microsoft Store placeholder and Python 2 are also called python.exe.
+    if (-not $exe -or $exe -like "*\WindowsApps\*") { continue }
+    try { $ok = & $exe -c "import sys; print(sys.version_info >= (3, 10))" 2>$null } catch { $ok = "" }
+    if ("$ok".Trim() -eq "True") { return $exe }
+  }
+  return $null
 }
-$PythonExe = $PythonCmd.Source
+$PythonExe = Find-Python3
+if (-not $PythonExe -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+  Write-Host "Installing Python 3.12 for this user ..."
+  winget install --id Python.Python.3.12 --exact --source winget --scope user --silent --accept-package-agreements --accept-source-agreements | Out-Null
+  $PythonExe = Find-Python3
+}
+if (-not $PythonExe) {
+  throw "PineLink needs Python 3.10 or newer. Install it from python.org, then press the install button again."
+}
 $PythonDir = Split-Path -Parent $PythonExe
 $PythonW = Join-Path $PythonDir "pythonw.exe"
 if (-not (Test-Path $PythonW)) { $PythonW = $PythonExe }

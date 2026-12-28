@@ -59,6 +59,11 @@ function formatDialogue(value) {
   return out.join('\n\n');
 }
 function hasWords(value){return /[\p{L}\p{N}]/u.test(String(value||''));}
+// PowerShell wraps its message to the console width and adds the script position.
+function installerProblem(error) {
+  const text=String(error?.stderr||'').split(/\r?\n\s*(?:At |\+ )/)[0].replace(/\s+/g,' ').trim();
+  return text.replace(/^.*?\.ps1\s*:\s*/i,'').slice(0,240)||(/timed out/.test(error?.message||'')?'The installation took longer than 10 minutes.':'The PineLink installer did not finish.');
+}
 function child(command,args,input,timeout=5000,signal) {
   return new Promise((resolve,reject)=>{
     if(signal?.aborted)return reject(Error('Native request cancelled.'));
@@ -71,7 +76,7 @@ function child(command,args,input,timeout=5000,signal) {
     process.on('error',()=>finish(Error('Native text helper could not start.')));
     process.stdout.on('data',chunk=>{output+=chunk;if(output.length>300000)process.kill();});
     process.stderr.on('data',chunk=>{if(errors.length<1000)errors+=chunk;});
-    process.on('close',code=>code===0?finish(null,output):finish(Error('Native text helper failed.')));
+    process.on('close',code=>code===0?finish(null,output):finish(Object.assign(Error('Native text helper failed.'),{stderr:errors})));
     process.stdin.on('error',()=>{});
     process.stdin.end(input||'');
   });
@@ -1850,7 +1855,8 @@ function install(options){
     if(!installer)throw Error('PineLink installer script was not found on this computer.');
     pineLinkInstallBusy=true;
     try{
-      await child('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',installer],'',120000);
+      try{await child('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',installer],'',600000);}
+      catch(error){throw Error(installerProblem(error));}
       const url=(process.env.PINELINK_URL||'http://127.0.0.1:8189').replace(/\/+$/,'');
       for(let i=0;i<24;i++){
         const health=await probePineLinkHttp(url+'/health',900);
@@ -1925,4 +1931,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={install,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={install,installerProblem,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

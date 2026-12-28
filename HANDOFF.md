@@ -290,6 +290,12 @@ node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pine
 - `e14b9c6` / `a5ef9f1` — Added `HANDOFF.md`, mirrored ReSpeaker Clip bridge & SDK patches, and wired `C:\_tools\pineSpeak` local Windows repo → instant Spark SSH push + 20 s GitHub auto-sync timer.
 - `0dfb412` / `887cc70` / `0141e55` — Added **Nabu Voice PE Triple-Press PineLink Dictation Mode** (emerald LED ring, doubled dead-air VAD `~2.5 s` / `60 s` cap, 2nd-press immediate transcribe, `35 ms` PineLink pickup) and **Double-Click Word Spelling Learning** (Clipboard History inline fix + Whisper prompt + history backfill).
 
+## PineLink on another PC (2026-12-28)
+
+- Pine Box → microphone menu → the install icon beside **Live Link** runs the bundled `desktop/pinelink/install-pinelink.ps1`. Nothing to type in.
+- A fresh PineLink starts on Pine Box's own routes, which do not carry Nabu dictation. `_pair_loop` then swaps Pine Box's saved sign-in for the direct `pinelink` key at `POST /api/v1/pinespeak/pinelink/pair` and stores it in `%APPDATA%\PineLink\config.json`. PineSpeak asks Pine Box (`pinebox_url`) whether the sign-in is valid; 10 failures a minute at most.
+- Only one PC should have `backup_dir` set: the QuickSwap database has a single writer.
+
 ## Nabu green light and safekeeping (2026-12-28)
 
 - **Green ring = talk now, it lands in the text box.** `_ready_loop` in the HA component checks every second: dictation mode on, speaker connected and unmuted, `GET /nabu/ready` (PineSpeak up and in dictation mode, target PC polled within 3 s and not locked, GPU speech healthy). First failure drops green; two good checks bring it back. Never turn the ring green from anywhere else.

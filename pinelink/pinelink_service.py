@@ -121,6 +121,30 @@ def load_config() -> dict[str, Any]:
     return cfg
 
 
+def load_pinebox_signin() -> tuple[str, str] | None:
+    """The server and key Pine Box Desktop on this computer is signed in with."""
+    try:
+        path = _appdata_dir() / "pinebox-desktop" / "pinebox-desktop.json"
+        saved = json.loads(path.read_text(encoding="utf-8-sig"))
+        base, key = str(saved.get("baseUrl") or "").strip(), str(saved.get("apiKey") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        return None
+    return (base, key) if key and urllib.parse.urlsplit(base).hostname else None
+
+
+def save_config_values(values: dict[str, Any]) -> None:
+    """Add settings to PineLink's config file and keep everything already in it."""
+    path = pinelink_data_dir() / "config.json"
+    saved: dict[str, Any] = {}
+    if path.is_file():
+        saved = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(saved, dict):
+            raise ValueError("PineLink config.json is not an object")
+    partial = path.with_suffix(".json.part")
+    partial.write_text(json.dumps({**saved, **values}, indent=2) + "\n", encoding="utf-8")
+    os.replace(partial, path)
+
+
 def load_client_instance() -> str:
     """Share PineBox's desktop client_instance when available so Spark recognizes this PC."""
     valid = lambda v: isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{16,128}", v))
@@ -506,6 +530,9 @@ class SparkClient:
         self.api_key = api_key
         self.prefix = prefix.rstrip("/")
         self._tls = threading.local()
+
+    def use(self, base_url: str, api_key: str, prefix: str) -> None:
+        self.base_url, self.api_key, self.prefix = base_url.rstrip("/"), api_key, prefix.rstrip("/")
 
     @property
     def configured(self) -> bool:
@@ -1206,6 +1233,42 @@ class PineLinkService:
             t.start()
             self._threads.append(t)
         self._start_library_backup()
+        if not self.config.get("pinespeak_token"):
+            t = threading.Thread(target=self._pair_loop, name="pinelink-pair", daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def _pair_loop(self) -> None:
+        """Fetch this computer's direct PineSpeak key with Pine Box's saved sign-in.
+
+        Without it everything goes through Pine Box's own routes, which do not
+        carry Nabu dictation. Runs only until the key is stored."""
+        wait = 0.0
+        while not self._stop.wait(wait):
+            wait = min(60.0, max(5.0, wait * 2))
+            try:
+                if self.pair_once():
+                    return
+            except Exception as exc:
+                log.info("PineLink could not get its key yet: %s", exc)
+
+    def pair_once(self) -> bool:
+        signin = load_pinebox_signin()
+        if not signin:
+            return False
+        base, key = signin
+        # The sign-in only ever goes to the computer Pine Box itself uses.
+        url = f"http://{urllib.parse.urlsplit(base).hostname}:8179"
+        status, reply = SparkClient(url, key, "/api/v1/pinespeak").post("/pinelink/pair", {}, timeout=12)
+        token = reply.get("pinespeak_token") if status == 200 and isinstance(reply, dict) else None
+        if not isinstance(token, str) or len(token) < 8:
+            log.info("PineLink key not issued (HTTP %s)", status)
+            return False
+        save_config_values({"pinespeak_url": url, "pinespeak_token": token})
+        self.config.update(pinespeak_url=url, pinespeak_token=token, spark_url=url, api_key=token, api_prefix="/api/v1/pinespeak")
+        self.spark.use(url, token, "/api/v1/pinespeak")
+        log.info("PineLink now talks to PineSpeak directly")
+        return True
 
     def _start_library_backup(self) -> None:
         if self.library_backup is not None:

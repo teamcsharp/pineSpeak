@@ -4,6 +4,8 @@ import json
 from starlette.responses import JSONResponse
 from urllib.parse import urlsplit
 
+PAIR_PATH="/api/v1/pinespeak/pinelink/pair"
+
 class AuthMiddleware:
     def __init__(self,app,config,store):
         self.app,self.config,self.store=app,config,store
@@ -12,6 +14,9 @@ class AuthMiddleware:
         if scope["type"]!="http":
             return await self.app(scope,receive,send)
         path=scope.get("path","")
+        if path==PAIR_PATH:
+            # Checks its own credential: the Pine Box sign-in, not a PineSpeak token.
+            return await self.app(scope,receive,send)
         if path in ("/","/healthz","/docs","/openapi.json","/docs/oauth2-redirect","/.well-known/pinespeak.json"):
             return await self.app(scope,receive,send)
         headers={k.decode().lower():v.decode() for k,v in scope["headers"]}

@@ -1,6 +1,8 @@
 """Versioned service interface; all private resources require scoped authentication."""
 import asyncio
 import json
+import httpx
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -770,6 +772,41 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         if "write" not in client["scopes"]:
             raise HTTPException(403,"Nabu dictation mode requires write and device permissions")
         return nabu.set_mode(req.mode,device_id=req.device_id)
+
+    pair_failures: list[float]=[]
+
+    @app.post(BASE+"/pinelink/pair")
+    async def pinelink_pair(request:Request):
+        """Give PineLink its direct key on a computer that is signed in to Pine Box.
+
+        The same sign-in already reaches these functions through Pine Box's own
+        routes. PineLink needs the direct way in for Nabu dictation and speed."""
+        if request.headers.get("origin"):
+            raise HTTPException(403,"Not available to web pages")
+        now=time.monotonic()
+        pair_failures[:]=[t for t in pair_failures if now-t<60]
+        if len(pair_failures)>=10:
+            raise HTTPException(429,"Too many attempts; try again in a minute")
+        sent=request.headers.get("authorization","")
+        allowed=False
+        if re.fullmatch(r"Bearer [\x21-\x7e]{8,512}",sent):
+            try:
+                async with httpx.AsyncClient(base_url=config.pinebox_url,timeout=8,trust_env=False) as pinebox:
+                    answer=await pinebox.get("/api/pinespeak/status",headers={"Authorization":sent})
+            except httpx.HTTPError as exc:
+                raise HTTPException(503,"Pine Box could not be asked") from exc
+            if answer.status_code>=500:
+                raise HTTPException(503,"Pine Box could not be asked")
+            allowed=answer.status_code==200
+        if not allowed:
+            pair_failures.append(now)
+            raise HTTPException(401,"Not signed in to Pine Box")
+        try:
+            token=json.loads(config.clients_file.read_text())["pinelink"]["token"]
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            raise HTTPException(503,"No PineLink client is set up on Spark") from exc
+        store.audit("pinelink","pinelink.paired",request.client.host if request.client else "")
+        return JSONResponse({"pinespeak_token":token},headers={"Cache-Control":"no-store"})
 
     speech_ok={"at":-10.0,"ok":False}
 

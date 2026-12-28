@@ -12,6 +12,8 @@ class Config:
     clients_file: Path
     clip_url: str = "http://127.0.0.1:5000"
     whisper_url: str = "http://127.0.0.1:8178"
+    # Decides whether a computer asking for its PineLink key is signed in to Pine Box.
+    pinebox_url: str = "http://127.0.0.1:8096"
     public_url: str = "http://10.89.1.246:8179"
     interval: int = 60
     presence_interval: int = 10
