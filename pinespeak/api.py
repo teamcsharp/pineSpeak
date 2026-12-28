@@ -778,6 +778,27 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             asr_model=req.asr_model,
         )
 
+    @app.post(BASE+"/dictations/transcribe")
+    async def dictations_transcribe(request:Request,client=passive_device):
+        """Raw 16 kHz mono 16-bit PCM in, words out; the audio is not stored."""
+        if "write" not in client["scopes"]:
+            raise HTTPException(403,"Dictation requires write and device permissions")
+        pcm=bytearray()
+        async for part in request.stream():
+            pcm.extend(part)
+            if len(pcm)>3_200_000:
+                raise HTTPException(413,"Dictation audio is limited to 100 seconds")
+        if len(pcm)<3200 or len(pcm)%2:
+            raise HTTPException(422,"Expected at least 0.1 seconds of 16-bit PCM")
+        started=time.perf_counter()
+        try:
+            # whisper-server already takes requests in turn. A long library
+            # transcription holding inference_lock must not delay a dictation.
+            result=await worker.whisper.transcribe_pcm(bytes(pcm))
+        except Exception as exc:
+            raise HTTPException(503,"Spark speech recognition is unavailable") from exc
+        return {"text":result["text"],"asr_ms":round((time.perf_counter()-started)*1000,1)}
+
     @app.post(BASE+"/dictations/poll")
     def dictations_poll(req:ExternalDictationPoll,client=passive_device):
         return nabu.poll(

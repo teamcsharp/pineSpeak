@@ -70,6 +70,8 @@ class NabuDictationController:
         self._unsubs: list[Callable[[], None]] = []
         self._last_toggle_mono: float = 0.0
         self._token_cache: str | None = None
+        # (finished_monotonic, wait_ms, engine) from stt.py for the latency profiler.
+        self.last_asr: tuple[float, float, str] | None = None
         self._led_refresh_task: asyncio.Task | None = None
         self._vad_patched: bool = False
         self._abort_patched: bool = False
@@ -409,6 +411,10 @@ class NabuDictationController:
             "inject": True,
             "asr_model": "wyoming-whisper",
         }
+        if self.last_asr and time.monotonic() - self.last_asr[0] < 5:
+            payload["asr_ms"] = round(self.last_asr[1], 1)
+            payload["asr_model"] = self.last_asr[2]
+            self.last_asr = None
         try:
             async with session.post(
                 f"{PINESPEAK_URL}/api/v1/pinespeak/dictations/ingest",

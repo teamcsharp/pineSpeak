@@ -21,6 +21,7 @@ PLATFORMS = [
     Platform.SELECT,
     Platform.BUTTON,
     Platform.SWITCH,
+    Platform.STT,
 ]
 
 
