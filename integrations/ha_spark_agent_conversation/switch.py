@@ -37,6 +37,11 @@ class NabuDictationModeSwitch(SwitchEntity):
     def is_on(self) -> bool:
         return bool(self._manager.nabu_dictation.enabled)
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        nabu = self._manager.nabu_dictation
+        return {"ready": nabu.ready, "not_ready_reason": nabu.not_ready_reason}
+
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(
             self._manager.nabu_dictation.add_listener(self.async_write_ha_state)

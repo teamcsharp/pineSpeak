@@ -24,6 +24,8 @@ class ExternalDictationRouter:
     MAX_QUEUE = 64
     PC_STALE_SECONDS = 15.0
     FALLBACK_AGE_SECONDS = 1.5
+    # PineLink asks about 25 times a second in dictation mode.
+    READY_POLL_SECONDS = 3.0
 
     def __init__(self, store) -> None:
         self.store = store
@@ -118,6 +120,7 @@ class ExternalDictationRouter:
         client_hash: str,
         client_name: str | None = None,
         idle_seconds: float | None = None,
+        can_insert: bool | None = None,
     ) -> None:
         if not client_hash:
             return
@@ -138,6 +141,7 @@ class ExternalDictationRouter:
                 "name": name,
                 "last_seen": now,
                 "idle_seconds": valid_idle,
+                "can_insert": prev.get("can_insert") if can_insert is None else can_insert,
             }
             if valid_idle is not None and valid_idle <= 3.0:
                 self.active_pc_hash = client_hash
@@ -171,6 +175,19 @@ class ExternalDictationRouter:
             )
         )
         return fresh[0][0]
+
+    def not_ready(self) -> str | None:
+        """What would keep words spoken right now from being typed, or None."""
+        now = time.time()
+        with self._lock:
+            if self.mode != "dictation":
+                return "mode"
+            pc = self.seen_pcs.get(self.active_pc_hash or "")
+            if pc is None or now - pc["last_seen"] > self.PC_STALE_SECONDS:
+                pc = self.seen_pcs.get(self._best_pc_locked(now) or "")
+            if pc is None or now - pc["last_seen"] > self.READY_POLL_SECONDS:
+                return "pc"
+            return "locked" if pc.get("can_insert") is False else None
 
     def ingest(
         self,
@@ -279,10 +296,11 @@ class ExternalDictationRouter:
         client_name: str | None = None,
         idle_seconds: float | None = None,
         after: int = 0,
+        can_insert: bool | None = None,
     ) -> dict[str, Any]:
         now = time.time()
         after_id = max(0, int(after or 0))
-        self.note_active_pc(client_hash, client_name=client_name, idle_seconds=idle_seconds)
+        self.note_active_pc(client_hash, client_name=client_name, idle_seconds=idle_seconds, can_insert=can_insert)
         claimed: list[dict[str, Any]] = []
         with self._lock:
             self._prune_pcs_locked(now)

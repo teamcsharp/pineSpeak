@@ -24,7 +24,7 @@ class _Any:
 @pytest.fixture
 def controller_class(monkeypatch):
     names = ["homeassistant", "homeassistant.components", "homeassistant.components.assist_pipeline",
-             "homeassistant.components.esphome", "homeassistant.config_entries", "homeassistant.core",
+             "homeassistant.components.esphome", "homeassistant.config_entries", "homeassistant.const", "homeassistant.core",
              "homeassistant.helpers", "homeassistant.helpers.aiohttp_client", "homeassistant.helpers.event", "aiohttp"]
     for name in names:
         mod = types.ModuleType(name)
@@ -138,7 +138,7 @@ def test_pinelink_asks_again_when_spark_counts_from_a_lower_number():
     me = types.SimpleNamespace(
         _stop=stop, spark=types.SimpleNamespace(configured=True, post=post), effective_client_instance="x",
         _ext_dictation_cursor=9, _nabu_activity_seq=0, _seen_ext_ids=set(), nabu_mode="dictation",
-        events=types.SimpleNamespace(publish=lambda *a: None), win32=types.SimpleNamespace(idle_seconds=lambda: 0))
+        events=types.SimpleNamespace(publish=lambda *a: None), win32=types.SimpleNamespace(idle_seconds=lambda: 0, can_insert=lambda: True))
     cls = next(v for v in vars(service_mod).values() if hasattr(v, "_external_dictation_loop"))
     cls._external_dictation_loop(me)
     assert asked == [9, 0, 1]

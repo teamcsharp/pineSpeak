@@ -148,6 +148,7 @@ class ExternalDictationPoll(BaseModel):
     client_name: str|None=Field(default=None,max_length=80)
     idle_seconds: float|None=Field(default=None,ge=0,le=864000)
     after: int=Field(default=0,ge=0)
+    can_insert: bool|None=None
 
 class LiveSettings(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -770,6 +771,23 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             raise HTTPException(403,"Nabu dictation mode requires write and device permissions")
         return nabu.set_mode(req.mode,device_id=req.device_id)
 
+    speech_ok={"at":-10.0,"ok":False}
+
+    @app.get(BASE+"/nabu/ready")
+    async def nabu_ready(client=passive_device):
+        """The speaker's green light: would words spoken now be typed on the active PC?"""
+        reason=nabu.not_ready()
+        if reason is None:
+            if time.monotonic()-speech_ok["at"]>2:
+                try:
+                    ok=(await asyncio.wait_for(worker.whisper.health(),1.5)).get("status")=="ok"
+                except Exception:
+                    ok=False
+                speech_ok.update(at=time.monotonic(),ok=ok)
+            if not speech_ok["ok"]:
+                reason="speech"
+        return {"ok":True,"ready":reason is None,"reason":reason}
+
     @app.post(BASE+"/nabu/activity")
     def nabu_activity(req:NabuActivity,client=passive_device):
         if "write" not in client["scopes"]:
@@ -819,6 +837,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             client_name=req.client_name,
             idle_seconds=req.idle_seconds,
             after=req.after,
+            can_insert=req.can_insert,
         )
 
     @app.post(BASE+"/local-asr/register")

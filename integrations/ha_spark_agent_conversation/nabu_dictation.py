@@ -6,6 +6,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from homeassistant.components.assist_pipeline import pipeline as assist_pipeline
 from homeassistant.components.assist_pipeline import vad as assist_vad_mod
 from homeassistant.components.esphome import assist_satellite as esphome_sat_mod
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -30,6 +32,7 @@ CONF_PRIOR_VAD_SENSITIVITY = "nabu_prior_vad_sensitivity"
 NABU_BUTTON_ENTITY = "event.home_assistant_voice_09f8a8_button_press"
 NABU_SATELLITE_ENTITY = "assist_satellite.home_assistant_voice_09f8a8_assist_satellite"
 NABU_LED_ENTITY = "light.home_assistant_voice_09f8a8_led_ring"
+NABU_MUTE_ENTITY = "switch.home_assistant_voice_09f8a8_mute"
 NABU_VAD_SELECT_ENTITY = "select.home_assistant_voice_09f8a8_finished_speaking_detection"
 DEFAULT_NABU_DEVICE_ID = "a1bd33cc8ed13ad7fe50ef34d9e1955d"
 PINESPEAK_URL = "http://127.0.0.1:8179"
@@ -40,6 +43,15 @@ OUTBOX_RETRY_SECONDS = 5.0
 OUTBOX_INSERT_SECONDS = 15.0
 DICTATION_LED_RGB = [34, 211, 138]  # PineLink emerald green
 DICTATION_LED_BRIGHTNESS = 180
+# A press older than this is Home Assistant replaying the last one on reconnect.
+PRESS_FRESH_SECONDS = 5.0
+READY_CHECK_SECONDS = 1.0
+NOT_READY_WORDS = {
+    "pc": "Dictation is on, but your computer is not connected.",
+    "locked": "Dictation is on, but your computer is locked.",
+    "speech": "Dictation is on, but speech recognition is not running.",
+    "muted": "Dictation is on, but the microphone is muted.",
+}
 
 # Dictation mode dead-air tolerance:
 # Double the silence wait before cutting to transcription + allow slightly more
@@ -65,7 +77,8 @@ class NabuDictationController:
       * Single-pressing and speaking sends transcribed speech directly to
         PineSpeak/PineLink for history + active-PC text-box injection, bypassing
         the Spark Agent LLM and staying silent.
-      * Keeps the Nabu LED ring glowing PineLink emerald green.
+      * The LED ring is green only while every link up to the active PC answers.
+        Green means: talk now, it lands in the text box.
     """
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -79,7 +92,13 @@ class NabuDictationController:
         self._token_cache: str | None = None
         # (finished_monotonic, wait_ms, engine) from stt.py for the latency profiler.
         self.last_asr: tuple[float, float, str] | None = None
-        self._led_refresh_task: asyncio.Task | None = None
+        self._press_handled: str | None = None
+        self.ready = False
+        self.not_ready_reason: str | None = "starting"
+        self._ready_streak = 0
+        self._ready_task: asyncio.Task | None = None
+        self._ready_wake = asyncio.Event()
+        self._led_resend = False
         # On-screen bubble: a turn starts when the button is pressed.
         self._activity_turn = 0
         self._activity_phase: str | None = None
@@ -276,7 +295,12 @@ class NabuDictationController:
         self.hass.async_create_task(self._sync_mode_to_pinespeak(self.enabled))
         if self.enabled:
             self.hass.async_create_task(self._apply_vad_select(True))
-            self._schedule_led_refresh(1.0)
+        self._ready_task = self.hass.async_create_background_task(
+            self._ready_loop(), "pinespeak_nabu_ready"
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._handle_stop)
+        )
         _LOGGER.info(
             "Nabu triple-press dictation controller active (mode=%s)",
             "dictation" if self.enabled else "assistant",
@@ -293,8 +317,26 @@ class NabuDictationController:
         self._unsubs.clear()
         if self._outbox_task and not self._outbox_task.done():
             self._outbox_task.cancel()
-        if self._led_refresh_task and not self._led_refresh_task.done():
-            self._led_refresh_task.cancel()
+        await self._handle_stop()
+
+    async def _handle_stop(self, _event: Event | None = None) -> None:
+        """Nothing is checked from here on, so the ring must not stay green."""
+        if self._ready_task and not self._ready_task.done():
+            self._ready_task.cancel()
+        self.ready = False
+        if self._led_is_green():
+            await self._set_led(False)
+
+    def _is_new_press(self, pressed_at: str) -> bool:
+        """The state of a button is the time of its last press, and it comes back
+        after every reconnect. Taking that for a press switched the mode by itself."""
+        if pressed_at == self._press_handled:
+            return False
+        try:
+            age = time.time() - datetime.fromisoformat(pressed_at).timestamp()
+        except ValueError:
+            return False
+        return abs(age) < PRESS_FRESH_SECONDS
 
     @callback
     def _handle_button_state_change(self, event: Event) -> None:
@@ -305,8 +347,9 @@ class NabuDictationController:
         if old_state is None or old_state.state == new_state.state:
             return
         event_type = new_state.attributes.get("event_type")
-        if event_type != "triple_press":
+        if event_type != "triple_press" or not self._is_new_press(new_state.state):
             return
+        self._press_handled = new_state.state
         now = time.monotonic()
         if now - self._last_toggle_mono < 0.8:
             return
@@ -361,23 +404,89 @@ class NabuDictationController:
         if new_state is not None and new_state.state == "idle":
             if self._activity_phase == "listening":
                 self.report_activity("empty")  # cancelled before any words
-            self._schedule_led_refresh(0.5)
+            self._led_resend = True  # the ring's own animation has just ended
 
-    def _schedule_led_refresh(self, delay_s: float) -> None:
-        if self._led_refresh_task and not self._led_refresh_task.done():
-            self._led_refresh_task.cancel()
+    def _led_is_green(self) -> bool:
+        state = self.hass.states.get(NABU_LED_ENTITY)
+        rgb = state.attributes.get("rgb_color") if state and state.state == "on" else None
+        if not rgb or not max(rgb):
+            return False
+        shown = [c * 255 / max(rgb) for c in rgb]
+        green = [c * 255 / max(DICTATION_LED_RGB) for c in DICTATION_LED_RGB]
+        return all(abs(a - b) < 30 for a, b in zip(shown, green))
 
-        async def _run() -> None:
+    async def _check_ready(self) -> str | None:
+        """None when words spoken now would reach the text box, else what is missing."""
+        if not self.enabled:
+            return "assistant"
+        satellite = self.hass.states.get(NABU_SATELLITE_ENTITY)
+        if satellite is None or satellite.state in ("unknown", "unavailable"):
+            return "speaker"
+        mute = self.hass.states.get(NABU_MUTE_ENTITY)
+        if mute is not None and mute.state == "on":
+            return "muted"
+        token = await self._async_read_token()
+        if not token:
+            return "token"
+        try:
+            async with async_get_clientsession(self.hass).get(
+                f"{PINESPEAK_URL}/api/v1/pinespeak/nabu/ready",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=2.5,
+            ) as resp:
+                if resp.status != 200:
+                    return "pinespeak"
+                data = await resp.json()
+        except (ClientError, TimeoutError, ValueError):
+            return "pinespeak"
+        if data.get("ready") is True:
+            return None
+        reason = str(data.get("reason") or "pinespeak")
+        if reason == "mode" and self.enabled:
+            await self._sync_mode_to_pinespeak(True)
+        return reason
+
+    async def async_update_ready(self) -> None:
+        """Lose green at the first failed check, gain it after two good ones."""
+        reason = await self._check_ready()
+        if not self.enabled:
+            reason = "assistant"  # switched while the check was running
+        self._ready_streak = 0 if reason else self._ready_streak + 1
+        ready = self._ready_streak >= 2
+        if reason is None and not ready:
+            reason = "starting"
+        if (ready, reason) != (self.ready, self.not_ready_reason):
+            _LOGGER.info("Nabu dictation %s", "ready" if ready else f"not ready ({reason})")
+            self.ready, self.not_ready_reason = ready, reason
+            self._notify()
+        satellite = self.hass.states.get(NABU_SATELLITE_ENTITY)
+        if satellite is None or satellite.state != "idle":
+            return  # the ring is showing listening, thinking or speaking
+        green = self._led_is_green()
+        if ready and (self._led_resend or not green):
+            self._led_resend = False
+            await self._set_led(True)
+        elif not ready and green:
+            await self._set_led(False)
+
+    async def _ready_loop(self) -> None:
+        while True:
             try:
-                await asyncio.sleep(delay_s)
-                if self.enabled:
-                    await self._set_led(True)
+                await self.async_update_ready()
             except asyncio.CancelledError:
-                pass
+                raise
             except Exception:
-                _LOGGER.debug("Nabu LED refresh failed", exc_info=True)
-
-        self._led_refresh_task = self.hass.async_create_task(_run())
+                _LOGGER.exception("Nabu readiness check failed")
+                self._ready_streak, self.ready = 0, False
+                if self._led_is_green():
+                    await self._set_led(False)
+            self._ready_wake.clear()
+            try:
+                await asyncio.wait_for(
+                    self._ready_wake.wait(), READY_CHECK_SECONDS if self.ready else 0.5
+                )
+            except TimeoutError:
+                pass
 
     async def _set_led(self, dictation_on: bool) -> None:
         if not self.hass.states.get(NABU_LED_ENTITY):
@@ -452,11 +561,13 @@ class NabuDictationController:
 
         await self._apply_vad_select(self.enabled)
         await self._sync_mode_to_pinespeak(self.enabled)
-        await self._set_led(self.enabled)
+        self._ready_wake.set()  # the ring follows the check, not the switch
         if announce:
-            await self._announce("Dictation mode." if self.enabled else "Assistant mode.")
+            message = "Assistant mode."
             if self.enabled:
-                self._schedule_led_refresh(2.6)
+                missing = await self._check_ready()
+                message = NOT_READY_WORDS.get(missing, "Dictation is on, but not ready yet.") if missing else "Dictation mode."
+            await self._announce(message)
 
     async def _outbox_call(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         async with self._outbox_lock:
@@ -588,7 +699,6 @@ class NabuDictationController:
                     body = await resp.text()
                     return False, f"HTTP {resp.status}: {body[:160]}"
                 data = await resp.json()
-                self._schedule_led_refresh(0.8)
                 return True, data.get("target_pc")
         except (ClientError, TimeoutError, ValueError) as err:
             return False, str(err)[:160]

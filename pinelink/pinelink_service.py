@@ -178,6 +178,26 @@ class Win32Bridge:
         except Exception:
             return None
 
+    def can_insert(self) -> bool:
+        """False while Windows is locked or shows a secure prompt: nothing can be typed."""
+        if not self.is_win:
+            return True
+        try:
+            u32 = ctypes.WinDLL("user32")
+            u32.OpenInputDesktop.restype = ctypes.c_void_p
+            desk = u32.OpenInputDesktop(0, False, 0x0001)
+            if not desk:
+                return False
+            try:
+                name = ctypes.create_unicode_buffer(64)
+                u32.GetUserObjectInformationW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+                ok = u32.GetUserObjectInformationW(desk, 2, name, ctypes.sizeof(name), None)
+                return bool(ok) and name.value.lower() == "default"
+            finally:
+                u32.CloseDesktop(ctypes.c_void_p(desk))
+        except Exception:
+            return False
+
     def foreground_info(self) -> dict[str, Any]:
         if not self.is_win:
             return {"hwnd": 0, "pid": 0, "title": ""}
@@ -1215,6 +1235,7 @@ class PineLinkService:
                         "client_name": socket.gethostname(),
                         "idle_seconds": round(float(idle), 2) if idle is not None else None,
                         "after": self._ext_dictation_cursor,
+                        "can_insert": self.win32.can_insert(),
                     },
                     timeout=3.5,
                 )

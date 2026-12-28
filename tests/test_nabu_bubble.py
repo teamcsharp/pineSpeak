@@ -65,7 +65,7 @@ def test_pinelink_publishes_each_step_once():
         _stop=stop, spark=types.SimpleNamespace(configured=True, post=post), effective_client_instance="x",
         _ext_dictation_cursor=0, _nabu_activity_seq=None, _seen_ext_ids=set(), nabu_mode="assistant", last_transcript=None,
         events=types.SimpleNamespace(publish=lambda n, d: shown.append(d["phase"]) if n == "nabu.activity" else None),
-        win32=types.SimpleNamespace(idle_seconds=lambda: 0, foreground_info=dict, set_clipboard=lambda t: None,
+        win32=types.SimpleNamespace(idle_seconds=lambda: 0, can_insert=lambda: True, foreground_info=dict, set_clipboard=lambda t: None,
                                     probe_paste_target=lambda: {"ok": True, "editable": True, "target": "t"},
                                     _helper_request=lambda *a, **k: {"ok": True}))
     cls = next(v for v in vars(service_mod).values() if hasattr(v, "_external_dictation_loop"))
