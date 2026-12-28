@@ -1,5 +1,5 @@
 diff --git a/applications/clip/tests/clip/client.py b/applications/clip/tests/clip/client.py
-index 91d778b..b6daa50 100644
+index 91d778b..2bcf005 100644
 --- a/applications/clip/tests/clip/client.py
 +++ b/applications/clip/tests/clip/client.py
 @@ -50,6 +50,7 @@ DEVICE_NAME_FILTER = "Clip"
@@ -10,10 +10,29 @@ index 91d778b..b6daa50 100644
  # How long the next command waits for the reply of an earlier command that
  # already timed out (the device answers every command, in order).
  RESYNC_TIMEOUT = 30.0
-@@ -113,6 +114,45 @@ class ClipDevice:
+@@ -113,6 +114,64 @@ class ClipDevice:
          self._audio_vis_callback = None  # Callback for audio visualization data
          self._audio_vis_data = bytearray()  # Buffer for audio vis data
  
++    async def _pinespeak_adapter(self):
++        # pinespeak: the Clip accepts only the adapter it is paired with, and
++        # bleak's default is any powered one. With two adapters, name the owner.
++        try:
++            from bleak.backends.bluezdbus.manager import get_global_bluez_manager
++            manager = await get_global_bluez_manager()
++            suffix = "/dev_" + self.address.upper().replace(":", "_")
++            owners = []
++            for path, interfaces in list(manager._properties.items()):
++                props = interfaces.get("org.bluez.Device1", {})
++                if path.endswith(suffix) and props.get("Paired") is True:
++                    owners.append((props.get("Connected") is not True, path[:-len(suffix)]))
++            if owners:
++                return min(owners)[1]
++        except Exception as exc:
++            if self._debug:
++                print("[connect] paired adapter unknown; using the default:", type(exc).__name__)
++        return None
++
 +    async def _pinespeak_connection_target(self):
 +        # pinespeak: adopt exact connected BlueZ cache, never another Clip.
 +        # An already-connected peripheral may not advertise after owner restart.
@@ -26,7 +45,7 @@ index 91d778b..b6daa50 100644
 +            from bleak.backends.device import BLEDevice
 +            from bleak.backends.bluezdbus.manager import get_global_bluez_manager
 +            manager = await get_global_bluez_manager()
-+            adapter = manager.get_default_adapter()
++            adapter = await self._pinespeak_adapter() or manager.get_default_adapter()
 +            path = adapter + "/dev_" + self.address.upper().replace(":", "_")
 +            props = manager._properties.get(path, {}).get("org.bluez.Device1", {})
 +            if (str(props.get("Address", "")).upper() == self.address.upper()
@@ -56,17 +75,19 @@ index 91d778b..b6daa50 100644
      async def connect(self, timeout: float = CONNECT_TIMEOUT, sync_time: bool = True, lazy_device_name: bool = False) -> None:
          """Connect to the device.
  
-@@ -147,7 +187,8 @@ class ClipDevice:
+@@ -147,7 +206,10 @@ class ClipDevice:
              self.address = device.address
              self._device_name = device.name
  
 -        self.client = BleakClient(self.address, timeout=timeout)
++        adapter = await self._pinespeak_adapter()
 +        self.client = BleakClient(await self._pinespeak_connection_target(), timeout=timeout,
-+                                  disconnected_callback=self._pinespeak_button_disconnected)
++                                  disconnected_callback=self._pinespeak_button_disconnected,
++                                  **({"bluez": {"adapter": adapter.rsplit("/", 1)[-1]}} if adapter else {}))
  
          try:
              await self.client.connect()
-@@ -168,6 +209,9 @@ class ClipDevice:
+@@ -168,6 +230,9 @@ class ClipDevice:
  
              await asyncio.sleep(0.2)
              self._connected = True
@@ -76,7 +97,7 @@ index 91d778b..b6daa50 100644
              if self._debug:
                  print(f"[connect] Connection complete, _connected={self._connected}, client.is_connected={self.client.is_connected}")
  
-@@ -221,6 +265,9 @@ class ClipDevice:
+@@ -221,6 +286,9 @@ class ClipDevice:
          into the next connection.
          """
          self._connected = False
@@ -86,7 +107,7 @@ index 91d778b..b6daa50 100644
          if self.client is None:
              return
          try:
-@@ -251,11 +298,57 @@ class ClipDevice:
+@@ -251,11 +319,57 @@ class ClipDevice:
          """Get the device name (if discovered)."""
          return self._device_name
  
@@ -145,7 +166,7 @@ index 91d778b..b6daa50 100644
      ) -> dict:
          """
          Send an AT command and wait for its response.
-@@ -309,6 +402,8 @@ class ClipDevice:
+@@ -309,6 +423,8 @@ class ClipDevice:
          # Send command
          if self._debug:
              print(f"[send_command] Sending: {command}")
@@ -154,7 +175,7 @@ index 91d778b..b6daa50 100644
          await self.client.write_gatt_char(CMD_RECV_UUID, encoded)
  
          deadline = asyncio.get_event_loop().time() + timeout
-@@ -379,6 +474,9 @@ class ClipDevice:
+@@ -379,6 +495,9 @@ class ClipDevice:
              except asyncio.TimeoutError:
                  raise TimeoutError(f"No response to: {command}")
  
@@ -164,7 +185,7 @@ index 91d778b..b6daa50 100644
              try:
                  response = json.loads(response_data)
              except json.JSONDecodeError as e:
-@@ -607,6 +705,12 @@ class ClipDevice:
+@@ -607,6 +726,12 @@ class ClipDevice:
              return
  
          frame_type = data[0]
@@ -177,7 +198,7 @@ index 91d778b..b6daa50 100644
  
          if frame_type == FRAME_FILE_START:
              # FILE_START: type(1) + fn_len(1) + filename(N) + file_size(4)
-@@ -672,6 +776,8 @@ class ClipDevice:
+@@ -672,6 +797,8 @@ class ClipDevice:
                  file_count = int.from_bytes(data[2 + sid_len:2 + sid_len + 4], 'little')
                  if self._debug:
                      print(f"[FileData] TRANSFER_DONE: {session_id} ({file_count} files)")
@@ -186,7 +207,7 @@ index 91d778b..b6daa50 100644
  
              self._transfer_complete = True
  
-@@ -685,6 +791,11 @@ class ClipDevice:
+@@ -685,6 +812,11 @@ class ClipDevice:
          if self._debug:
              print(f"[Audio Vis] Received {len(data)} bytes: {data[:13]}")
  
@@ -198,7 +219,7 @@ index 91d778b..b6daa50 100644
          if self._audio_vis_callback and self._loop:
              # Schedule the async callback as a task in the event loop
              try:
-@@ -713,6 +824,7 @@ class ClipDevice:
+@@ -713,6 +845,7 @@ class ClipDevice:
              self._current_file_data.clear()
              self._current_filename = None
              self._current_file_total = 0
