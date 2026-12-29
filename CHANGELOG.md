@@ -4,6 +4,8 @@
 
 Added a permanent, editable notebook of everything said, an idea board, and voice commands that Spark sends to connected systems. See docs/NOTEBOOK.md.
 
+The notebook window has a right-click menu for pages (named notebooks, cut/copy/paste, links, subpages, manual order, unread marks) and a ribbon (tags, tables, pictures, drawings, sticky notes, email, dictation). Its fonts come from the shared font folder and are kept with the pages that use them.
+
 ## December 25, 2026 - intermittent Clip presence
 
 Added a shared-owner presence monitor and cached connection/freshness fields for clients. Offline sync/discovery jobs now wait durably and automatically resume when the Clip returns without exhausting retry limits. Recording-busy deferrals also preserve attempts. Local transcription continues during slow connection probes; presence checks continue during inference and skip active device operations. Cancellation and source-verification failures remain respected. Added focused regression coverage for these behaviors and the automatic discovery-to-transcription chain.

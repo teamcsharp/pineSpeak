@@ -24,6 +24,9 @@ class Config:
     model: str = "large-v3-turbo"
     language: str = "en"
     max_attempts: int = 4
+    # Fonts for the notebook: the first of these folders that is there is used. The first is
+    # \\10.89.1.125\QuickSwap\Fonts mounted read-only; the second is Spark's own copy of it.
+    font_dirs: tuple = ("/mnt/gbox/quickswap-fonts", "~/samples/Fonts")
     # Remove a recording from the Clip this long after its words were last
     # pasted or copied. The Spark copy always stays. 0 turns this off.
     offload_used_after_hours: float = 24.0
@@ -44,6 +47,7 @@ class Config:
         for key in ("data_dir", "recordings_dir", "legacy_transcripts_dir", "clients_file"):
             defaults[key] = Path(defaults[key]).expanduser().resolve()
         config = cls(**defaults)
+        config.font_dirs = tuple(Path(f).expanduser() for f in config.font_dirs)
         if (config.interval < 10 or config.max_attempts < 1 or config.presence_interval < 5
                 or config.presence_stale_after < config.presence_interval * 2):
             raise ValueError("Invalid scheduler interval or retry limit")

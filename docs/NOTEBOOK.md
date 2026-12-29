@@ -10,15 +10,34 @@ The pendant needs firmware 1.0.4 for the third press, and only reports it while 
 - **Left:** search, the special lists (Idea board, By project, General requests, Commands, Removed) and the days. Open a day to see its requests.
 - **Middle:** the requests of the chosen day or list, with product icons. Sort by time or by product.
 - **Right:** the page. Click and type to edit; it saves by itself. Earlier wording is under **Versions**.
-- **Shift-click** selects a run of requests and **Ctrl-click** adds one. They open together, oldest first. **Copy text**, **Copy formatted** and **Copy Markdown** take all of them; **Titles** hides the headings; **Save as page** makes one new page and leaves the originals alone.
+- **Shift-click** selects a run of requests and **Ctrl-click** adds one. They open together, oldest first. **Copy text**, **Copy formatted** and **Copy Markdown** take all of them; **View > Titles** hides the headings; **File > Save as page** makes one new page and leaves the originals alone.
 
 A request is an idea when it contains the word "idea" or follows an "add to idea board" command. Products are recognised by name. Both can be changed on the page, and a correction made by hand is kept.
+
+**Right-click a page**, or several selected pages, for everything that can be done to it:
+
+- **Add to New Notebook** makes a named notebook, listed on the left. Its pages also stay under their days. Add more with **Move or Copy...**; deleting a notebook keeps its pages.
+- **Rename, Delete, Cut, Copy, Paste, Copy Link to Page.** Cut and paste moves pages to another place or day; copy and paste makes new pages and also puts the words on the clipboard. Pasting words from another program makes a page. Links open on any PC with PineLink.
+- **Move or Copy...** to a day, notebook, the idea board or a product.
+- **Make, Promote or Collapse Subpages** (two levels), and **Move Up / Down** within a day. Moving a page never changes the recorded time it was said.
+- **Mark as Unread**, navigation pane width, and **Show Page Versions** (greyed out until a page has been edited).
+
+**The ribbon:** **Home** has the clipboard, Format Painter, text formatting, styles, tags, Send Page and Dictate. The other tabs hold tables, pictures, links, drawings, page versions, spelling, word count, zoom, titles, printing and voice commands. The small arrow hides it; click a tab to bring it back.
+
+- **Tags** mark a line: Ctrl+1 To Do, Ctrl+2 Important, up to Ctrl+6. Click a To Do box to tick it. **Find Tags** lists every tagged line.
+- **Send Page** opens your email program with the page in it; nothing is sent until you send it.
+- **Dictate** uses this PC's microphone and Spark's speech recognition, and types at the cursor. The audio is not kept. It needs the notebook opened from PineLink.
+- **Sticky Notes** opens a page in a small window. **Draw** opens a drawing pad and adds the drawing as a picture; you cannot draw directly over text.
+
+**Fonts** come from the shared folder `\\10.89.1.125\QuickSwap\Fonts`. Spark reads them and hands them to the window, so every computer sees the same list without installing anything. The list shows each name in its own font; type to find one. The first folder in `font_dirs` (`runtime/config.json`) that has files is used; by default that is `/mnt/gbox/quickswap-fonts`, where the share can be mounted, then Spark's own copy in `~/samples/Fonts`. New fonts appear within about 10 minutes. TTF, OTF and WOFF files are read; WOFF2, EOT and zips are not.
+
+Fonts used on a page are copied into PineSpeak's own data (`data/fonts`), so the page still looks right if the folder is offline. **File > File with fonts** saves the open pages as one web page with fonts and pictures inside, for computers that have neither. Copied text and Markdown carry only the font's name. Some fonts' licences do not allow passing the font on; check before sharing such a file publicly.
 
 Removing a page only hides it. Deleting a recording from the library does not delete its page.
 
 ## Voice commands
 
-A request that starts with a command phrase is carried out by Spark and is **not** typed or copied on the PC. The pill shows "Command heard", and the answer is in the notebook. Edit the phrases, add commands and try words safely (nothing is sent) under **Commands**.
+A request that starts with a command phrase is carried out by Spark and is **not** typed or copied on the PC. The pill shows "Command heard", and the answer is in the notebook. Edit the phrases, add commands and try words safely (nothing is sent) under **Help > Voice commands**.
 
 | Say | What happens |
 |---|---|
@@ -53,8 +72,10 @@ This writes `runtime/targets.json` and `runtime/pinebox.key` (mode 0600, never c
 Under `/api/v1/pinespeak`; reading needs `read`, changing needs `write`.
 
 - `GET /notebook/projects`, `/notebook/days`, `/notebook/pages`, `/notebook/pages/{id}`, `/notebook/export` (Markdown); `POST /notebook/pages`, `/notebook/pages/{id}`
+- `POST /notebook/arrange` (`ids`, `copy`, `day`, `parent`, `anchor`, `side`), `/notebook/books`, `/notebook/books/{id}` (`name`, `add`, `drop`, `removed`), `/notebook/dictate` (base64 16 kHz mono 16-bit PCM); `GET /notebook/tags`
+- `GET /notebook/fonts`, `/notebook/fonts/{id}`; `POST /notebook/packed` (`ids`, `titles`; read) returns a web page with its fonts inside
 - `GET /commands`, `/commands/runs`, `/commands/targets/{id}/tools`; `POST /commands`, `/commands/preview`, `/commands/{id}`, `/commands/{id}/delete`
 - MCP: `pinespeak_search_notebook`, `pinespeak_list_voice_commands`, `pinespeak_list_command_runs` (all read-only)
 - `POST /nabu/notebook` (write and device) opens the notebook on the active PC
 
-Browser check: `python scripts/notebook_smoke.py` (needs Playwright; uses a temporary library).
+Browser check: `python scripts/notebook_smoke.py`, and again with `--ribbon` (needs Playwright; uses a temporary library).

@@ -1,9 +1,11 @@
 """The permanent record, idea board, pages and voice commands. Every outside system here is a stand-in."""
 import asyncio
+import base64
 import http.client
 import json
 import re
 import socket
+import struct
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -13,7 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from pinespeak import archive, commands
+from pinespeak import archive, commands, fonts
 from pinespeak.api import BASE, create_app
 from pinespeak.store import Store
 from test_service import auth, config, seed  # noqa: F401 (config is a fixture)
@@ -98,6 +100,36 @@ def test_editing_a_page_corrects_the_library_and_keeps_earlier_wording(store):
     store.edit("recording1", {"tags": ["idea", "docbox"]}, "me")
     kept = page(store, "recording:recording1")
     assert kept["idea"] is False and kept["projects"] == ["btok"]
+
+
+def test_pages_can_be_ordered_nested_moved_and_copied(store):
+    noon = time.mktime((2026, 12, 10, 12, 0, 0, 0, 0, -1))
+    a, b, c, d = [say(store, w, at=noon + n, key=w)["id"] for n, w in enumerate(("one", "two", "three", "four"))]
+
+    def move(*ids, **to):
+        with store.connection() as db:
+            return archive.arrange(db, list(ids), **to)
+    assert listing(store) == ["one", "two", "three", "four"]
+    for _ in range(40):  # far more often than there is room between two timestamps
+        move(d, anchor=a, side="later")
+        move(c, anchor=a, side="later")
+    assert listing(store) == ["one", "three", "four", "two"]
+    assert page(store, d)["spoken_at"] == noon + 3
+    move(c, parent=a)
+    move(d, parent=c)
+    with pytest.raises(ValueError, match="two levels"):
+        move(b, parent=d)
+    with pytest.raises(ValueError, match="under itself"):
+        move(a, parent=d)
+    move(a, day="2026-12-01")  # its subpages go with it, two levels down
+    assert [page(store, i)["day"] for i in (a, b, c, d)] == ["2026-12-01", "2026-12-10", "2026-12-01", "2026-12-01"]
+    copies = move(a, c, copy=True, day="2026-12-10", anchor=b, side="earlier")
+    assert [i["text"] for i in copies] == ["one", "three"] and copies[1]["parent"] == copies[0]["id"] and copies[0]["parent"] is None
+    assert "one" in listing(store, day="2026-12-10") and page(store, a)["day"] == "2026-12-01"
+    move(c)  # on its own again
+    assert page(store, c)["parent"] is None and page(store, d)["parent"] == c
+    store = Store(store.path)
+    assert page(store, a)["day"] == "2026-12-01"
 
 
 def test_pages_hold_formatting_only():
@@ -245,7 +277,74 @@ def test_a_command_reaches_a_real_mcp_server(store, tmp_path):
         thread.join(10)
 
 
+def test_named_notebooks_and_tagged_lines(store):
+    a, b = say(store, "one", key="a")["id"], say(store, "two", key="b")["id"]
+    with store.connection() as db:
+        book = archive.save_book(db, None, "  My  plans ", [a, b])
+        assert (book["name"], book["count"]) == ("My plans", 2)
+        assert archive.save_book(db, book["id"], drop=[a])["count"] == 1
+        assert [i["id"] for i in archive.listing(db, book=book["id"])["items"]] == [b]
+        assert archive.days(db)["counts"]["all"] == 2 and archive.days(db, book=book["id"])["items"][0]["count"] == 1
+        archive.update(db, a, {"page": '<p data-tag="todo" data-done="1" style="color:red">Buy <b>milk</b></p><p data-tag="nope">x</p><p>y</p>'}, "t")
+        assert [(m["tag"], m["done"], m["text"]) for m in archive.marked_lines(db)] == [("todo", True, "Buy milk")]
+        archive.save_book(db, book["id"], removed=True)
+        assert archive.books(db) == [] and archive.get(db, b)["text"] == "two"
+        with pytest.raises(KeyError):
+            archive.save_book(db, "0" * 32, "x")
+
+
+def test_pages_keep_tables_and_only_their_own_pictures():
+    table = "<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>"
+    assert archive.clean(table) == table and archive.plain(table) == "a b"
+    picture = '<img src="data:image/png;base64,iVBORw0=">'
+    assert archive.clean(picture) == picture
+    for bad in ("https://x.example/a.png", "data:image/svg+xml;base64,AAAA", "data:text/html;base64,AAAA"):
+        assert archive.clean(f"<img src='{bad}' onerror=alert(1)>") == ""
+
+
+def font(family, style="Regular", flags=0):
+    """The smallest file that names itself the way a TrueType font does."""
+    texts = [(1, family.encode("utf-16-be")), (2, style.encode("utf-16-be"))]
+    records, words = b"", b""
+    for kind, text in texts:
+        records += struct.pack(">6H", 3, 1, 0x409, kind, len(text), len(words))
+        words += text
+    name, os2 = struct.pack(">HHH", 0, 2, 6 + len(records)) + records + words, bytes(62) + struct.pack(">H", flags)
+    head = b"\0\1\0\0" + struct.pack(">HHHH", 2, 0, 0, 0)
+    return head + struct.pack(">4sIII", b"name", 0, 44, len(name)) + struct.pack(">4sIII", b"OS/2", 0, 44 + len(name), len(os2)) + name + os2
+
+
+def test_fonts_are_listed_and_packed_with_the_pages_that_use_them(tmp_path):
+    share, keep = tmp_path / "share", tmp_path / "keep"
+    (share / "Deep/Neon").mkdir(parents=True)
+    (share / "Deep/Neon/neon.ttf").write_bytes(font("Neon & Sign 45"))
+    (share / "neon-b.otf").write_bytes(font("Neon & Sign 45", "Bold"))
+    (share / "other.ttf").write_bytes(font("Other"))
+    (share / "broken.ttf").write_bytes(b"not a font")
+    (share / "notes.txt").write_text("x")
+    library = fonts.Library([tmp_path / "missing", share], keep)
+    listed = library.listing()
+    assert [(f["family"], [x["bold"] for x in f["faces"]]) for f in listed] == [("Neon Sign 45", [False, True]), ("Other", [False])]
+    page = archive.clean('<p><span style="font-family: &quot;Neon Sign 45&quot;, serif">hi</span></p>')
+    assert fonts.used(page) == {"neon sign 45", "serif"}
+    library.pack(page)
+    for f in sorted(share.rglob("*"), reverse=True):  # the folder goes away
+        f.rmdir() if f.is_dir() else f.unlink()
+    later = fonts.Library([share], keep)
+    assert [f["family"] for f in later.listing()] == ["Neon Sign 45"]
+    assert later.file(listed[0]["faces"][0]["id"]) == (font("Neon & Sign 45"), "font/ttf")
+    css = later.css(page)
+    assert css.count("@font-face") == 2 and base64.b64encode(font("Neon & Sign 45", "Bold")).decode() in css
+    assert later.css("<p>plain</p>") == ""
+    with pytest.raises(KeyError):
+        later.file("0" * 20)
+
+
 def test_routes_scopes_pages_and_command_editing(config):
+    share = config.data_dir.parent / "share"
+    share.mkdir()
+    (share / "a.ttf").write_bytes(font("Neon"))
+    config.font_dirs = (share,)
     app = create_app(config, start_worker=False, mount_mcp=False)
     N, writer = BASE + "/notebook", auth("write-test-token")
     with TestClient(app) as c:
@@ -261,6 +360,35 @@ def test_routes_scopes_pages_and_command_editing(config):
         c.post(url, json={"removed": False}, headers=writer)
         assert c.get(N + "/pages", params={"day": made["day"], "view": "ideas"}, headers=auth()).json()["total"] == 1
         assert "## " in c.get(N + "/export", headers=auth()).text and c.get(N + "/pages/note:none", headers=auth()).status_code == 404
+        assert c.post(url, json={"unread": True}, headers=writer).json()["unread"]
+        move = {"ids": [made["id"]], "day": "2026-01-02"}
+        assert c.post(N + "/arrange", json=move, headers=auth()).status_code == 403
+        assert c.post(N + "/arrange", json={**move, "day": "2026-02-31"}, headers=writer).status_code == 422
+        assert c.post(N + "/arrange", json={"ids": ["note:none"]}, headers=writer).status_code == 404
+        assert c.post(N + "/arrange", json=move, headers=writer).json()["items"][0]["day"] == "2026-01-02"
+        assert c.post(N + "/arrange", json={**move, "copy": True}, headers=writer).json()["items"][0]["id"] != made["id"]
+        book = c.post(N + "/books", json={"name": "Plans", "add": [made["id"]]}, headers=writer).json()
+        assert c.get(N + "/pages", params={"book": book["id"]}, headers=auth()).json()["total"] == 1
+        assert c.post(N + "/books/" + book["id"], json={"name": " "}, headers=writer).status_code == 422
+        assert c.post(N + "/books", json={"name": "x", "add": ["note:none"]}, headers=writer).status_code == 404
+        assert c.get(N + "/tags", headers=auth()).json()["items"] == []
+
+        face = c.get(N + "/fonts", headers=auth()).json()["items"][0]["faces"][0]["id"]
+        assert c.get(N + "/fonts/" + face).status_code == 401 and c.get(N + "/fonts/" + face, headers=auth()).content == font("Neon")
+        assert c.get(N + "/fonts/" + "0" * 20, headers=auth()).status_code == 404
+        c.post(url, json={"page": '<p style="font-family:Neon">an idea</p>'}, headers=writer)
+        assert (config.data_dir / "fonts" / (face + ".ttf")).read_bytes() == font("Neon")
+        whole = c.post(N + "/packed", json={"ids": [made["id"]]}, headers=auth()).text
+        assert "@font-face" in whole and "an idea" in whole and base64.b64encode(font("Neon")).decode() in whole
+
+        async def heard(pcm):
+            assert len(pcm) == 6400
+            return {"text": " hello there "}
+        app.state.worker.whisper.transcribe_pcm = heard
+        speech = {"audio": base64.b64encode(bytes(6400)).decode()}
+        assert c.post(N + "/dictate", json=speech, headers=auth()).status_code == 403
+        assert c.post(N + "/dictate", json=speech, headers=writer).json() == {"text": "hello there"}
+        assert c.post(N + "/dictate", json={"audio": "!" * 5000}, headers=writer).status_code == 422
         command = {"name": "Kettle", "triggers": ["boil the kettle"], "target": "ideas", "template": "{rest}"}
         assert c.post(BASE + "/commands", json=command, headers=auth()).status_code == 403
         assert c.post(BASE + "/commands", json={**command, "target": "moon"}, headers=writer).status_code == 422

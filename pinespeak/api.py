@@ -22,6 +22,7 @@ from .extraction import LatestExtraction, ExtractionError
 from .integration import dictation_contract
 from .auth import AuthMiddleware
 from . import notebook
+from .fonts import Library as FontLibrary
 
 BASE="/api/v1/pinespeak"
 
@@ -279,7 +280,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             raise HTTPException(404,"Job not found")
         return row
 
-    notebook.install(app,BASE,store,worker.commands,read,write)
+    notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"))
 
     @app.exception_handler(StoreConflict)
     async def conflict(request,exc):

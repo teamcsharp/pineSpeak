@@ -1,21 +1,28 @@
 """Routes for the notebook window: days, pages, voice commands and what they did."""
+import base64
+import binascii
+import html
 import json
+from datetime import date
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException, Path as RoutePath, Query
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import archive, commands
+from . import fonts as font_library
 
 _COMMAND_ID = r"^[A-Za-z0-9_-]{1,40}$"
+_BOOK_ID = r"^[0-9a-f]{32}$"
+_PAGE_LIMIT = 3_000_000  # pictures are kept inside the page; PineLink passes on up to 4 MB
 View = Literal["all", "ideas", "projects", "requests", "commands", "removed"]
 
 
 class NewPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    page: str = Field(min_length=1, max_length=1_000_000)
+    page: str = Field(min_length=1, max_length=_PAGE_LIMIT)
     title: str | None = Field(default=None, max_length=200)
     tags: list[str] = Field(default_factory=list, max_length=60)
     idea: bool = False
@@ -23,12 +30,51 @@ class NewPage(BaseModel):
 
 class PageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    page: str | None = Field(default=None, max_length=1_000_000)
+    page: str | None = Field(default=None, max_length=_PAGE_LIMIT)
     title: str | None = Field(default=None, max_length=200)
     tags: list[str] = Field(default_factory=list, max_length=60)
     projects: list[str] | None = Field(default=None, max_length=30)
     idea: bool = False
     removed: bool = False
+    unread: bool = False
+
+
+class Arrange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[str, Field(pattern=archive.ID)]] = Field(min_length=1, max_length=2000)
+    copy_pages: bool = Field(default=False, alias="copy")
+    day: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    parent: str | None = Field(default=None, pattern=archive.ID)
+    anchor: str | None = Field(default=None, pattern=archive.ID)
+    side: Literal["earlier", "later"] = "later"
+
+
+PageIds = Annotated[list[Annotated[str, Field(pattern=archive.ID)]], Field(max_length=2000)]
+
+
+class Packed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[str, Field(pattern=archive.ID)]] = Field(min_length=1, max_length=500)
+    titles: bool = True
+
+
+class NewBook(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=120)
+    add: PageIds = Field(default_factory=list)
+
+
+class BookChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    add: PageIds = Field(default_factory=list)
+    drop: PageIds = Field(default_factory=list)
+    removed: bool | None = None
+
+
+class Speech(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    audio: str = Field(min_length=4000, max_length=3_900_000)
 
 
 class VoiceCommand(BaseModel):
@@ -50,7 +96,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write):
+def install(app, base, store, center, read, write, transcribe, fonts):
     @app.get("/notebook", response_class=HTMLResponse)
     def notebook():
         return HTMLResponse((Path(__file__).parent / "static/notebook.html").read_text(encoding="utf-8"),
@@ -61,16 +107,18 @@ def install(app, base, store, center, read, write):
         return {"items": [{k: p[k] for k in ("id", "name", "icon")} for p in archive.projects()]}
 
     @app.get(base + "/notebook/days")
-    def days(view: View = "all", q: str = Query("", max_length=500), project: str | None = None, client=read):
+    def days(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
+             book: str | None = Query(None, pattern=_BOOK_ID), client=read):
         with store.connection() as db:
-            return archive.days(db, view=view, q=q, project=project)
+            return archive.days(db, view=view, q=q, project=project, book=book)
 
     @app.get(base + "/notebook/pages")
     def pages(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
               day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), order: Literal["newest", "oldest"] = "newest",
-              limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0), client=read):
+              limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0),
+              book: str | None = Query(None, pattern=_BOOK_ID), client=read):
         with store.connection() as db:
-            return archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day)
+            return archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day, book=book)
 
     @app.get(base + "/notebook/export")
     def export(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
@@ -84,7 +132,88 @@ def install(app, base, store, center, read, write):
     @app.post(base + "/notebook/pages")
     def create(req: NewPage, client=write):
         with store.connection() as db:
-            return archive.create(db, req.page, req.title, req.tags, req.idea)
+            made = archive.create(db, req.page, req.title, req.tags, req.idea)
+        fonts.pack(made["page"])
+        return made
+
+    @app.get(base + "/notebook/fonts")
+    def font_list(client=read):
+        """Every family in the shared font folder, and any a page still uses."""
+        return {"items": fonts.listing()}
+
+    @app.get(base + "/notebook/fonts/{fid}")
+    def font_file(fid: str = RoutePath(pattern=font_library.ID), client=read):
+        try:
+            data, kind = fonts.file(fid)
+        except (KeyError, OSError):
+            raise HTTPException(404, "That font is not available")
+        return Response(data, media_type=kind)
+
+    @app.post(base + "/notebook/packed")
+    def packed(req: Packed, client=read):
+        """Pages as one web page that carries its own fonts and pictures."""
+        with store.connection() as db:
+            items = [archive.get(db, pid) for pid in dict.fromkeys(req.ids)]
+        if None in items:
+            raise HTTPException(404, "Page not found")
+        pages = [i["page"] or "".join("<p>" + html.escape(p).replace("\n", "<br>") + "</p>" for p in i["text"].split("\n\n")) for i in items]
+        titled = req.titles and len(items) > 1
+        return Response(font_library.document(items[0]["title"], [(i["title"] if titled else None, p) for i, p in zip(items, pages)],
+                                              fonts.css("".join(pages))), media_type="text/html; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="pinespeak.html"'})
+
+    def keep_book(changes, bid=None):
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                return archive.save_book(db, bid, **changes)
+            except KeyError:
+                raise HTTPException(404, "Notebook or page not found")
+            except ValueError as exc:
+                raise HTTPException(422, str(exc))
+
+    @app.post(base + "/notebook/books")
+    def book_create(req: NewBook, client=write):
+        return keep_book(req.model_dump())
+
+    @app.post(base + "/notebook/books/{bid}")
+    def book_change(req: BookChange, bid: str = RoutePath(pattern=_BOOK_ID), client=write):
+        """Rename a notebook, add or take out pages, or remove it. Its pages always stay under their days."""
+        return keep_book(req.model_dump(), bid)
+
+    @app.get(base + "/notebook/tags")
+    def tags(client=read):
+        with store.connection() as db:
+            return {"items": archive.marked_lines(db)}
+
+    @app.post(base + "/notebook/dictate")
+    async def dictate(req: Speech, client=write):
+        """Words for the Dictate button: base64 16 kHz mono 16-bit PCM in; the audio is not stored."""
+        try:
+            pcm = base64.b64decode(req.audio, validate=True)
+        except binascii.Error:
+            raise HTTPException(422, "Audio is not valid base64")
+        if len(pcm) % 2:
+            raise HTTPException(422, "Expected 16-bit PCM")
+        try:
+            result = await transcribe(pcm)
+        except Exception as exc:
+            raise HTTPException(503, "Spark speech recognition is unavailable") from exc
+        return {"text": store.apply_saved_vocabulary(result["text"].strip())}
+
+    @app.post(base + "/notebook/arrange")
+    def arrange(req: Arrange, client=write):
+        """Move or copy pages: to a day, under another page, or next to one."""
+        try:
+            if req.day:
+                date.fromisoformat(req.day)
+            with store.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                return {"items": archive.arrange(db, req.ids, req.day, req.parent, req.anchor, req.side, req.copy_pages)}
+        except KeyError:
+            raise HTTPException(404, "Page not found")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
 
     @app.get(base + "/notebook/pages/{pid}")
     def page(pid: str = RoutePath(pattern=archive.ID), client=read):
@@ -99,9 +228,12 @@ def install(app, base, store, center, read, write):
         with store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                return archive.update(db, pid, req.model_dump(exclude_unset=True), client["name"])
+                changed = archive.update(db, pid, req.model_dump(exclude_unset=True), client["name"])
             except KeyError:
                 raise HTTPException(404, "Page not found")
+        if req.page:
+            fonts.pack(changed["page"])
+        return changed
 
     @app.get(base + "/notebook/pages/{pid}/revisions")
     def revisions(pid: str = RoutePath(pattern=archive.ID), client=read):

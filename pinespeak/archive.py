@@ -29,12 +29,20 @@ CREATE TABLE IF NOT EXISTS prompt_revisions (
  id INTEGER PRIMARY KEY AUTOINCREMENT, prompt_id TEXT NOT NULL, title TEXT, page TEXT,
  text TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS prompt_revisions_prompt ON prompt_revisions(prompt_id,id DESC);
+CREATE TABLE IF NOT EXISTS prompt_books (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, removed_at REAL);
+CREATE TABLE IF NOT EXISTS prompt_book_pages (
+ book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
 """
 ID = r"^(?:recording|capture|note):[A-Za-z0-9_-]{1,80}$"
 VIEWS = ("all", "ideas", "projects", "requests", "commands", "removed")
 FOLLOW_UP_SECONDS = 300
 REVISION_SECONDS = 600
-DAY = "date(spoken_at,'unixepoch','localtime')"
+# Where a page is filed: the day and time it was said, unless it was moved by hand.
+DAY = "coalesce(filed_day,date(spoken_at,'unixepoch','localtime'))"
+PLACE = "coalesce(place,spoken_at)"
+LEVELS = 2  # subpages, and subpages of those
+_ADDED = {"filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0"}
 _IDEA = re.compile(r"\bideas?\b", re.I)
 _NOT_IDEA = re.compile(r"\b(?:no|any|(?:have|has|had|having)n'?t an|not have an)\s+ideas?\b", re.I)
 
@@ -69,6 +77,11 @@ def clip_time(session_id):
 
 def initialize(db, history_query):
     db.executescript(SCHEMA)
+    have = {r["name"] for r in db.execute("PRAGMA table_info(prompts)")}
+    for name, kind in _ADDED.items():
+        if name not in have:
+            db.execute(f"ALTER TABLE prompts ADD COLUMN {name} {kind}")
+    db.execute("CREATE INDEX IF NOT EXISTS prompts_parent ON prompts(parent) WHERE parent IS NOT NULL")
     initialize_commands(db)
     refresh(db, history_query)
 
@@ -117,7 +130,7 @@ def follows_idea(db, spoken_at):
     return bool(row and row["awaiting_idea"])
 
 
-def _where(view="all", q="", project=None, day=None):
+def _where(view="all", q="", project=None, day=None, book=None):
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
     clauses += {"ideas": ["idea=1"], "projects": ["projects!='[]'"], "commands": ["run.id IS NOT NULL"],
                 "requests": ["idea=0", "projects='[]'", "run.id IS NULL"]}.get(view, [])
@@ -128,13 +141,17 @@ def _where(view="all", q="", project=None, day=None):
     if project:
         clauses.append("EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?)")
         args.append(project)
+    if book:
+        clauses.append("prompts.id IN (SELECT prompt_id FROM prompt_book_pages WHERE book_id=?)")
+        args.append(book)
     if day:
         clauses.append(DAY + "=?")
         args.append(day)
     return " FROM prompts LEFT JOIN command_runs run ON run.prompt_id=prompts.id WHERE " + " AND ".join(clauses), args
 
 
-_COLUMNS = ("SELECT prompts.*," + DAY + " AS day,run.command_name,run.target AS command_target,run.state AS command_state,"
+_COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
+            "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,run.command_name,run.target AS command_target,run.state AS command_state,"
             "run.reply AS command_reply")
 
 
@@ -149,6 +166,7 @@ def _view(row):
             "text": item["text"], "page": item["page"], "original": item["original"], "spoken_at": item["spoken_at"],
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
+            "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
             "command": None if not item["command_name"] else {"name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
 
@@ -157,7 +175,7 @@ def listing(db, limit=500, offset=0, order="newest", **where):
     sql, args = _where(**where)
     way = "ASC" if order == "oldest" else "DESC"
     total = db.execute("SELECT count(*)" + sql, args).fetchone()[0]
-    rows = db.execute(_COLUMNS + sql + f" ORDER BY spoken_at {way},seq {way} LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
+    rows = db.execute(_COLUMNS + sql + f" ORDER BY {DAY} {way},{PLACE} {way},seq {way} LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
     return {"items": [_view(r) for r in rows], "total": total, "limit": limit, "offset": offset}
 
 
@@ -166,8 +184,50 @@ def days(db, **where):
     rows = db.execute("SELECT " + DAY + " AS day,count(*) AS count,sum(idea) AS ideas" + sql + " GROUP BY day ORDER BY day DESC", args)
     items = [dict(r) for r in rows]
     counts = {view: db.execute("SELECT count(*)" + _where(view)[0]).fetchone()[0] for view in VIEWS}
-    changed = db.execute("SELECT max(coalesce((SELECT max(updated_at) FROM prompts),0),coalesce((SELECT max(updated_at) FROM command_runs),0))").fetchone()[0]
-    return {"items": items, "counts": counts, "changed": changed}
+    changed = db.execute("SELECT max(coalesce((SELECT max(updated_at) FROM prompts),0),coalesce((SELECT max(updated_at) FROM command_runs),0),"
+                         "coalesce((SELECT max(updated_at) FROM prompt_books),0))").fetchone()[0]
+    return {"items": items, "counts": counts, "changed": changed, "books": books(db)}
+
+
+def books(db):
+    """Notebooks made by hand. A page can be in several, and stays under its day as well."""
+    return [dict(r) for r in db.execute(
+        "SELECT b.id,b.name,(SELECT count(*) FROM prompt_book_pages bp JOIN prompts p ON p.id=bp.prompt_id "
+        "WHERE bp.book_id=b.id AND p.removed_at IS NULL) AS count FROM prompt_books b WHERE b.removed_at IS NULL ORDER BY b.name COLLATE NOCASE")]
+
+
+def save_book(db, bid=None, name=None, add=(), drop=(), removed=None):
+    now = time.time()
+    if name is not None:
+        name = re.sub(r"\s+", " ", name).strip()
+        if not name:
+            raise ValueError("Give the notebook a name")
+    if bid is None:
+        bid = uuid.uuid4().hex
+        db.execute("INSERT INTO prompt_books(id,name,created_at,updated_at) VALUES(?,?,?,?)", (bid, name, now, now))
+    elif not db.execute("UPDATE prompt_books SET name=coalesce(?,name),updated_at=? WHERE id=?", (name, now, bid)).rowcount:
+        raise KeyError(bid)
+    if removed is not None:
+        db.execute("UPDATE prompt_books SET removed_at=? WHERE id=?", (now if removed else None, bid))
+    for pid in add:
+        if not db.execute("SELECT 1 FROM prompts WHERE id=?", (pid,)).fetchone():
+            raise KeyError(pid)
+        db.execute("INSERT OR IGNORE INTO prompt_book_pages VALUES(?,?,?)", (bid, pid, now))
+    for pid in drop:
+        db.execute("DELETE FROM prompt_book_pages WHERE book_id=? AND prompt_id=?", (bid, pid))
+    return next((b for b in books(db) if b["id"] == bid), {"id": bid})
+
+
+def marked_lines(db):
+    """Every line carrying a To Do, Important or other tag, newest first."""
+    found = []
+    for row in db.execute(_COLUMNS + _where()[0] + f" AND page LIKE '%data-tag=%' ORDER BY {DAY} DESC,{PLACE} DESC", ()):
+        item = _view(row)
+        for m in _MARKED.finditer(item["page"]):
+            text = plain(m[4])
+            if text:
+                found.append({"id": item["id"], "title": item["title"], "day": item["day"], "tag": m[2], "done": bool(m[3]), "text": text[:300]})
+    return found
 
 
 def get(db, pid):
@@ -225,6 +285,8 @@ def update(db, pid, changes, actor):
         sets["idea"], sets["idea_set"] = int(bool(changes["idea"])), 1
     elif not row["idea_set"] and says_idea("", tags):
         sets["idea"] = 1
+    if "unread" in changes:
+        sets["unread"] = int(bool(changes["unread"]))
     if "removed" in changes:
         sets["removed_at"] = now if changes["removed"] else None
     table = {"recording": "recordings", "capture": "capture_history"}.get(kind)
@@ -247,6 +309,92 @@ def update(db, pid, changes, actor):
     return get(db, pid)
 
 
+def _below(db, pid):
+    """Every page under this one, with how deep it is."""
+    return db.execute("WITH RECURSIVE below(id,depth) AS (SELECT id,1 FROM prompts WHERE parent=? UNION "
+                      "SELECT p.id,depth+1 FROM prompts p JOIN below ON p.parent=below.id WHERE depth<10) SELECT id,depth FROM below", (pid,)).fetchall()
+
+
+def _depth(db, pid):
+    depth = 0
+    while pid and depth < 10:
+        row = db.execute("SELECT parent FROM prompts WHERE id=?", (pid,)).fetchone()
+        pid, depth = row and row["parent"], depth + 1
+    return depth
+
+
+def _room(db, day, parent, anchor, side, moving, count):
+    """`count` places next to the anchor, or at the end, between its neighbours."""
+    def siblings():
+        rows = db.execute(f"SELECT id,{PLACE} AS place FROM prompts WHERE {DAY}=? AND parent IS ? ORDER BY 2,seq", (day, parent))
+        return [(r["id"], r["place"]) for r in rows if r["id"] not in moving]
+    for _ in range(2):
+        near = siblings()
+        ids = [i for i, _ in near]
+        at = len(near) if anchor not in ids else ids.index(anchor) + (side == "later")
+        low = near[at - 1][1] if at else None
+        high = near[at][1] if at < len(near) else None
+        if low is None and high is None:
+            return None
+        if low is None or high is None:
+            return [low + n + 1 for n in range(count)] if high is None else [high - count + n for n in range(count)]
+        step = (high - low) / (count + 1)
+        if step > 1e-4:
+            return [low + step * (n + 1) for n in range(count)]
+        # No room left between these two: spread the whole row out, then try again.
+        for n, (pid, _) in enumerate(near):
+            db.execute("UPDATE prompts SET place=? WHERE id=?", (near[0][1] + n, pid))
+    raise ValueError("These pages could not be put in order")
+
+
+def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=False):
+    """Move or copy pages to a day, under a page, or next to one. `ids` are in reading order.
+
+    Subpages travel with a page that moves. A copy is a new page: the record of what was said stays put."""
+    ids = list(dict.fromkeys(ids))
+    rows = {i: db.execute("SELECT *," + DAY + " AS day FROM prompts WHERE id=?", (i,)).fetchone() for i in ids}
+    if None in rows.values():
+        raise KeyError(ids)
+    if parent:
+        home = db.execute("SELECT " + DAY + " AS day FROM prompts WHERE id=?", (parent,)).fetchone()
+        if home is None:
+            raise KeyError(parent)
+        day = home["day"]
+    day = day or rows[ids[0]]["day"]
+    top = []  # pages whose own parent is not travelling with them
+    for i in ids:
+        up, seen = rows[i]["parent"], 0
+        while up and up not in rows and seen < 10:
+            row = db.execute("SELECT parent FROM prompts WHERE id=?", (up,)).fetchone()
+            up, seen = row and row["parent"], seen + 1
+        if not up:
+            top.append(i)
+    below = {i: _below(db, i) for i in ids}
+    if parent and not copy and any(parent == i or parent in {r["id"] for r in below[i]} for i in ids):
+        raise ValueError("A page cannot go under itself")
+    tall = max((r["depth"] for i in top for r in below[i] if not copy or r["id"] in rows), default=0)
+    if (_depth(db, parent) if parent else 0) + tall > LEVELS:
+        raise ValueError("Subpages can go two levels deep")
+    now = time.time()
+    places = _room(db, day, parent, anchor, side, set() if copy else set(top), len(top)) or [rows[i]["place"] or rows[i]["spoken_at"] for i in top]
+    spot, made = dict(zip(top, places)), {}
+    if not copy:
+        for i in top:
+            db.execute("UPDATE prompts SET filed_day=?,place=?,parent=?,updated_at=? WHERE id=?", (day, spot[i], parent, now, i))
+            for r in below[i]:
+                db.execute("UPDATE prompts SET filed_day=?,updated_at=? WHERE id=?", (day, now, r["id"]))
+        return [get(db, i) for i in ids]
+    for i in ids:
+        made[i] = "note:" + uuid.uuid4().hex
+    for i in ids:
+        row = rows[i]
+        db.execute("INSERT INTO prompts(id,source,original,text,page,title,spoken_at,logged_at,updated_at,tags,projects,projects_set,idea,idea_set,"
+                   "filed_day,place,parent) VALUES(?,'note',?,?,?,?,?,?,?,?,?,1,?,1,?,?,?)",
+                   (made[i], row["text"], row["text"], row["page"], row["title"], row["spoken_at"], now, now, row["tags"], row["projects"], row["idea"],
+                    day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent)))
+    return [get(db, i) for i in made.values()]
+
+
 def revisions(db, pid):
     return [dict(r) for r in db.execute("SELECT id,title,page,text,created_at FROM prompt_revisions WHERE prompt_id=? ORDER BY id DESC LIMIT 100", (pid,))]
 
@@ -267,12 +415,16 @@ def markdown(items):
 # --- page formatting -------------------------------------------------------
 
 _TAGS = {"h1", "h2", "h3", "p", "div", "br", "b", "strong", "i", "em", "u", "s", "strike", "ul", "ol", "li", "blockquote",
-         "code", "pre", "hr", "a", "span", "mark", "sub", "sup"}
-_VOID = {"br", "hr"}
-_BLOCK = {"h1", "h2", "h3", "p", "div", "li", "blockquote", "pre", "ul", "ol", "br", "hr"}
+         "code", "pre", "hr", "a", "span", "mark", "sub", "sup", "table", "thead", "tbody", "tr", "td", "th", "img"}
+_VOID = {"br", "hr", "img"}
+_BLOCK = {"h1", "h2", "h3", "p", "div", "li", "blockquote", "pre", "ul", "ol", "br", "hr", "table", "tr"}
+_MARKABLE = {"h1", "h2", "h3", "p", "div", "li", "blockquote", "pre"}
+_MARKS = {"todo", "important", "question", "remember", "idea", "contact"}
+_MARKED = re.compile(r'<(h1|h2|h3|p|div|li|blockquote|pre)(?: style="[^"]*")? data-tag="(\w+)"( data-done="1")?>(.*?)</\1>', re.S)
+_PICTURE = re.compile(r"data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*")
 _SKIP = {"script", "style", "iframe", "object", "template", "svg", "math", "head", "title", "noscript", "textarea"}
 _STYLES = {"color", "background-color", "font-size", "font-family", "font-weight", "font-style", "text-align",
-           "text-decoration", "text-decoration-line", "margin-left"}
+           "text-decoration", "text-decoration-line", "margin-left", "list-style-type"}
 _STYLE_VALUE = re.compile(r"[#\w\s.,%'\"-]{1,120}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%/]{1,60}\)")
 
 
@@ -286,7 +438,11 @@ class _Cleaner(HTMLParser):
             self.skipping += 1
         if self.skipping or tag not in _TAGS:
             return
-        kept = ""
+        kept, given = "", dict(attrs)
+        if tag == "img":  # only pictures kept inside the page itself
+            if not _PICTURE.fullmatch(given.get("src") or ""):
+                return
+            kept = ' src="' + given["src"] + '"'
         for name, value in attrs:
             if name == "style":
                 rules = []
@@ -299,6 +455,10 @@ class _Cleaner(HTMLParser):
                     kept += ' style="' + html.escape(";".join(rules)) + '"'
             elif name == "href" and tag == "a" and re.match(r"(?:https?|mailto):", value or "", re.I):
                 kept += ' href="' + html.escape(value) + '" rel="noreferrer noopener" target="_blank"'
+        if tag in _MARKABLE and given.get("data-tag") in _MARKS:
+            kept += ' data-tag="' + given["data-tag"] + '"' + (' data-done="1"' if given.get("data-done") == "1" else "")
+        if tag in ("td", "th"):
+            self.words.append(" ")
         self.out.append("<" + tag + kept + ">")
         if tag in _BLOCK:
             self.words.append("\n")

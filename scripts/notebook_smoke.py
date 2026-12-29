@@ -27,7 +27,206 @@ def until(check, what):
     raise AssertionError("Timed out: " + what)
 
 
+def renamed(data):
+    """The same font under a name no computer has, so a match can only come from the library."""
+    return data.replace("Comic Sans MS".encode("utf-16-be"), "Kitchen 45 XX".encode("utf-16-be"))
+
+
+def entry_menu(page, clip):
+    """Every right-click choice, on the older day and the busy one."""
+    rows, menu = page.locator("#rows .row"), page.locator("#menu")
+    names = lambda: [t.strip() for t in page.locator("#rows .row .t").all_inner_texts()]
+    levels = lambda: [r.get_attribute("data-level") for r in rows.all()]
+    said = lambda words: until(lambda: words in page.locator("#say").inner_text(), words)
+
+    def choose(row, item):
+        row.click(button="right")
+        menu.get_by_role("menuitem", name=item).first.click()
+    page.locator("#views .row", has_text="All requests").click()
+    page.locator("#days .day .row").last.click()  # the older day, one request
+    until(lambda: rows.count() == 1, "one request")
+    for title in ("Bravo", "Charlie"):
+        choose(rows.first, "New Page")
+        until(lambda: "Untitled page" in names(), "new page")
+        choose(rows.filter(has_text="Untitled page"), "Rename")
+        page.fill("#dialog input", title)
+        page.keyboard.press("Enter")
+        until(lambda: title in names(), title)
+    assert names() == ["An older request", "Charlie", "Bravo"], names()
+    choose(rows.nth(2), "Move Up")
+    until(lambda: names() == ["An older request", "Bravo", "Charlie"], "moved up")
+    choose(rows.nth(0), "Move Down")
+    until(lambda: names() == ["Bravo", "An older request", "Charlie"], "moved down")
+    choose(rows.nth(1), "Make Subpage")
+    until(lambda: levels() == ["0", "1", "0"], "subpage")
+    choose(rows.nth(2), "Make Subpage")
+    until(lambda: levels() == ["0", "1", "1"] and names()[2] == "Charlie", "second subpage")
+    choose(rows.nth(0), "Collapse Subpages")
+    until(lambda: rows.count() == 1, "collapsed")
+    choose(rows.nth(0), "Expand Subpages")
+    until(lambda: rows.count() == 3, "expanded")
+    choose(rows.nth(1), "Promote Subpage")
+    until(lambda: sorted(levels()) == ["0", "0", "1"], "promoted")
+    choose(rows.first, "Mark as Unread")
+    until(lambda: page.locator("#rows .row.unread").count() == 1, "unread")
+    page.keyboard.press("Control+Q")
+    until(lambda: page.locator("#rows .row.unread").count() == 0, "read again")
+    rows.first.click(button="right")
+    assert menu.get_by_role("menuitem", name="Show Page Versions").is_visible()
+    assert menu.get_by_role("menuitem", name="Move Up").is_disabled()
+    page.keyboard.press("Escape")
+    width = page.locator("#rows").bounding_box()["width"]
+    choose(rows.first, "Increase Navigation Pane Width")
+    assert page.locator("#rows").bounding_box()["width"] > width
+    # Copy and paste a page, cut and paste it to another day, and paste outside words.
+    charlie = rows.filter(has_text="Charlie")
+    choose(charlie, "Copy")
+    said("Copied 1")
+    choose(charlie, "Paste")
+    said("Pasted 1 page")
+    assert names().count("Charlie") == 2
+    choose(rows.filter(has_text="Charlie").first, "Cut")
+    until(lambda: page.locator("#rows .row.cut").count() == 1, "cut")
+    page.locator("#days .day .row").nth(1).click()
+    until(lambda: rows.count() == 5, "busy day")
+    rows.first.click()
+    page.keyboard.press("Control+V")
+    until(lambda: "Charlie" in names(), "pasted across days")
+    page.evaluate("navigator.clipboard.writeText('Words from elsewhere')")
+    choose(rows.first, "Paste")
+    until(lambda: "Words from elsewhere" in names(), "pasted words")
+    choose(rows.filter(has_text="Words from elsewhere"), "Delete")
+    until(lambda: "Words from elsewhere" not in names(), "deleted")
+    choose(rows.filter(has_text="Charlie"), "Copy Link")
+    said("Link copied")
+    link = clip()
+    choose(rows.filter(has_text="Charlie"), "Move or Copy")
+    page.get_by_label("File under").select_option("ideas")
+    page.click("#dialog >> text=Move >> nth=-1")
+    said("Moved 1")
+    # A named notebook holds pages without taking them from their day.
+    rows.first.click()
+    rows.nth(1).click(modifiers=["Shift"])
+    choose(rows.nth(1), "Add to New Notebook")
+    page.fill("#dialog input", "Kitchen plans")
+    page.keyboard.press("Enter")
+    book = page.locator("#books .row", has_text="Kitchen plans")
+    book.wait_for()
+    before = rows.count()
+    book.click()
+    until(lambda: rows.count() == 2, "notebook pages")
+    rows.first.click()
+    choose(rows.first, "Take Out")
+    until(lambda: rows.count() == 1, "taken out")
+    page.locator("#views .row", has_text="All requests").click()
+    until(lambda: rows.count() > before, "all")
+    # A link opens its page.
+    page.goto(link)
+    page.reload()
+    page.fill("#token", "t" * 20)
+    page.click("#connect button")
+    until(lambda: page.locator("#doc .title").count() == 1 and page.locator("#doc .title").input_value() == "Charlie", "linked page")
+
+
+def ribbon(page, context, app):
+    menu = page.locator("#menu")
+    page.locator("#rows .row").first.click()
+    # Ribbon: tags, styles, lists, table, colours, painter, send, sticky note and dictation.
+    body = page.locator("#doc .body")
+    body.click()
+    page.keyboard.press("Control+A")
+    page.keyboard.type("Buy milk")
+    page.keyboard.press("Control+1")
+    assert body.locator("[data-tag=todo]").count() == 1, body.inner_html()
+    body.locator("[data-tag=todo]").click(position={"x": 8, "y": 10})
+    assert body.locator("[data-done]").count() == 1
+    until(lambda: "Saved" in page.locator("#saved").inner_text(), "saved")
+    page.click("#ribbon >> text=Find Tags")
+    page.locator("#dialog .row", has_text="Buy milk").click()
+    until(lambda: not page.locator("#dialog").is_visible(), "tag opened")
+    page.wait_for_timeout(600)  # the page is drawn again once its day has loaded
+    body.click()
+    page.keyboard.press("Control+End")
+    page.keyboard.press("Enter")
+    page.keyboard.press("Control+1")
+    page.keyboard.type("plain")
+    page.keyboard.press("Shift+Home")
+    page.click("#ribbon [data-cmd=bold]")
+    page.click("#ribbon [aria-label='Font colour']")
+    page.click("#painter")
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    page.click("#ribbon [data-cmd=removeFormat]")
+    page.keyboard.type("target")
+    body.locator("text=target").last.dblclick()
+    until(lambda: page.locator("#painter").get_attribute("aria-pressed") == "false", "painted")
+    look = body.locator("text=target").last.evaluate("n => [getComputedStyle(n).fontWeight, getComputedStyle(n).color]")
+    assert look == ["700", "rgb(143, 220, 176)"], (look, body.inner_html())
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    page.click("#ribbon [data-cmd=insertUnorderedList]")
+    page.keyboard.type("item")
+    assert body.locator("li").count() == 1
+    page.click('#tabs >> text="Insert"')
+    page.click("#ribbon >> text=Table")
+    page.click("#pop [title='2 by 3']")
+    assert body.locator("td").count() == 6
+    page.click("#ribbon >> text=Drawing")
+    pad = page.locator("#dialog canvas").bounding_box()
+    page.mouse.move(pad["x"] + 50, pad["y"] + 50)
+    page.mouse.down()
+    page.mouse.move(pad["x"] + 300, pad["y"] + 200, steps=5)
+    page.mouse.up()
+    page.click("#dialog >> text=Add to page")
+    body.locator("img").wait_for()
+    page.click('#tabs >> text="Home"')
+
+    async def heard(pcm):
+        return {"text": "spoken words"}
+    app.state.worker.whisper.transcribe_pcm = heard
+    page.click("#dictate")
+    until(lambda: page.locator("#dictate").get_attribute("aria-pressed") == "true", "listening")
+    page.wait_for_timeout(1500)
+    page.click("#dictate")
+    until(lambda: "spoken words" in body.inner_text(), "dictated")
+    until(lambda: "Saved" in page.locator("#saved").inner_text(), "saved")
+    page.click("#stickies")
+    with context.expect_page() as small:
+        menu.get_by_role("menuitem", name="Open This Page").click()
+    note = small.value
+    note.locator(".body").wait_for()
+    assert not note.locator("#ribbon").is_visible() and note.title() == "Sticky note"
+    note.locator(".body img").wait_for()
+    assert note.locator(".body td").count() == 6 and note.locator(".body b").count() >= 1
+    note.close()
+    # A library font: shown in itself, used by name, kept with the page and inside the saved file.
+    body.locator("text=plain").first.dblclick()
+    page.click("#font")
+    page.fill("#pop input", "spoiled")
+    until(lambda: page.locator("#pop .row", has_text="file damaged").count() == 1, "damaged font marked")
+    page.fill("#pop input", "kitchen")
+    page.locator("#pop .row", has_text="Kitchen 45").first.wait_for()
+    until(lambda: page.evaluate("[...document.fonts].some(f => f.family.includes('Kitchen 45') && f.status === 'loaded')"), "font shown")
+    page.click("#pop .row")
+    until(lambda: "Kitchen 45" in body.inner_html(), "font used")
+    assert page.locator("#font span").inner_text().startswith("Kitchen 45")
+    until(lambda: any((app.state.config.data_dir / "fonts").glob("*.ttf")), "font packed")
+    until(lambda: "Saved" in page.locator("#saved").inner_text(), "saved")
+    page.click('#tabs >> text="File"')
+    with page.expect_download() as saved:
+        page.click("#ribbon >> text=File with fonts")
+    alone = context.new_page()
+    alone.goto(Path(saved.value.path()).rename(app.state.config.data_dir / "page.html").as_uri())
+    assert alone.evaluate("document.fonts.ready.then(() => [...document.fonts].some(f => f.family.includes('Kitchen 45') && f.status === 'loaded'))")
+    alone.close()
+    for tab in ("File", "Insert", "Draw", "History", "Review", "View", "Help"):
+        page.click(f'#tabs >> text="{tab}"')
+        assert page.locator("#ribbon button").count() >= 3
+    page.click('#tabs >> text="Home"')
+
+
 def main():
+    shots = [a for a in sys.argv[1:] if a.endswith(".png")]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, socket.socket() as probe:
         root = Path(folder)
         roots = [root / n for n in ("data", "audio", "legacy")]
@@ -37,7 +236,12 @@ def main():
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
         probe.close()
-        app = create_app(Config(*roots, root / "clients.json", scheduler=False, public_url=f"http://127.0.0.1:{port}"), start_worker=False, mount_mcp=False)
+        fonts = root / "share"
+        fonts.mkdir()
+        (fonts / "kitchen.ttf").write_bytes(renamed(Path("C:/Windows/Fonts/comic.ttf").read_bytes()))
+        spoiled = renamed(Path("C:/Windows/Fonts/comic.ttf").read_bytes()).replace("Kitchen 45 XX".encode("utf-16-be"), "Spoiled 45 XX".encode("utf-16-be"))
+        (fonts / "spoiled.ttf").write_bytes(spoiled.replace(b"cmap", b"xmap", 1))
+        app = create_app(Config(*roots, root / "clients.json", scheduler=False, font_dirs=(fonts,), public_url=f"http://127.0.0.1:{port}"), start_worker=False, mount_mcp=False)
         store, noon = app.state.store, time.mktime((*time.localtime()[:3], 12, 0, 0, 0, 0, -1)) - 86400
         for n, words in enumerate(SAID):
             store.save_capture(f"c{n}", "nabu", [("s", words)], started_at=noon + n * 600)
@@ -49,12 +253,12 @@ def main():
             time.sleep(.02)
         problems = []
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
-            context = browser.new_context(viewport={"width": 1400, "height": 860}, permissions=["clipboard-read", "clipboard-write"])
+            browser = p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            context = browser.new_context(viewport={"width": 1400, "height": 860}, permissions=["clipboard-read", "clipboard-write", "microphone"])
             page = context.new_page()
             page.set_default_timeout(8000)
             page.on("pageerror", lambda e: problems.append(str(e)))
-            page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+            page.on("console", lambda m: problems.append(m.text) if m.type == "error" and "OTS" not in m.text else None)
             page.goto(f"http://127.0.0.1:{port}/notebook")
             page.fill("#token", "t" * 20)
             page.click("#connect button")
@@ -62,22 +266,38 @@ def main():
             rows.nth(4).wait_for()
             assert rows.count() == 5 and page.locator("#days .day").count() == 2
             clip = lambda: page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n")
+
+            def titles():
+                page.click('#tabs >> text="View"')
+                page.click("#heads")
+                page.click('#tabs >> text="Home"')
+            if "--ribbon" in sys.argv:
+                ribbon(page, context, app)
+                if shots:
+                    page.screenshot(path=shots[0].replace(".png", "-ribbon.png"))
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook ribbon passed")
+                return
+
             # Shift-select three connected requests into one document, in the order they were said.
             rows.nth(1).click()
             rows.nth(3).click(modifiers=["Shift"])
             assert page.locator("#doc .sec").count() == 3
-            page.click("#heads")
+            titles()
             page.click("#copyText")
             until(lambda: "Copied 3" in page.locator("#say").inner_text(), "Copied 3")
             assert clip() == "\n\n".join(SAID[1:4]), clip()
-            page.click("#heads")
+            titles()
             # Edit with formatting; it is saved without pressing anything.
             body = page.locator("#doc .body").first
             body.click()
             page.keyboard.press("Control+A")
             page.keyboard.type("Faster menus")
             page.keyboard.press("Control+A")
-            page.select_option("#block", "h1")
+            page.click("#ribbon .gallery .h1")
             page.select_option("#size", "28")
             page.click("[data-cmd=italic]")
             until(lambda: "Saved" in page.locator("#saved").inner_text(), "Saved")
@@ -111,11 +331,13 @@ def main():
             kids.first.click()
             kids.nth(2).click(modifiers=["Shift"])
             assert page.locator("#doc .sec").count() == 3
-            if len(sys.argv) > 1:
-                page.screenshot(path=sys.argv[1])
+            if shots:
+                page.screenshot(path=shots[0])
+            page.click('#tabs >> text="File"')
             page.click("#combine")
             until(lambda: page.locator("#doc .sec").count() == 1, "#doc .sec 1")
             assert "Then make the same change" in page.locator("#doc .body").inner_text()
+            page.click('#tabs >> text="Help"')
             page.click("#commands")
             page.locator("#dialog .card").first.wait_for()
             page.fill("#dialog input", "To the radio, exploded")
@@ -126,8 +348,14 @@ def main():
             page.get_by_label("Starts with", exact=True).last.fill("boil the kettle")
             page.click("#dialog button.primary")
             page.locator("#dialog .card", has_text="Kettle").wait_for()
-            if len(sys.argv) > 1:
-                page.screenshot(path=sys.argv[1].replace(".png", "-commands.png"))
+            if shots:
+                page.screenshot(path=shots[0].replace(".png", "-commands.png"))
+            page.click("#dialog >> text=Close")
+            entry_menu(page, clip)
+            if shots:
+                rows.nth(2).click()
+                rows.nth(2).click(button="right")
+                page.screenshot(path=shots[0].replace(".png", "-menu.png"))
             browser.close()
         server.should_exit = True
         thread.join(10)
