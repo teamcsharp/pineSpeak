@@ -2070,6 +2070,8 @@ function install(options){
   }
   const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
     if(name==='nabu.activity')widget.showNabu(String(data?.phase||''),data?.text);
+    // Three taps start with two, which opened History. The notebook replaces it.
+    if(name==='notebook.open')widget.closeHistory();
   }):null;
   const close=()=>{if(updater)updater.closed=true;clearTimeout(updateTimer);stopNabu?.();localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
   let localAsr=null;

@@ -1,4 +1,4 @@
-"""Tests for Nabu Voice PE triple-press dictation mode, history ingest, and active-PC routing."""
+"""Tests for Nabu Voice PE double-press dictation mode, history ingest, and active-PC routing."""
 import json
 import time
 

@@ -65,6 +65,26 @@ namespace PineLinkTrayApp
         [DllImport("user32.dll")]
         public static extern bool ReleaseCapture();
 
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
+
+        [DllImport("user32.dll")]
+        public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
         [DllImport("user32.dll")]
         public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
@@ -1576,7 +1596,9 @@ namespace PineLinkTrayApp
 
         private void DispatchSseEvent(string eventName, string rawData)
         {
-            if (_exiting || _historyForm == null || _historyForm.IsDisposed) return;
+            if (_exiting) return;
+            if (eventName == "notebook.open") { OpenNotebook(); return; }
+            if (_historyForm == null || _historyForm.IsDisposed) return;
             try
             {
                 if (eventName == "transcript.final" || eventName == "local_asr.transcribed")
@@ -1995,11 +2017,68 @@ namespace PineLinkTrayApp
         }
 
         // Its own window, without tabs or an address bar, when Edge is there.
+        private static int _notebookOpening;
+
+        // One notebook window: bring back the open one, or start it and put it in front.
         private static void OpenNotebook()
         {
-            string url = PineApi.BaseUrl + "/notebook";
-            try { Process.Start(new ProcessStartInfo("msedge.exe", "--app=" + url) { UseShellExecute = true }); }
-            catch { OpenUrl(url); }
+            if (Interlocked.Exchange(ref _notebookOpening, 1) == 1) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    IntPtr window = FindNotebook();
+                    if (window == IntPtr.Zero)
+                    {
+                        string url = PineApi.BaseUrl + "/notebook";
+                        try { Process.Start(new ProcessStartInfo("msedge.exe", "--app=" + url) { UseShellExecute = true }); }
+                        catch { OpenUrl(url); return; }
+                        for (int i = 0; i < 100 && window == IntPtr.Zero; i++)
+                        {
+                            Thread.Sleep(80);
+                            window = FindNotebook();
+                        }
+                    }
+                    if (window != IntPtr.Zero) BringToFront(window);
+                }
+                catch { }
+                finally { Interlocked.Exchange(ref _notebookOpening, 0); }
+            });
+        }
+
+        private static IntPtr FindNotebook()
+        {
+            IntPtr found = IntPtr.Zero;
+            NativeMethods.EnumWindows((hWnd, l) =>
+            {
+                var text = new StringBuilder(64);
+                if (!NativeMethods.IsWindowVisible(hWnd) || NativeMethods.GetWindowText(hWnd, text, 64) == 0
+                    || text.ToString() != "PineSpeak Notebook") return true;
+                NativeMethods.GetClassName(hWnd, text, 64);
+                if (!text.ToString().StartsWith("Chrome_WidgetWin")) return true;
+                found = hWnd;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        // Windows lets only the program that had the last input change the front window.
+        // An empty key press counts as input and reaches no program as a key.
+        private static void BringToFront(IntPtr window)
+        {
+            if (NativeMethods.IsIconic(window)) NativeMethods.ShowWindow(window, 9);
+            for (int i = 0; i < 4 && NativeMethods.GetForegroundWindow() != window; i++)
+            {
+                NativeMethods.keybd_event(0, 0, 0, UIntPtr.Zero);
+                NativeMethods.keybd_event(0, 0, 2, UIntPtr.Zero);
+                NativeMethods.SetForegroundWindow(window);
+                Thread.Sleep(60);
+            }
+            if (NativeMethods.GetForegroundWindow() == window) return;
+            // Refused: at least lift it above the other windows, without the keyboard.
+            const uint noMoveSizeActivate = 0x0002 | 0x0001 | 0x0010;
+            NativeMethods.SetWindowPos(window, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0, noMoveSizeActivate);
+            NativeMethods.SetWindowPos(window, new IntPtr(-2), 0, 0, 0, 0, noMoveSizeActivate);
         }
 
         private static void OpenLog()

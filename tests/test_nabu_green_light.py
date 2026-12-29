@@ -82,6 +82,41 @@ def test_ring_goes_out_when_home_assistant_stops(controller_class):  # noqa: F81
     asyncio.run(main())
 
 
+def test_double_press_switches_the_mode_and_triple_press_opens_the_notebook(controller_class):  # noqa: F811
+    c = build(controller_class)
+    did = []
+    c.async_set_mode = lambda on, announce: did.append("mode")
+    c.async_open_notebook = lambda: did.append("notebook")
+    c.hass.async_create_task = lambda value: None
+    for seconds, kind in enumerate(("double_press", "triple_press", "long_press")):
+        at = datetime.now(timezone.utc) + timedelta(milliseconds=seconds)
+        new = types.SimpleNamespace(state=at.isoformat(), attributes={"event_type": kind})
+        type(c)._handle_button_state_change(c, types.SimpleNamespace(data={"old_state": types.SimpleNamespace(state="earlier"), "new_state": new}))
+    assert did == ["mode", "notebook"]
+
+
+def test_notebook_opens_once_on_the_pc_in_use(router):
+    router.poll("laptop", idle_seconds=400)
+    router.poll("desk", idle_seconds=0)
+    assert router.request_notebook("pendant", "boot:7")["accepted"]
+    assert router.poll("laptop", idle_seconds=400)["notebook"] is None
+    assert router.poll("desk", idle_seconds=0)["notebook"] == {"source": "pendant"}
+    assert router.poll("desk", idle_seconds=0)["notebook"] is None
+    assert not router.request_notebook("pendant", "boot:7")["accepted"]
+    router.request_notebook("nabu")
+    router._notebook["at"] -= 6  # nobody was there in time
+    assert router.poll("desk", idle_seconds=0)["notebook"] is None
+
+
+def test_notebook_route_needs_write_and_device(nabu_app):  # noqa: F811
+    from fastapi.testclient import TestClient
+    from pinespeak.api import BASE
+    with TestClient(nabu_app[0]) as client:
+        assert client.post(BASE + "/nabu/notebook").status_code == 401
+        assert client.post(BASE + "/nabu/notebook", headers={"Authorization": "Bearer nabu-reader-tok"}).status_code == 403
+        assert client.post(BASE + "/nabu/notebook", headers={"Authorization": "Bearer nabu-voice-tok"}).json()["accepted"]
+
+
 def test_replayed_press_after_a_reconnect_does_not_switch_the_mode(controller_class):  # noqa: F811
     c = build(controller_class)
     now = datetime.now(timezone.utc)
@@ -90,7 +125,7 @@ def test_replayed_press_after_a_reconnect_does_not_switch_the_mode(controller_cl
     c.hass.async_create_task = lambda value: None
 
     def press(old, at):
-        new = types.SimpleNamespace(state=at.isoformat(), attributes={"event_type": "triple_press"})
+        new = types.SimpleNamespace(state=at.isoformat(), attributes={"event_type": "double_press"})
         event = types.SimpleNamespace(data={"old_state": types.SimpleNamespace(state=old), "new_state": new})
         type(c)._handle_button_state_change(c, event)
         c._last_toggle_mono = 0.0

@@ -204,6 +204,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     button=ButtonLink(worker,live)
     worker.button_link=button
     nabu=ExternalDictationRouter(store)
+    button.on_notebook=nabu.request_notebook
     worker.nabu_router=nabu
     extraction=LatestExtraction(worker)
     lock_handle=None
@@ -835,6 +836,13 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         if "write" not in client["scopes"]:
             raise HTTPException(403,"Nabu activity requires write and device permissions")
         return nabu.note_activity(req.phase,req.turn)
+
+    @app.post(BASE+"/nabu/notebook")
+    def nabu_notebook(client=passive_device):
+        """Triple press on the speaker: open the notebook on the active PC."""
+        if "write" not in client["scopes"]:
+            raise HTTPException(403,"Opening the notebook requires write and device permissions")
+        return nabu.request_notebook("nabu")
 
     @app.post(BASE+"/dictations/ingest")
     async def dictations_ingest(req:ExternalDictationIngest,client=device):

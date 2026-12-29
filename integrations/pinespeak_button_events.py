@@ -41,6 +41,7 @@ class ButtonEvents:
         self.revoked_leases = {}
         self.history_gesture_supported = False
         self._last_double_tap_at = 0.0
+        self._last_triple_tap_at = 0.0
         self.listener = None
 
     @staticmethod
@@ -70,6 +71,7 @@ class ButtonEvents:
             self.connection_epoch += 1
             self.history_gesture_supported = False
             self._last_double_tap_at = 0.0
+            self._last_triple_tap_at = 0.0
             # Never carry a recording identity or command intent across links.
             self.active = None
             self.audio_activity = None
@@ -154,6 +156,13 @@ class ButtonEvents:
                     if (now_dt - self._last_double_tap_at) >= 0.55:
                         self._last_double_tap_at = now_dt
                         self.append("button.double_tap", None, "device", state="IDLE")
+                # Firmware 1.0.4: a third press shortly after an idle double tap.
+                elif (event.get("status") == "triple_click" and self.state == "IDLE"
+                        and not getattr(device, "_pinespeak_rtc_active", False)):
+                    now_tt = self.clock()
+                    if (now_tt - self._last_triple_tap_at) >= 0.55:
+                        self._last_triple_tap_at = now_tt
+                        self.append("button.triple_tap", None, "device", state="IDLE")
                 return
             if event.get("event") not in ("state", "state_change"):
                 return

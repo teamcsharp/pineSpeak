@@ -1,7 +1,9 @@
 # Notebook and voice commands
 
 Everything said through the pendant, Nabu or PineSpeak is kept in one searchable notebook on Spark.
-Open it from the PineLink tray icon (**Notebook...**), or at `http://10.89.1.246:8179/notebook` with a PineSpeak token.
+Press the pendant's button three times, or triple-press Nabu, and it opens on the PC you used last. You can also open it from the PineLink tray icon (**Notebook...**), or at `http://10.89.1.246:8179/notebook` with a PineSpeak token.
+
+The pendant needs firmware 1.0.4 for the third press, and only reports it while idle and in Bluetooth range. Its first two presses open Clipboard History, which closes again when the notebook opens. Double-pressing Nabu switches dictation mode on and off. The PineVoice speaker cannot do this: its firmware reports only the first press.
 
 ## Using the window
 
@@ -53,5 +55,6 @@ Under `/api/v1/pinespeak`; reading needs `read`, changing needs `write`.
 - `GET /notebook/projects`, `/notebook/days`, `/notebook/pages`, `/notebook/pages/{id}`, `/notebook/export` (Markdown); `POST /notebook/pages`, `/notebook/pages/{id}`
 - `GET /commands`, `/commands/runs`, `/commands/targets/{id}/tools`; `POST /commands`, `/commands/preview`, `/commands/{id}`, `/commands/{id}/delete`
 - MCP: `pinespeak_search_notebook`, `pinespeak_list_voice_commands`, `pinespeak_list_command_runs` (all read-only)
+- `POST /nabu/notebook` (write and device) opens the notebook on the active PC
 
 Browser check: `python scripts/notebook_smoke.py` (needs Playwright; uses a temporary library).

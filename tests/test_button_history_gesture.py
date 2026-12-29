@@ -274,3 +274,40 @@ def test_held_event_request_returns_gesture_immediately_and_rechecks_ownership(t
             await link.close()
             await live.close()
     asyncio.run(scenario())
+
+
+def test_third_press_is_journaled_only_when_idle():
+    owner, device = observer_fixture()
+    raw = {"event": "button", "status": "triple_click"}
+    device.event_callback(RAW)
+    device.event_callback(raw)
+    device.event_callback(raw)  # the same press reported twice
+    assert [e["type"] for e in owner.snapshot()["events"]] == ["button.double_tap", "button.triple_tap"]
+    owner.state = "RECORDING"
+    owner.clock = lambda: 2000.0
+    device.event_callback(raw)
+    assert len(owner.snapshot()["events"]) == 2
+
+
+@pytest.mark.parametrize("armed", [True, False])
+def test_third_press_opens_the_notebook_once_with_or_without_live_link(tmp_path, armed):
+    async def scenario():
+        link, live, owner, device, calls, store = await setup(tmp_path)
+        asked = []
+        link.on_notebook = lambda source, gesture: asked.append((source, gesture))
+        try:
+            lease = await link.start("pinebox", "history-test-computer")
+            look = lambda: link.poll(link.current)
+            if not armed:
+                await link.stop(lease["id"], "pinebox")
+                look = lambda: link.poll_history_wake("pinebox", "history-test-computer", "fresh-desktop-process-one")
+            await look()
+            device.event_callback(RAW)
+            device.event_callback({"event": "button", "status": "triple_click"})
+            await look()
+            await look()
+            assert asked == [("pendant", owner.boot_id + ":2")]
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())

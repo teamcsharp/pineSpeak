@@ -26,6 +26,7 @@ class ExternalDictationRouter:
     FALLBACK_AGE_SECONDS = 1.5
     # PineLink asks about 25 times a second in dictation mode.
     READY_POLL_SECONDS = 3.0
+    NOTEBOOK_SECONDS = 5.0
 
     def __init__(self, store) -> None:
         self.store = store
@@ -47,6 +48,9 @@ class ExternalDictationRouter:
         self.activity: dict[str, Any] = {"seq": 0, "phase": None, "at": 0.0}
         self._activity_turn = 0
         self._activity_done_turn = -1
+        # A triple press waiting for the active PC to open the notebook.
+        self._notebook: dict[str, Any] | None = None
+        self._notebook_seen: deque[str] = deque(maxlen=64)
         self._load_persisted_mode()
 
     def note_activity(self, phase: str, turn: int = 0) -> dict[str, Any]:
@@ -61,6 +65,29 @@ class ExternalDictationRouter:
             # Time based, so numbers keep rising across a restart.
             self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": phase, "at": now}
         return {"ok": True, "accepted": True}
+
+    def request_notebook(self, source: str, gesture_id: str | None = None) -> dict[str, Any]:
+        """Open the notebook on the active PC. The same gesture never opens it twice."""
+        with self._lock:
+            if gesture_id:
+                if gesture_id in self._notebook_seen:
+                    return {"ok": True, "accepted": False}
+                self._notebook_seen.append(gesture_id)
+            self._notebook = {"source": source, "at": time.time()}
+            return {"ok": True, "accepted": True, "target_pc": self.active_pc_name}
+
+    def _claim_notebook_locked(self, now: float, is_primary: bool, is_best: bool) -> dict[str, Any] | None:
+        asked = self._notebook
+        if asked is None:
+            return None
+        age = now - asked["at"]
+        if age > self.NOTEBOOK_SECONDS:
+            self._notebook = None  # nobody was there; opening it later would be a surprise
+            return None
+        if not (is_primary or (is_best and age >= self.FALLBACK_AGE_SECONDS)):
+            return None
+        self._notebook = None
+        return {"source": asked["source"]}
 
     def _load_persisted_mode(self) -> None:
         try:
@@ -354,6 +381,7 @@ class ExternalDictationRouter:
                 "next_cursor": self.cursor,
                 "server_time": now,
                 "items": claimed,
+                "notebook": self._claim_notebook_locked(now, is_primary, best_pc == client_hash),
                 # Only the PC that will receive the words shows the bubble.
                 "activity": {**self.activity, "age": round(now - self.activity["at"], 2)} if is_primary else None,
             }

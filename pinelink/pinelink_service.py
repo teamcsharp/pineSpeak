@@ -1476,7 +1476,7 @@ class PineLinkService:
         """24/7 Nabu Voice PE dictation receiver & active-PC text-box injector.
 
         Runs independently of PineBox Desktop and the Clip BLE pendant: whenever
-        the user triple-presses the desk Nabu into dictation mode and speaks,
+        the user double-presses the desk Nabu into dictation mode and speaks,
         Spark saves it to unified history and routes it to the active PC running
         PineLink for instantaneous formatted injection into the focused text box.
         """
@@ -1526,6 +1526,11 @@ class PineLinkService:
                     # An old step is not news: PineLink or this PC was away.
                     if activity.get("phase") and float(activity.get("age") or 0) < 5:
                         self.events.publish("nabu.activity", {"phase": str(activity["phase"])})
+
+                notebook = res.get("notebook")
+                if isinstance(notebook, dict):
+                    # The tray opens it; Pine Box closes the History the first two taps opened.
+                    self.events.publish("notebook.open", {"source": str(notebook.get("source") or "")})
 
                 next_cur = int(res.get("next_cursor") or 0)
                 if next_cur < self._ext_dictation_cursor:

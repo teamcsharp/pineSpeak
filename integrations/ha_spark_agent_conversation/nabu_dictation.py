@@ -1,4 +1,4 @@
-"""Nabu Voice PE triple-press PineLink dictation mode controller."""
+"""Nabu Voice PE double-press PineLink dictation mode controller."""
 from __future__ import annotations
 
 import asyncio
@@ -71,7 +71,8 @@ _ORIG_ABORT_PIPELINE = esphome_sat_mod.EsphomeAssistSatellite._abort_pipeline
 class NabuDictationController:
     """Switches the desk Nabu Voice PE between Assistant Mode and PineLink Dictation Mode.
 
-    - Triple-pressing the physical Nabu button toggles dictation mode on/off.
+    - Double-pressing the physical Nabu button toggles dictation mode on/off.
+    - Triple-pressing it opens the PineSpeak notebook on the active PC, in either mode.
     - While dictation mode is active:
       * Switches Voice PE finished-speaking detection to "relaxed" and doubles
         the VAD silence cutoff (min 2.0s, ~2.5s when relaxed) with gentler
@@ -305,7 +306,7 @@ class NabuDictationController:
             self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._handle_stop)
         )
         _LOGGER.info(
-            "Nabu triple-press dictation controller active (mode=%s)",
+            "Nabu button controller active (mode=%s)",
             "dictation" if self.enabled else "assistant",
         )
 
@@ -350,19 +351,38 @@ class NabuDictationController:
         if old_state is None or old_state.state == new_state.state:
             return
         event_type = new_state.attributes.get("event_type")
-        if event_type != "triple_press" or not self._is_new_press(new_state.state):
+        if event_type not in ("double_press", "triple_press") or not self._is_new_press(new_state.state):
             return
         self._press_handled = new_state.state
+        if event_type == "triple_press":
+            self.hass.async_create_task(self.async_open_notebook())
+            return
         now = time.monotonic()
         if now - self._last_toggle_mono < 0.8:
             return
         self._last_toggle_mono = now
         target = not self.enabled
         _LOGGER.info(
-            "Nabu triple_press detected -> switching to %s mode",
+            "Nabu double_press detected -> switching to %s mode",
             "dictation" if target else "assistant",
         )
         self.hass.async_create_task(self.async_set_mode(target, announce=True))
+
+    async def async_open_notebook(self) -> None:
+        """Ask PineSpeak to open the notebook on the PC in use."""
+        token = await self._async_read_token()
+        if not token:
+            return
+        try:
+            async with async_get_clientsession(self.hass).post(
+                f"{PINESPEAK_URL}/api/v1/pinespeak/nabu/notebook",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=4,
+            ) as resp:
+                if resp.status >= 300:
+                    _LOGGER.warning("PineSpeak nabu/notebook returned HTTP %s", resp.status)
+        except (ClientError, TimeoutError) as err:
+            _LOGGER.warning("Could not open the PineSpeak notebook: %s", err)
 
     @callback
     def report_activity(self, phase: str) -> None:

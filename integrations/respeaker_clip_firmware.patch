@@ -42,17 +42,17 @@ index a6de192..fefa335 100644
  
  config CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC
 diff --git a/applications/clip/VERSION b/applications/clip/VERSION
-index b52a931..43e141c 100644
+index b52a931..343c6ff 100644
 --- a/applications/clip/VERSION
 +++ b/applications/clip/VERSION
 @@ -1,4 +1,4 @@
  VERSION_MAJOR = 1
  VERSION_MINOR = 0
 -PATCHLEVEL = 0
-+PATCHLEVEL = 3
++PATCHLEVEL = 4
  VERSION_TWEAK = 0
 diff --git a/applications/clip/include/ble.h b/applications/clip/include/ble.h
-index d9259e2..fc3e447 100644
+index d9259e2..59721c6 100644
 --- a/applications/clip/include/ble.h
 +++ b/applications/clip/include/ble.h
 @@ -104,6 +104,12 @@ int ble_send_stream_data(const uint8_t *data, uint16_t len);
@@ -63,25 +63,26 @@ index d9259e2..fc3e447 100644
 +uint32_t ble_connection_epoch(void);
 +
 +/** Send a fresh idle gesture on this exact connection generation only. */
-+int ble_notify_button_double_click(uint32_t expected_epoch, uint32_t posted_at_ms);
++int ble_notify_button_clicks(bool triple, uint32_t expected_epoch, uint32_t posted_at_ms);
 +
  /**
   * @brief Check if BLE notify is enabled
   *
 diff --git a/applications/clip/include/clip_event.h b/applications/clip/include/clip_event.h
-index d2d4ba6..106e750 100644
+index d2d4ba6..dd1251b 100644
 --- a/applications/clip/include/clip_event.h
 +++ b/applications/clip/include/clip_event.h
-@@ -33,6 +33,7 @@ enum clip_event {
+@@ -33,6 +33,8 @@ enum clip_event {
      CLIP_EVENT_USB_CONNECTED,
      CLIP_EVENT_OTA_START,
      CLIP_EVENT_OTA_DONE,
 +    CLIP_EVENT_BUTTON_DOUBLE_CLICK, /* Idle host shortcut; no state change. */
++    CLIP_EVENT_BUTTON_TRIPLE_CLICK, /* Same, for a third press. */
      CLIP_EVENT_COUNT,
  };
  
 diff --git a/applications/clip/include/display.h b/applications/clip/include/display.h
-index 5dc9342..cfbb3a6 100644
+index 5dc9342..0f2f9ae 100644
 --- a/applications/clip/include/display.h
 +++ b/applications/clip/include/display.h
 @@ -29,9 +29,8 @@ enum ui_state {
@@ -96,7 +97,7 @@ index 5dc9342..cfbb3a6 100644
  	UI_STATE_PAUSED,               /**< Paused recording */
  	UI_STATE_POWER_OFF,            /**< Power-off confirmation */
  	UI_STATE_USB_CONNECTED,        /**< USB plugged in */
-@@ -78,9 +77,21 @@ enum ui_event {
+@@ -78,9 +77,22 @@ enum ui_event {
  	UI_EVENT_USB_BLOCKED,          /**< USB MSC active, cannot record */
  	UI_EVENT_WIFI_ON,              /**< WiFi AP or STA came up */
  	UI_EVENT_WIFI_OFF,             /**< WiFi AP or STA went down */
@@ -113,12 +114,13 @@ index 5dc9342..cfbb3a6 100644
 +	GLYPHY_TASK_READING,           /**< The host is transcribing */
 +	GLYPHY_TASK_TYPED,             /**< The words reached the text box */
 +	GLYPHY_TASK_HISTORY,           /**< Double-tap: clipboard history */
++	GLYPHY_TASK_NOTEBOOK,          /**< Triple-tap: the notebook */
 +};
 +
  /* =============================================================================
   * Display Status Structure
   * ============================================================================= */
-@@ -230,4 +241,9 @@ void display_notify_wifi(bool on);
+@@ -230,4 +242,9 @@ void display_notify_wifi(bool on);
   */
  void display_notify_usb_mode(bool on);
  
@@ -248,7 +250,7 @@ index 12a237d..fe6a171 100644
               */
              if (ble_is_audio_vis_subscribed() ||
 diff --git a/applications/clip/src/ble.c b/applications/clip/src/ble.c
-index 3436e6a..f9370d1 100644
+index 3436e6a..473c5f4 100644
 --- a/applications/clip/src/ble.c
 +++ b/applications/clip/src/ble.c
 @@ -26,6 +26,10 @@
@@ -287,13 +289,15 @@ index 3436e6a..f9370d1 100644
          ble_ctx.notify_enabled = false;
          ble_ctx.file_data_notify_enabled = false;
          ble_ctx.audio_vis_notify_enabled = false;
-@@ -963,6 +974,48 @@ int ble_send(const uint8_t *data, uint16_t len)
+@@ -963,6 +974,50 @@ int ble_send(const uint8_t *data, uint16_t len)
      return 0;
  }
  
-+int ble_notify_button_double_click(uint32_t expected_epoch, uint32_t posted_at_ms)
++int ble_notify_button_clicks(bool triple, uint32_t expected_epoch, uint32_t posted_at_ms)
 +{
-+    static const char event[] = "{\"event\":\"button\",\"status\":\"double_click\"}";
++    const char *event = triple ? "{\"event\":\"button\",\"status\":\"triple_click\"}"
++                               : "{\"event\":\"button\",\"status\":\"double_click\"}";
++    const size_t event_len = strlen(event);
 +    struct bt_conn *conn = NULL;
 +    int err = 0;
 +
@@ -311,14 +315,14 @@ index 3436e6a..f9370d1 100644
 +
 +    uint16_t max_len = bt_gatt_get_mtu(conn) - 3;
 +    atomic_inc(&g_replies_waiting);
-+    for (size_t offset = 0; offset < sizeof(event) - 1;) {
++    for (size_t offset = 0; offset < event_len;) {
 +        if ((uint32_t)atomic_get(&connection_epoch) != expected_epoch ||
 +            !ble_ctx.notify_enabled ||
 +            (uint32_t)(k_uptime_get_32() - posted_at_ms) > 1000U) {
 +            err = -ECANCELED;
 +            break;
 +        }
-+        size_t len = MIN(sizeof(event) - 1 - offset, max_len);
++        size_t len = MIN(event_len - offset, max_len);
 +        err = bt_gatt_notify(conn, &clip_svc.attrs[4], event + offset, len);
 +        if (err != 0) {
 +            break;
@@ -336,7 +340,7 @@ index 3436e6a..f9370d1 100644
  int ble_notify_state_change(const char *state, const char *session_id, int duration)
  {
      char buf[128];
-@@ -1107,6 +1160,11 @@ int ble_send_stream_data(const uint8_t *data, uint16_t len)
+@@ -1107,6 +1162,11 @@ int ble_send_stream_data(const uint8_t *data, uint16_t len)
      return bt_gatt_notify(ble_ctx.conn, &clip_svc.attrs[7], data, len);
  }
  
@@ -349,7 +353,7 @@ index 3436e6a..f9370d1 100644
  {
      return ble_ctx.conn != NULL;
 diff --git a/applications/clip/src/button.c b/applications/clip/src/button.c
-index d4cc793..4ff023b 100644
+index d4cc793..9744654 100644
 --- a/applications/clip/src/button.c
 +++ b/applications/clip/src/button.c
 @@ -11,6 +11,7 @@
@@ -360,7 +364,36 @@ index d4cc793..4ff023b 100644
  #include "clip_event.h"
  #include "battery.h"
  #include "display.h"
-@@ -193,6 +194,11 @@ static void button_event_callback(const struct device *dev, enum button_action a
+@@ -38,6 +39,12 @@ static atomic_t recording_stopped = ATOMIC_INIT(0);
+  * before ship mode cut power. Cleared only by reboot. */
+ static atomic_t shutdown_lockout = ATOMIC_INIT(0);
+ 
++/* From the second release to the driver reporting the third press, which it
++ * holds for its own 200 ms double-click window. Button thread only. */
++#define TRIPLE_CLICK_WINDOW_MS 750
++static bool idle_double_click_pending;
++static uint32_t idle_double_click_ms;
++
+ static void button_event_callback(const struct device *dev, enum button_action action)
+ {
+     ARG_UNUSED(dev);
+@@ -80,10 +87,15 @@ static void button_event_callback(const struct device *dev, enum button_action a
+     case BUTTON_SINGLE_CLICK:
+         if (state == CLIP_STATE_RECORDING || state == CLIP_STATE_PAUSED) {
+             clip_post_event(CLIP_EVENT_MARK);  /* MARK event handler vibrates */
++        } else if (state == CLIP_STATE_IDLE && idle_double_click_pending &&
++                   (uint32_t)(k_uptime_get_32() - idle_double_click_ms) <= TRIPLE_CLICK_WINDOW_MS) {
++            /* The driver reports a triple press as a double and a single. */
++            clip_post_event(CLIP_EVENT_BUTTON_TRIPLE_CLICK);
+         } else if (state == CLIP_STATE_IDLE || state == CLIP_STATE_ERROR
+                    || state == CLIP_STATE_WIFI_SYNC) {
+             clip_post_event(CLIP_EVENT_STATUS_SHOW);
+         }
++        idle_double_click_pending = false;
+         break;
+ 
+     case BUTTON_LONG_PRESS:
+@@ -193,6 +205,13 @@ static void button_event_callback(const struct device *dev, enum button_action a
              clip_post_event(CLIP_EVENT_PAUSE);
          } else if (state == CLIP_STATE_PAUSED) {
              clip_post_event(CLIP_EVENT_RESUME);
@@ -369,18 +402,21 @@ index d4cc793..4ff023b 100644
 +            /* Notify the paired host without blocking the button poll thread.
 +             * Offline gestures are deliberately not saved for later replay. */
 +            clip_post_event(CLIP_EVENT_BUTTON_DOUBLE_CLICK);
++            idle_double_click_pending = true;
++            idle_double_click_ms = k_uptime_get_32();
          }
          break;
  
 diff --git a/applications/clip/src/clip_event.c b/applications/clip/src/clip_event.c
-index 220dbc8..4ac6342 100644
+index 220dbc8..eff142a 100644
 --- a/applications/clip/src/clip_event.c
 +++ b/applications/clip/src/clip_event.c
-@@ -59,13 +59,15 @@ LOG_MODULE_REGISTER(clip_event, LOG_LEVEL_WRN); /* chatty event-flow logs */
+@@ -59,13 +59,17 @@ LOG_MODULE_REGISTER(clip_event, LOG_LEVEL_WRN); /* chatty event-flow logs */
   * session ended through WIFI_OFF -> IDLE and the device then sat in IDLE
   * with the pipeline still paused (button START answered -EBUSY, STOP is
   * invalid in IDLE) until an AT+STOP force-stop or a reboot.
-+ * BUTTON_DOUBLE_CLICK is an idle-only host shortcut (implicit zero elsewhere).
++ * BUTTON_DOUBLE_CLICK and BUTTON_TRIPLE_CLICK are idle-only host shortcuts
++ * (implicit zero elsewhere).
   */
  static const uint8_t transition_table[CLIP_STATE_OTA + 1][CLIP_EVENT_COUNT] = {
      /* UNINITIALIZED */ { 0, 0, 0, 0, 0, 0, 0, TRANS_SAME, TRANS_SAME, 0,    0,    0,    0 },
@@ -389,11 +425,12 @@ index 220dbc8..4ac6342 100644
                           TRANS_SAME, TRANS_SAME, TRANS_SAME,
 -                         TRANS_SAME, TRANS_SAME, TRANS_SAME },
 +                         TRANS_SAME, TRANS_SAME, TRANS_SAME,
-+                         [CLIP_EVENT_BUTTON_DOUBLE_CLICK] = TRANS_SAME },
++                         [CLIP_EVENT_BUTTON_DOUBLE_CLICK] = TRANS_SAME,
++                         [CLIP_EVENT_BUTTON_TRIPLE_CLICK] = TRANS_SAME },
      /* RECORDING     */ { 0, CLIP_STATE_IDLE, CLIP_STATE_PAUSED, 0,
                           TRANS_SAME, 0, 0,
                           TRANS_SAME, TRANS_SAME, 0,
-@@ -99,6 +101,8 @@ static const uint8_t transition_table[CLIP_STATE_OTA + 1][CLIP_EVENT_COUNT] = {
+@@ -99,6 +103,8 @@ static const uint8_t transition_table[CLIP_STATE_OTA + 1][CLIP_EVENT_COUNT] = {
  
  struct clip_event_item {
      enum clip_event event;
@@ -402,7 +439,7 @@ index 220dbc8..4ac6342 100644
      bool start_rtc;
      int start_transport;
      struct k_sem *done_sem;
-@@ -558,6 +562,8 @@ static int post_event_async(enum clip_event event, bool start_rtc)
+@@ -558,6 +564,8 @@ static int post_event_async(enum clip_event event, bool start_rtc)
  {
      struct clip_event_item item = {
          .event = event,
@@ -411,7 +448,7 @@ index 220dbc8..4ac6342 100644
          .start_rtc = start_rtc,
          .start_transport = TRANSPORT_TYPE_BLE,
      };
-@@ -581,6 +587,8 @@ static int post_event_sync(enum clip_event event, bool start_rtc,
+@@ -581,6 +589,8 @@ static int post_event_sync(enum clip_event event, bool start_rtc,
  
      struct clip_event_item item = {
          .event = event,
@@ -420,14 +457,16 @@ index 220dbc8..4ac6342 100644
          .start_rtc = start_rtc,
          .start_transport = start_transport,
          .done_sem = &sem,
-@@ -655,6 +663,20 @@ void clip_event_process(void)
+@@ -655,6 +665,22 @@ void clip_event_process(void)
              goto notify;
          }
  
 +        /* A host shortcut is a live gesture, never a durable device action.
 +         * Drop it after a busy dispatcher, reconnect, update or data reset.
 +         * Unsigned subtraction also handles the 32-bit uptime wrap. */
-+        if (item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK &&
++        const bool host_shortcut = item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK ||
++                                   item.event == CLIP_EVENT_BUTTON_TRIPLE_CLICK;
++        if (host_shortcut &&
 +            ((uint32_t)(k_uptime_get_32() - item.posted_at_ms) > 1000U ||
 +             item.ble_epoch != ble_connection_epoch() ||
 +             !ble_is_connected() || !ble_is_notify_enabled() ||
@@ -441,17 +480,19 @@ index 220dbc8..4ac6342 100644
          /* The START mode and transport are carried by this queue item, so
           * concurrent producers cannot redirect one another's request. */
          current_start_rtc = item.event == CLIP_EVENT_START && item.start_rtc;
-@@ -745,7 +767,16 @@ void clip_event_process(void)
+@@ -745,7 +771,18 @@ void clip_event_process(void)
          enum clip_state new_state = (next == TRANS_SAME) ? current
                                                           : (enum clip_state)next;
  
 -        enum clip_event_result result = execute_transition(item.event, current, new_state);
 +        enum clip_event_result result;
-+        if (item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK) {
-+            result = ble_notify_button_double_click(item.ble_epoch, item.posted_at_ms) == 0
++        if (host_shortcut) {
++            const bool triple = item.event == CLIP_EVENT_BUTTON_TRIPLE_CLICK;
++
++            result = ble_notify_button_clicks(triple, item.ble_epoch, item.posted_at_ms) == 0
 +                ? CLIP_EVENT_OK : CLIP_EVENT_ERROR;
 +            if (result == CLIP_EVENT_OK) {
-+                display_show_task(GLYPHY_TASK_HISTORY);
++                display_show_task(triple ? GLYPHY_TASK_NOTEBOOK : GLYPHY_TASK_HISTORY);
 +            }
 +        } else {
 +            result = execute_transition(item.event, current, new_state);
@@ -460,7 +501,7 @@ index 220dbc8..4ac6342 100644
          if (result == CLIP_EVENT_OK && next != TRANS_SAME) {
              /* Sanity check: warn if state leaves RECORDING while audio active */
 diff --git a/applications/clip/src/display.c b/applications/clip/src/display.c
-index 2cd4bc6..d8bf36a 100644
+index 2cd4bc6..b7a954a 100644
 --- a/applications/clip/src/display.c
 +++ b/applications/clip/src/display.c
 @@ -10,9 +10,10 @@
@@ -851,7 +892,7 @@ index 2cd4bc6..d8bf36a 100644
  /* =============================================================================
   * Display Flush
   * ============================================================================= */
-@@ -516,88 +250,136 @@ static void flush_display(void)
+@@ -516,88 +250,139 @@ static void flush_display(void)
  	display_write(display_dev, 0, 0, &desc, display_buffer);
  }
  
@@ -987,19 +1028,22 @@ index 2cd4bc6..d8bf36a 100644
 +	case GLYPHY_TASK_HISTORY:
 +		glyphy_show(GLY_TASK, GLYPHY_ROLLING, "History", GLYPHY_NOTE_MS);
 +		break;
++	case GLYPHY_TASK_NOTEBOOK:
++		glyphy_show(GLY_TASK, GLYPHY_PLEASED, "Notebook", GLYPHY_NOTE_MS);
++		break;
 +	default:
 +		break;
  	}
 +}
-+
-+static void glyphy_show_emotion(void)
-+{
-+	uint8_t pick = (uint8_t)(sys_rand32_get() % GLYPHY_EMOTIONS);
  
 -	/* Draw empty battery outline */
 -	const uint8_t *outline = icon_get_bitmap(ICON_BATTERY_LOW, NULL, NULL);
 -	if (outline) {
 -		icon_draw_bitmap(buf, x, y, outline, ICON_WIDTH, ICON_HEIGHT);
++static void glyphy_show_emotion(void)
++{
++	uint8_t pick = (uint8_t)(sys_rand32_get() % GLYPHY_EMOTIONS);
++
 +	if (pick == g_last_emotion) {
 +		pick = (pick + 1U) % GLYPHY_EMOTIONS;
  	}
@@ -1048,7 +1092,7 @@ index 2cd4bc6..d8bf36a 100644
  /* Full-screen 88x48 low battery icon (Vertical MSB First, 88 cols x 6 bytes/col) */
  #define LOWBAT_WIDTH  88
  #define LOWBAT_HEIGHT 48
-@@ -709,26 +491,18 @@ static int status_icon_x(icon_id_t id)
+@@ -709,26 +494,18 @@ static int status_icon_x(icon_id_t id)
  	}
  }
  
@@ -1083,7 +1127,7 @@ index 2cd4bc6..d8bf36a 100644
  
  	/* Status icon at the right end.
  	 * Query live USB-drive and Wi-Fi state so the mode icon updates
-@@ -742,27 +516,34 @@ static void render_status_bar(uint8_t *buf)
+@@ -742,27 +519,34 @@ static void render_status_bar(uint8_t *buf)
  	bool wifi_sta = wifi_is_sta_mode();
  	icon_id_t icon_id;
  
@@ -1129,7 +1173,7 @@ index 2cd4bc6..d8bf36a 100644
  				 bitmap, ICON_WIDTH, ICON_HEIGHT);
  	}
  }
-@@ -1089,13 +870,9 @@ static void set_ui_state(enum ui_state new_state)
+@@ -1089,13 +873,9 @@ static void set_ui_state(enum ui_state new_state)
  		k_work_cancel_delayable(&display_anim_work);
  
  		g_ui_state = new_state;
@@ -1144,7 +1188,7 @@ index 2cd4bc6..d8bf36a 100644
  			g_rec_wave_start_ms = k_uptime_get();
  		}
  
-@@ -1111,32 +888,58 @@ static void handle_event(enum ui_event event)
+@@ -1111,18 +891,42 @@ static void handle_event(enum ui_event event)
  	switch (event) {
  	case UI_EVENT_REC_START:
  		g_recording = true;
@@ -1165,8 +1209,8 @@ index 2cd4bc6..d8bf36a 100644
 -		set_ui_state(UI_STATE_STATUS_BAR);
 -		k_work_schedule(&display_timeout_work, K_MSEC(DISPLAY_STATUS_TIMEOUT_MS));
 +		glyphy_show_emotion();
- 		break;
- 
++		break;
++
 +	case UI_EVENT_SYNC:
 +		if (g_status.transferring && !g_recording && !g_ota_active &&
 +		    (g_ui_state == UI_STATE_OFF || g_ui_state == UI_STATE_STATUS_BAR)) {
@@ -1188,12 +1232,12 @@ index 2cd4bc6..d8bf36a 100644
 +			   g_ui_state == UI_STATE_STATUS_BAR) {
 +			glyphy_show_task(task);
 +		}
-+		break;
+ 		break;
 +	}
-+
+ 
  	case UI_EVENT_REC_PAUSE:
  		set_ui_state(UI_STATE_PAUSED);
- 		break;
+@@ -1130,13 +934,15 @@ static void handle_event(enum ui_event event)
  
  	case UI_EVENT_REC_RESUME:
  		if (g_recording) {
@@ -1212,7 +1256,7 @@ index 2cd4bc6..d8bf36a 100644
  		break;
  
  	case UI_EVENT_STATUS_SHOW:
-@@ -1268,21 +1071,12 @@ static void handle_event(enum ui_event event)
+@@ -1268,21 +1074,12 @@ static void handle_event(enum ui_event event)
  				k_work_schedule(&display_timeout_work,
  						K_MSEC(DISPLAY_PAIRING_GUIDE_TIMEOUT_MS));
  			}
@@ -1235,7 +1279,7 @@ index 2cd4bc6..d8bf36a 100644
  			} else {
  				set_ui_state(UI_STATE_OFF);
  			}
-@@ -1369,7 +1163,7 @@ static void render_current_state(void)
+@@ -1369,7 +1166,7 @@ static void render_current_state(void)
  
  	case UI_STATE_STATUS_BAR: /* Status bar */
  		render_status_bar(display_buffer);
@@ -1244,7 +1288,7 @@ index 2cd4bc6..d8bf36a 100644
  		/* Check 3s timeout - transition to OFF or PAIRING_GUIDE */
  		if (k_uptime_get() - g_status_bar_start_ms >= DISPLAY_STATUS_TIMEOUT_MS) {
  			if (ble_is_bonded()) {
-@@ -1382,66 +1176,29 @@ static void render_current_state(void)
+@@ -1382,66 +1179,29 @@ static void render_current_state(void)
  		}
  		break;
  
@@ -1329,7 +1373,7 @@ index 2cd4bc6..d8bf36a 100644
  		break;
  
  	case UI_STATE_PAUSED: /* Paused */
-@@ -1459,18 +1216,10 @@ static void render_current_state(void)
+@@ -1459,18 +1219,10 @@ static void render_current_state(void)
  		flush_display();
  		break;
  
@@ -1351,7 +1395,7 @@ index 2cd4bc6..d8bf36a 100644
  
  	case UI_STATE_OTA: /* OTA update */
  	{
-@@ -1592,9 +1341,12 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
+@@ -1592,9 +1344,12 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
  	while (true) {
  		k_timeout_t wait;
  		if (g_ui_state == UI_STATE_REC_WAVE) {
@@ -1367,7 +1411,7 @@ index 2cd4bc6..d8bf36a 100644
  			wait = K_SECONDS(1);
  		} else {
  			wait = K_FOREVER;
-@@ -1622,7 +1374,9 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
+@@ -1622,7 +1377,9 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
  
  		/* Start/stop animation work */
  		if (g_ui_state == UI_STATE_REC_WAVE) {
@@ -1378,7 +1422,7 @@ index 2cd4bc6..d8bf36a 100644
  		} else {
  			k_work_cancel_delayable(&display_anim_work);
  		}
-@@ -1673,6 +1427,12 @@ int display_post_event(enum ui_event event)
+@@ -1673,6 +1430,12 @@ int display_post_event(enum ui_event event)
  	return k_msgq_put(&display_event_queue, &event, K_NO_WAIT);
  }
  
@@ -1391,7 +1435,7 @@ index 2cd4bc6..d8bf36a 100644
  int display_update_status(const struct display_status *status)
  {
  	if (!status) {
-@@ -1743,9 +1503,11 @@ void display_set_transferring(bool transferring)
+@@ -1743,9 +1506,11 @@ void display_set_transferring(bool transferring)
  		g_has_untransferred = storage_has_unsynced_sessions();
  	}
  
@@ -1406,7 +1450,7 @@ index 2cd4bc6..d8bf36a 100644
  		display_post_event(UI_EVENT_STATUS_REFRESH);
  	}
  }
-@@ -1951,17 +1713,6 @@ static void draw_char_8x16(uint8_t *buf, char c, int x, int y)
+@@ -1951,17 +1716,6 @@ static void draw_char_8x16(uint8_t *buf, char c, int x, int y)
  	}
  }
  
@@ -1755,82 +1799,3 @@ index 8fa0e25..4efbbb8 100644
                      /* File closed signal received, check if it's our file */
                      if (fs_stat(filepath, &entry) == 0) {
                          LOG_INF("File ready: %s", current_transfer.current_file);
-diff --git a/docs/guide/buttons-and-display.md b/docs/guide/buttons-and-display.md
-index 2e4b837..a3739cb 100644
---- a/docs/guide/buttons-and-display.md
-+++ b/docs/guide/buttons-and-display.md
-@@ -59,10 +59,13 @@ base and try again.
- 
- | Screen | Meaning |
- |--------|---------|
--| **Status bar** | Battery percentage and battery icon (with a lightning bolt while charging), plus a symbol on the right for what is going on: **USB drive mode** (USB trident, when `AT+USB=on` is active), **Wi-Fi router mode** (standard Wi-Fi fan), **Wi-Fi access-point mode** (hotspot rings), a transfer in progress, recordings that have not been synced yet, or Bluetooth connected. Active USB drive and Wi-Fi icons take priority over idle Bluetooth and unsynced indicators so you can see immediately which mode is blocking recording. It disappears after about ten seconds — after three when a paired phone/computer connects, Wi-Fi comes up, or USB drive mode turns on while the screen was off. |
--| **Recording** | A row of rounded bars that stretch and shrink with your voice for the first ten seconds, then a single still dot for as long as the recording runs. |
--| **Paused** | The pause symbol with the elapsed time (`12:34`), standing still. |
--| **USB connected** | A cable icon for three seconds when the charger or a computer is plugged in, then the status bar with the charging symbol. |
-+| **Idle screen** | Glyphy is the battery: he fills up to the charge level, with the percentage beside him. He smiles when full, frowns at 20 % or less, winks now and then, and keeps his eyes closed while no phone or computer is connected. While charging the level keeps rising and a bolt is shown. An up arrow means recordings are not synced yet. The USB trident, Wi-Fi fan or access-point rings take that place while they block recording. It disappears after about ten seconds — after three when a paired phone/computer connects, Wi-Fi comes up, or USB drive mode turns on while the screen was off. |
-+| **Syncing** | Glyphy leans in from the side and winks, then *Synced*. This also lights a dark screen. A transfer during a recording leaves the recording screen alone. |
-+| **Recording** | Glyphy listens: his mouth and the bars beside him follow your voice for the whole recording. After ten seconds he moves a little more calmly to save battery. A bookmark shows *Marked* with a smile. |
-+| **Recording finished** | Glyphy with a random emotion (never the same one twice in a row), then *Sync* while audio is still being transferred, then the idle screen. |
-+| **Tasks** | Glyphy with *Reading* while the host transcribes, *Typed* when the words arrived, and *History* after a double-tap. A new recording always takes over the screen. |
-+| **Paused** | Glyphy asleep, with the elapsed time (`Paused 12:34`). |
-+| **USB connected** | Glyphy starts filling up when the charger or a computer is plugged in. |
- | **Pairing guide** | Shown when the device is on but not paired with a phone, so you can find it in the app. |
- | **Power-off screen** | The power symbol and *Power Off* — shown from about three seconds of holding; releasing here switches the device off. |
- | **Update progress** | A progress bar while a firmware update is being installed. |
-diff --git a/docs/protocol/at-commands.md b/docs/protocol/at-commands.md
-index 292082e..d8ae20c 100644
---- a/docs/protocol/at-commands.md
-+++ b/docs/protocol/at-commands.md
-@@ -1054,6 +1054,12 @@ Both presets are mono, and the encoder always builds with `CONFIG_CLIP_ENHANCED_
- - `{"ok":false,"msg":"Missing mode value"}` (bare `AT+MODE=`)
- - `{"ok":false,"msg":"Mode must be normal or enhanced"}`
- 
-+### AT+GLYPHY - Show a Host Task
-+
-+`AT+GLYPHY=reading` or `AT+GLYPHY=typed` puts Glyphy on the screen with that
-+task (firmware 1.0.2). Accepted but not shown while recording, updating, or
-+while an error or the power-off screen is up.
-+
- ### AT+BRIGHTNESS - OLED Brightness
- 
- Get or set the OLED display brightness (contrast). The value is saved to NVS and applied automatically on every boot.
-diff --git a/docs/protocol/events.md b/docs/protocol/events.md
-index a1bc178..42e54e8 100644
---- a/docs/protocol/events.md
-+++ b/docs/protocol/events.md
-@@ -281,7 +281,7 @@ The device has a single user button (GPIO1.15, active-low) with multi-level pres
- | Long Press | Hold ≥ 1s | While recording or paused: stop at once. While idle: one short vibration; the start waits for the release |
- | Long Press, next level | Still holding at about 3s | The power-off screen; ignored on USB power |
- | Release | Button released | While idle after the 1 s mark: start. On the power-off screen: switch off |
--| Double Click | Two quick presses (< 200 ms apart) | Pauses a recording; resumes a paused one |
-+| Double Click | Two quick presses (< 200 ms apart) | While idle and connected: notify the host; pauses a recording; resumes a paused one |
- 
- ### E.2 Single Click Behavior
- 
-@@ -323,3 +323,26 @@ Button actions that change state send unsolicited notifications:
- | Add bookmark | `{"event":"mark","session":"...","mark_count":N}` |
- | Double-click (pause) | `{"event":"state","state":"PAUSED",...}` |
- | Double-click (resume) | `{"event":"state","state":"RECORDING",...}` |
-+
-+### E.6 Idle Double-Click Host Shortcut
-+
-+The PineSpeak custom firmware adds an idle-only notification on the BLE
-+Response Send characteristic:
-+
-+```json
-+{"event":"button","status":"double_click"}
-+```
-+
-+It is sent only when IDLE with a connected, subscribed client. The button
-+thread queues the request without waiting for BLE. The main dispatcher drops
-+it if it is more than one second old, the BLE connection changed, the state
-+is no longer IDLE, or a reset/update/shutdown is in progress. There is no
-+recording, storage mutation, deferred offline delivery or retry. Existing
-+double-click pause/resume behavior during a recording stays unchanged.
-+
-+This event is a custom firmware capability, not something a host SDK update
-+can add to an already flashed device. Stock firmware without this event does
-+nothing on an idle double-click. A host must handle the event separately from
-+recording state changes and must not infer it from a quick start/stop pair.
-+PineSpeak uses it to open clipboard history on the computer holding the active
-+Live Link lease; opening history neither copies nor pastes automatically.
