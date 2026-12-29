@@ -686,11 +686,11 @@ def main():
             rows.nth(1).click()
             rows.nth(3).click(modifiers=["Shift"])
             assert page.locator("#doc .sec").count() == 3
-            # They run on, single-spaced and without headings, and are copied that way.
-            run = "\n".join(SAID[1:4])
+            # They run on without headings, one blank line apart, and are copied that way.
+            run = "\n\n".join(SAID[1:4])
             assert page.locator("#doc .head:visible").count() == 0
             boxes = page.locator("#doc .body").evaluate_all("all => all.map(n => n.getBoundingClientRect()).map(r => [r.top, r.bottom])")
-            assert all(abs(a[1] - b[0]) < 1 for a, b in zip(boxes, boxes[1:])), boxes
+            assert all(20 < b[0] - a[1] < 28 for a, b in zip(boxes, boxes[1:])), boxes
             if shots:
                 page.screenshot(path=shots[0].replace(".png", "-run.png"))
             page.click("#copyText")
@@ -708,11 +708,11 @@ def main():
             page.click("#copyRich")
             rich = "navigator.clipboard.read().then(i => i[0].getType('text/html')).then(b => b.text())"
             until(lambda: page.evaluate(rich).count("margin-bottom") >= 3, "formatted copy is single-spaced")
-            assert "<h2" not in page.evaluate(rich)
+            assert "<h2" not in page.evaluate(rich) and page.evaluate(rich).count("<br") == 2
             titles()
             assert page.locator("#doc .head:visible").count() == 3
             page.click("#copyText")
-            until(lambda: "\n\n" in clip(), "with titles")
+            until(lambda: clip() not in ("", run) and SAID[1] in clip(), "with titles")
             titles()
             rows.nth(3).click()
             assert page.locator("#doc .head:visible").count() == 1  # one page keeps its heading

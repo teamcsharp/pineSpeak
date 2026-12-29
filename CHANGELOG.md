@@ -12,7 +12,7 @@ Every request gets a short written title, made in the background by a small mode
 
 Playing a recording slides a media player down over the page: pictures of what the recording is about, its title, when and on which device it was said, which computer transcribed it, previous / play / next, a sound meter and a position slider.
 
-Several selected requests open as one run of single-spaced text without headings, ready to copy.
+Several selected requests open as one run of text without headings, one blank line apart, ready to copy.
 
 The Notebook window reopens at the same screen, position and size as when it was closed.
 
