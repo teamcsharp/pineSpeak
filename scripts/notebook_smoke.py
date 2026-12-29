@@ -612,6 +612,18 @@ def quick_board(browser, port, root, shots, problems):
     until(lambda: rows.count() == 4 and "8 files" in page.locator("#doc .file").inner_text(), "folder kept as one")
     page.get_by_label("Show what is in DocBox kit").click()
     until(lambda: "songs/6.mp3" in page.locator("#doc .inside").inner_text(), "its files listed")
+    # The copy icon marks what came through the board; it lists all of it, and goes back.
+    page.locator("#views .row", has_text="All requests").click()
+    until(lambda: rows.count() > 4, "everything")
+    many, marked = rows.count(), page.locator("#rows .do.copied")
+    assert marked.count() == 4 and rows.filter(has_text="DocBox menu").locator(".copied").count() == 0
+    if shots:
+        page.mouse.move(900, 500)
+        page.screenshot(path=shots[0].replace(".png", "-signs.png"))
+    marked.last.click()
+    until(lambda: rows.count() == 4 and page.locator("#listTitle").inner_text() == "Quick Board", "only the board")
+    marked.first.click()
+    until(lambda: rows.count() == many and page.locator("#listTitle").inner_text() == "All requests", "back again")
     # What was dictated about it shows it at the bottom, with the words that say so.
     page.locator("#views .row", has_text="All requests").click()
     page.locator("#rows .row", has_text="DocBox menu").click()
@@ -676,6 +688,76 @@ def coming_home(page, store, shots):
         page.click("#logLast")
     with store.connection() as db:
         db.execute("DELETE FROM jobs")
+
+
+def turns_back(page, shots):
+    """Undo and redo, by button and key, across pages and for more than words."""
+    undo, redo, rows, body = page.locator("#undo"), page.locator("#redo"), page.locator("#rows .row"), page.locator("#doc .body")
+    said = lambda what: until(lambda: what in page.locator("#say").inner_text(), what)
+    rows.nth(0).click()
+    first = body.inner_text()
+    assert undo.is_disabled() and redo.is_disabled()
+    body.click()
+    page.keyboard.press("Control+End")
+    page.keyboard.type(" one")
+    assert undo.is_enabled()
+    page.wait_for_timeout(900)
+    page.keyboard.type(" two")
+    page.keyboard.press("Control+A")
+    page.click("#ribbon >> [aria-label^=Bold]")
+    until(lambda: page.evaluate("document.querySelector('#doc .body').querySelectorAll('b,strong,[style*=bold]').length") > 0, "bold")
+    undo.click()
+    until(lambda: page.evaluate("document.querySelector('#doc .body').querySelectorAll('b,strong,[style*=bold]').length") == 0 and body.inner_text().strip().endswith("one two"), "formatting undone")
+    page.keyboard.press("Control+Z")
+    until(lambda: body.inner_text().strip().endswith(" one"), "second words undone")
+    page.keyboard.type("!")  # the cursor is where the change was
+    assert body.inner_text().strip().endswith(" one!") and redo.is_disabled()
+    page.keyboard.press("Control+Z")
+    page.keyboard.press("Control+Z")
+    until(lambda: body.inner_text() == first, "all undone")
+    page.keyboard.press("Control+Y")
+    until(lambda: body.inner_text().strip().endswith(" one"), "one step forward")
+    # The title, and after opening another page.
+    page.locator("#doc .title").fill("Half a title")
+    undo.click()
+    assert page.locator("#doc .title").input_value() != "Half a title" and body.inner_text().strip().endswith(" one")
+    page.locator("#doc .title").fill("Loaves")
+    page.keyboard.press("Tab")
+    until(lambda: rows.filter(has_text="Loaves").count() == 1, "titled")
+    rows.nth(1).click()
+    until(lambda: page.locator("#doc .title").input_value() != "Loaves", "another page")
+    undo.click()
+    until(lambda: rows.filter(has_text="Loaves").count() == 0, "title undone")
+    undo.click()
+    until(lambda: page.locator("#doc .body").inner_text() == first, "its page came back with the words undone")
+    # Removing two entries is one step.
+    had = rows.count()
+    rows.nth(0).click()
+    rows.nth(1).click(modifiers=["Shift"])
+    page.evaluate("removePages()")
+    until(lambda: rows.count() == had - 2, "removed")
+    undo.click()
+    until(lambda: rows.count() == had and page.locator("#doc .sec").count() == 2, "both back")
+    redo.click()
+    until(lambda: rows.count() == had - 2, "removed again")
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Control+Z")
+    until(lambda: rows.count() == had, "back by key")
+    assert undo.is_disabled() and redo.is_enabled()
+    # Words changed somewhere else since are never overwritten.
+    rows.nth(0).click()
+    body.click()
+    page.keyboard.press("Control+End")
+    page.keyboard.type(" mine")
+    page.wait_for_timeout(1000)
+    page.evaluate("(async()=>{const id=[...selected][0];const i=await api(path(id),{page:'<p>From the other computer</p>'});items.set(id,i);show();})()")
+    until(lambda: "From the other" in body.inner_text(), "changed elsewhere")
+    undo.click()
+    said("changed somewhere else")
+    assert "From the other" in body.inner_text() and undo.is_disabled()
+    if shots:
+        page.keyboard.type("x")
+        page.screenshot(path=shots[0].replace(".png", "-undo.png"))
 
 
 def refreshes_itself(browser, port, app):
@@ -747,7 +829,7 @@ def refreshes_itself(browser, port, app):
     until(lambda: "Pendant" in deck.locator(".facts").inner_text(), "where it was said")
     page.locator("#doc .do.play").click()
     until(lambda: page.evaluate("!player.paused && meter.level() > 0.05"), "the meter moves")
-    assert deck.locator(".main").get_attribute("aria-label") == "Pause"
+    until(lambda: deck.locator(".main").get_attribute("aria-label") == "Pause", "shown as playing")
     page.wait_for_timeout(500)
     if SHOTS:
         page.screenshot(path=SHOTS[0].replace(".png", "-deck.png"))
@@ -841,6 +923,14 @@ def main():
                 return
             if "--ribbon" in sys.argv:
                 coming_home(page, store, shots)
+                if "--undo" in sys.argv:
+                    turns_back(page, shots)
+                    browser.close()
+                    server.should_exit = True
+                    thread.join(10)
+                    assert not problems, problems
+                    print("notebook undo passed")
+                    return
                 tag_icons(page, root, shots)
                 pendant_screen(page, root, shots)
                 page.locator("#rows .row").first.click()

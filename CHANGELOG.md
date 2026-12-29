@@ -14,6 +14,8 @@ Playing a recording slides a media player down over the page: pictures of what t
 
 Quick Board, at the bottom left of the Notebook, keeps anything pasted or dropped on it (links, text, pictures, films, folders, programs, any file up to 8 GB) as an entry that every computer can copy from. The files are also sorted by kind into the shared folder.
 
+Undo and redo buttons at the top right of the Notebook cover words, formatting, titles, tags, ideas, products and removing, across pages.
+
 A turning sync sign at the top of the Notebook shows recordings being copied from the pendant and written down when you come home, and then opens them.
 
 Pages list the Quick Board entries they mention, with the words that matched, which can be corrected.
