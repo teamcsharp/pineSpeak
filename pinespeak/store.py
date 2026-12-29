@@ -8,7 +8,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from . import archive,away as away_metadata
+from . import archive,board,away as away_metadata
 from .session_reference import describe as describe_reference, label_for, normalize as normalize_reference, validate_override
 
 ACTIVE = ("queued", "waiting_for_device", "awaiting_retry", "synchronizing", "preprocessing", "transcribing")
@@ -676,11 +676,14 @@ class Store:
                     db.execute("UPDATE dictation_traces SET transcript_preview=NULL WHERE recording_id=? OR session_id=?", (item_id, sid))
                     self.event(db, "recording.deleted", {"recording_id": item_id, "actor": actor})
                     result.update(recording_id=item_id, session_id=sid)
+            unused = board.remove_page(db, history_id) if page else []
             gone = page and archive.delete(db, history_id)
             if not row and not gone:
                 raise KeyError(history_id)
             if page and kind != "note":
                 db.execute("INSERT INTO prompt_erased(id,file,erased_at) VALUES(?,?,?)", (history_id, json.dumps(file) if file else None, now))
+        if data_dir:
+            board.discard(Path(data_dir) / "board", unused)
         if row and kind == "recording":
             result["files_left"] = item_id in self.clean_deleted(data_dir, recordings_dir, item_id)
         return result

@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import base64
 import collections
+import concurrent.futures
 import ctypes
 import ctypes.wintypes
 import hashlib
+import html
 import http.client
 import json
 import logging
 import os
 import queue
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -659,6 +662,37 @@ class SparkClient:
                     continue
         return 503, b"", "application/octet-stream"
 
+    def stream(self, method: str, route: str, body: Any = None, headers: dict[str, str] | None = None, timeout: float = 60.0):
+        """A request of any size on a connection of its own. Close the answer's `connection` when done."""
+        parsed = urllib.parse.urlsplit(self.base_url)
+        kind = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        conn = kind(parsed.hostname or "127.0.0.1", parsed.port, timeout=timeout, blocksize=1 << 20)
+        try:
+            conn.request(method, parsed.path.rstrip("/") + self.prefix + route, body=body,
+                         headers={**(headers or {}), "Authorization": f"Bearer {self.api_key}"})
+            resp = conn.getresponse()
+        except BaseException:
+            conn.close()
+            raise
+        resp.connection = conn
+        return resp
+
+    def download(self, route: str, path: Path) -> int:
+        """Save an answer of any size to a file. Returns the HTTP status."""
+        try:
+            resp = self.stream("GET", route)
+        except (http.client.HTTPException, OSError):
+            return 503
+        try:
+            if resp.status == 200:
+                with path.open("wb") as file:
+                    shutil.copyfileobj(resp, file, 1 << 20)
+            return resp.status
+        except http.client.HTTPException:
+            return 503
+        finally:
+            resp.connection.close()
+
     def post(self, route: str, body: dict[str, Any] | None = None, timeout: float = 8.0) -> tuple[int, dict[str, Any]]:
         return self.request("POST", route, body if body is not None else {}, timeout=timeout)
 
@@ -1110,6 +1144,256 @@ class CaptureMute:
 # Core PineLink Service Orchestrator
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# "Send to Pine": the right-click menus of Windows, Edge and Chrome
+# ---------------------------------------------------------------------------
+# The key gives the extension the same id on every PC, so that PineLink can tell it from web pages.
+EXTENSION_ORIGIN = "chrome-extension://lghcideemffpijofcmagbkjjlemgjgmk"
+_EXTENSION = {
+    "manifest.json": json.dumps({
+        "manifest_version": 3, "name": "Send to Pine", "version": "1.0", "description": "Right-click text, links, pictures, films or a page to put it on the PineSpeak Quick Board.",
+        "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs0r/QMBznHUhqLddKvWIRZmCKiU5MisulDL5UVbKs+WkDls/NJ0VklcQgtzO8FnE18b1O9cPbmuAUjYvQzdLezqXG9LK0ZWJ/HEaUMODZLLNsxASG+ySmpIHgFcNbskRgBcrDiR2qBSsLYQbRPImbf59G97HqRvL6MTdh+XJ/x+ss/tkQb1p2ZDTfPXwQ+NZXRaE1fxG1k1SPzQs2gRY4+hpeBaGBlMpbhF40LBPSPBZwcYfbbw8NL226Hm4pwLm3uZWj0aVfCFaQdbQP8j9qRY9HmeT29+5SKGPdH4rkHCmTNGoFmVqsNx3+nh8ZtY8JxxO5VKGgLLi9DN8NeIXFQIDAQAB",
+        "permissions": ["contextMenus"], "host_permissions": ["<all_urls>"], "background": {"service_worker": "send.js"}, "action": {"default_title": "Send this page to Pine"}}, indent=1),
+    "send.js": r'''// Everything goes to PineLink on this computer, which hands it to Spark.
+const PINE = 'http://127.0.0.1:8189/send';
+chrome.runtime.onInstalled.addListener(() => chrome.contextMenus.removeAll(() => {
+  chrome.contextMenus.create({id: 'send', title: 'Send to Pine', contexts: ['selection', 'link', 'image', 'video', 'audio', 'page']});
+  chrome.contextMenus.create({id: 'link', title: 'Send to Pine as a link', contexts: ['image', 'video', 'audio']});
+}));
+async function post(path, body, type) {
+  const r = await fetch(PINE + path, {method: 'POST', headers: {'Content-Type': type || 'application/json'}, body});
+  if (!r.ok) throw Error('PineLink answered ' + r.status);
+}
+function fileName(url, type) {
+  let name = '';
+  try { if (/^https?:/.test(url)) name = decodeURIComponent(new URL(url).pathname.split('/').pop()); } catch {}
+  const end = {'image/jpeg': 'jpg', 'image/svg+xml': 'svg', 'audio/mpeg': 'mp3', 'video/quicktime': 'mov'}[type] || (/^(image|video|audio)\\/([a-z0-9]+)/.exec(type) || [])[2] || '';
+  if (!/\\.[a-z0-9]{2,5}$/i.test(name)) name = (name || 'From the web') + (end ? '.' + end : '');
+  return name.slice(-200);
+}
+async function send(info, tab) {
+  const from = {from: info.frameUrl || info.pageUrl || tab?.url || '', from_title: tab?.title || ''};
+  const link = (url, title) => post('', JSON.stringify({url, title, ...(url === from.from ? {} : from)}));
+  if (info.mediaType && info.srcUrl) {
+    if (info.menuItemId === 'link' && /^https?:/.test(info.srcUrl)) return link(info.srcUrl, '');
+    if (info.menuItemId !== 'link' && !info.srcUrl.startsWith('blob:')) {
+      try {
+        const r = await fetch(info.srcUrl, {credentials: 'include'});
+        if (r.ok) { const b = await r.blob(); return await post('/file?' + new URLSearchParams({name: fileName(info.srcUrl, b.type.split(';')[0]), ...from}), b, 'application/octet-stream'); }
+      } catch (e) { console.warn(e); }
+    }
+    return link(from.from, from.from_title);  // a stream that is not a file: its page
+  }
+  if (info.selectionText) return post('', JSON.stringify({text: info.selectionText, ...from}));
+  if (info.linkUrl) return link(info.linkUrl, '');
+  return link(from.from, from.from_title);
+}
+function run(info, tab) {
+  send(info, tab).then(() => chrome.action.setBadgeText({text: ''}), e => {
+    console.error(e); chrome.action.setBadgeBackgroundColor({color: '#b3432f'}); chrome.action.setBadgeText({text: '!'}); chrome.action.setTitle({title: 'Not sent: is PineLink running?'});
+  });
+}
+chrome.contextMenus.onClicked.addListener(run);
+chrome.action.onClicked.addListener(tab => run({menuItemId: 'send', pageUrl: tab.url}, tab));
+'''.replace("\\\\", "\\"),
+}
+
+
+def write_extension(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, text in _EXTENSION.items():
+        if not (folder / name).is_file() or (folder / name).read_text(encoding="utf-8") != text:
+            (folder / name).write_text(text, encoding="utf-8")
+
+
+class BoardSender:
+    """Puts what was right-clicked on the Quick Board and tells the tray how it is going."""
+
+    TOGETHER = 0.7  # Windows starts one program per chosen file; those that arrive together are one entry
+    MOST = 20000
+
+    def __init__(self, spark: Any, publish: Any, wake: Any = lambda: None):
+        self.spark, self.publish, self.wake = spark, publish, wake
+        self._lock, self._waiting, self._timer = threading.Lock(), [], None
+
+    def paths(self, paths: list[str]) -> None:
+        with self._lock:
+            self._waiting += [Path(p) for p in paths]
+            if self._timer:
+                self._timer.cancel()
+            self._timer = threading.Timer(self.TOGETHER, self._flush)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _flush(self) -> None:
+        with self._lock:
+            paths, self._waiting, self._timer = list(dict.fromkeys(self._waiting)), [], None
+        if paths:
+            self._job(paths[0].name if len(paths) == 1 else f"{len(paths)} items", lambda key: self._files(key, paths))
+
+    def words(self, asked: dict[str, Any]) -> None:
+        def text(name: str, most: int = 2_000_000) -> str:
+            return str(asked.get(name) or "").strip()[:most]
+        said, url, title = text("text"), text("url", 8000), text("title", 200)
+        if not url and re.fullmatch(r"https?://\S+", said):
+            url = said
+        if not said and not url:
+            raise ValueError("There is nothing to send")
+        if url:
+            if not re.match(r"https?://", url, re.I):
+                raise ValueError("Only web links can be sent as links")
+            title = title or re.sub(r"^https?://(www\.)?", "", url)[:120]
+            page = f'<p><a href="{html.escape(url)}">{html.escape(url)}</a></p>'
+        else:
+            page = self.paragraphs(said)
+        page += self.source(asked)
+        self._job(title or said[:60], lambda key: self._page(page, title))
+
+    @staticmethod
+    def paragraphs(text: str) -> str:
+        return "".join("<p>" + html.escape(p).replace("\n", "<br>") + "</p>" for p in re.split(r"\n{2,}", text.replace("\r", "")) if p.strip())
+
+    @staticmethod
+    def source(asked: dict[str, Any]) -> str:
+        url = str(asked.get("from") or "")
+        if not re.match(r"https?://", url, re.I):
+            return ""
+        return f'<p>From <a href="{html.escape(url[:8000])}">{html.escape(str(asked.get("from_title") or url)[:200])}</a></p>'
+
+    def file(self, body: Any, length: int, name: str, asked: dict[str, Any]) -> dict[str, Any]:
+        """One file as it arrives from the browser."""
+        key = uuid.uuid4().hex
+        self.publish("send.started", {"key": key, "label": name})
+        try:
+            page = self._upload(body, length, name)
+            source = self.source(asked)
+            if source:
+                page = self._post("/notebook/pages/" + urllib.parse.quote(page["id"]), {"page": source})
+        except Exception as exc:
+            self.publish("send.failed", {"key": key, "error": str(exc)[:300]})
+            raise
+        self.wake()
+        self.publish("send.done", {"key": key, "id": page["id"], "title": page["title"]})
+        return page
+
+    def details(self, asked: dict[str, Any]) -> dict[str, Any]:
+        """What was filled in afterwards: a title, tags, a note, and whether it is an idea."""
+        page_id = str(asked.get("id"))
+        if not re.fullmatch(r"note:[A-Za-z0-9_-]{1,80}", page_id):
+            raise ValueError("Unknown page")
+        route = "/notebook/pages/" + urllib.parse.quote(page_id)
+        st, page = self.spark.get(route, timeout=8.0)
+        if st != 200:
+            raise RuntimeError("Spark did not find that entry")
+        change: dict[str, Any] = {}
+        if str(asked.get("title") or "").strip():
+            change["title"] = str(asked["title"]).strip()[:200]
+        tags = [t.strip() for t in str(asked.get("tags") or "").split(",") if t.strip()]
+        if tags:
+            change["tags"] = list(dict.fromkeys([*page["tags"], *tags]))[:60]
+        if asked.get("idea"):
+            change["idea"] = True
+        if str(asked.get("note") or "").strip():
+            change["page"] = (page["page"] or "") + self.paragraphs(str(asked["note"])[:200_000])
+        return self._post(route, change) if change else page
+
+    # -- the work -----------------------------------------------------------
+    def _job(self, label: str, work: Any) -> None:
+        key = uuid.uuid4().hex
+
+        def run() -> None:
+            self.publish("send.started", {"key": key, "label": label})
+            try:
+                page = work(key)
+                self.wake()
+                self.publish("send.done", {"key": key, "id": page["id"], "title": page["title"], "missed": page.get("missed", 0)})
+            except Exception as exc:
+                log.warning("Send to Pine failed: %s", type(exc).__name__)
+                self.publish("send.failed", {"key": key, "error": str(exc)[:300]})
+        threading.Thread(target=run, daemon=True, name="pinelink-send").start()
+
+    def _post(self, route: str, body: dict[str, Any]) -> dict[str, Any]:
+        st, answer = self.spark.post(route, body, timeout=30.0)
+        if st != 200:
+            raise RuntimeError(self._why(st, answer))
+        return answer
+
+    @staticmethod
+    def _why(status: int, answer: Any) -> str:
+        if status in (404, 405, 422):
+            return "Spark is not on the version with the Quick Board yet"
+        why = answer.get("detail") if isinstance(answer, dict) else None
+        return why if isinstance(why, str) else f"Spark answered {status}"
+
+    def _page(self, page: str, title: str) -> dict[str, Any]:
+        return self._post("/notebook/pages", {"page": page, "title": title or None, "board": True})
+
+    def _upload(self, body: Any, length: int, name: str, page: str | None = None, folder: str = "") -> dict[str, Any]:
+        query = {"name": name[-400:], **({"page": page} if page else {}), **({"folder": folder} if folder else {})}
+        try:
+            resp = self.spark.stream("POST", "/notebook/board?" + urllib.parse.urlencode(query), body,
+                                     {"Content-Length": str(length), "Content-Type": "application/octet-stream"}, timeout=120.0)
+        except (http.client.HTTPException, OSError) as exc:
+            raise RuntimeError("Spark did not take the file: it is not answering, or the file cannot be read") from exc
+        try:
+            answer = json.loads(resp.read() or b"{}")
+        except (ValueError, http.client.HTTPException, OSError):
+            answer = {}
+        finally:
+            resp.connection.close()
+        if resp.status != 200:
+            raise RuntimeError(self._why(resp.status, answer))
+        return answer
+
+    def _files(self, key: str, paths: list[Path]) -> dict[str, Any]:
+        found = []  # (file, its folder on the page)
+        for path in paths:
+            if path.is_dir():
+                if path.parent == path:
+                    raise ValueError("A whole drive cannot be sent. Choose folders in it.")
+                for at, folders, files in os.walk(path):
+                    folders[:] = [f for f in folders if not os.path.islink(os.path.join(at, f)) and not getattr(os.path, "isjunction", lambda p: False)(os.path.join(at, f))]
+                    inside = Path(at).relative_to(path).parts
+                    found += [(Path(at, f), "/".join((path.name, *inside))) for f in files]
+                    if len(found) > self.MOST:
+                        raise ValueError("That folder holds more than 20,000 files. Zip it first.")
+            elif path.is_file():
+                found.append((path, ""))
+        if not found:
+            raise ValueError("There is nothing in it to send")
+        if len(found) == 1 and found[0][0].suffix.lower() == ".url":  # a saved web link is a link
+            link = re.search(r"(?mi)^URL=(https?://\S+)", found[0][0].read_text(encoding="utf-8", errors="replace"))
+            if link:
+                return self._page(f'<p><a href="{html.escape(link[1])}">{html.escape(link[1])}</a></p>', found[0][0].stem)
+        total = sum(f.stat().st_size for f, _ in found if f.exists()) or 1
+        sent, last, page, missed, why = 0, 0.0, None, 0, None
+        for file, folder in found:
+            try:
+                size = file.stat().st_size
+                with file.open("rb") as body:
+                    def parts():
+                        nonlocal sent, last
+                        left = size
+                        while left > 0:
+                            part = body.read(min(left, 1 << 20))
+                            if not part:
+                                raise OSError("the file became shorter while it was read")
+                            left -= len(part)
+                            yield part
+                            sent += len(part)
+                            if time.monotonic() - last > .25:
+                                last = time.monotonic()
+                                self.publish("send.progress", {"key": key, "part": min(1.0, sent / total)})
+                    page = self._upload(parts(), size, file.name, page and page["id"], folder)
+            except (OSError, RuntimeError) as exc:
+                missed, why = missed + 1, exc
+                if page is None and missed >= 3:
+                    break
+        if page is None:
+            raise why
+        return {**page, "missed": missed}
+
+
 class PineLinkService:
     def __init__(self, script_dir: Path, config: dict[str, Any]):
         self.script_dir = script_dir
@@ -1162,6 +1446,11 @@ class PineLinkService:
         # Optional Direct Local PC Bluetooth LE bridge
         self.local_ble = self._init_local_ble()
         self.library_backup = self._init_library_backup()
+        self.sender = BoardSender(self.spark, self.events.publish, lambda: self.library_backup and self.library_backup.wake.set())
+        try:
+            write_extension(pinelink_data_dir() / "send-to-pine")
+        except OSError as exc:
+            log.warning("The browser extension could not be written: %s", exc)
         self.capture_mute = CaptureMute(
             pinelink_data_dir() / "speakers-muted.json", config.get("mute_while_recording") is True)
         self._mute_thread: threading.Thread | None = None
@@ -1478,7 +1767,8 @@ class PineLinkService:
         st, info = self.spark.get(route + "/files", timeout=8.0)
         if st != 200:
             return 502, {"detail": "Spark did not say where this page is kept"}
-        found = self._library_file(self.config.get("backup_dir") or info.get("folder"), info.get("file"))
+        shared = self.config.get("backup_dir") or info.get("folder")
+        found = self._library_file(shared, info.get("file")) or self._board_file(shared, info.get("board"))
         if found:
             self._show_in_explorer(found)
             return 200, {"path": str(found), "shared": True}
@@ -1495,8 +1785,101 @@ class PineLinkService:
             st, raw, _ = self.spark.get_bytes(route + "/audio", timeout=30.0)
             if st == 200 and raw:
                 (folder / "Recording.ogg").write_bytes(raw)
+        st, page = self.spark.get(route + "/contents", timeout=20.0)
+        for item in (page.get("items") or []) if st == 200 else []:
+            self._fetch_board_file(item, folder)
         self._show_in_explorer(note)
         return 200, {"path": str(note), "shared": False}
+
+    @staticmethod
+    def _board_file(folder: Any, paths: Any) -> Path | None:
+        for path in paths if folder and isinstance(paths, list) else []:
+            try:
+                parts = str(path).split("/")
+                if parts[0] == "Quick Board" and len(parts) > 2 and all(PineLinkService._safe_part(p) for p in parts):
+                    found = Path(str(folder), *parts[:3])  # a file, or the whole folder it was dropped in
+                    if found.exists():
+                        return found
+            except OSError:
+                pass
+        return None
+
+    @staticmethod
+    def _safe_part(name: str) -> bool:
+        return bool(re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+', name)) and bool(name.strip(". "))
+
+    @staticmethod
+    def _long(path: Path) -> Path:
+        """Dropped folders can be deeper than the 260 characters Windows allows in a plain path."""
+        return Path("\\\\?\\" + os.path.abspath(path)) if os.name == "nt" and str(path)[1:2] == ":" else path
+
+    def _fetch_board_file(self, item: Any, folder: Path) -> Path | None:
+        """One Quick Board file, under its own name."""
+        fid, name = str(item.get("id")), str(item.get("name"))
+        inside = [p for p in str(item.get("folder") or "").split("/") if p]
+        if not re.fullmatch(r"[0-9a-f]{32}", fid) or not all(self._safe_part(p) for p in (*inside, name)):
+            return None
+        folder = self._long(folder.joinpath(*inside))
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / name
+        if target.is_file() and target.stat().st_size == item.get("size"):
+            return target
+        partial = folder / (fid + ".partial")
+        try:
+            if self.spark.download("/notebook/files/" + fid, partial) != 200 or partial.stat().st_size != item.get("size"):
+                return None
+            os.replace(partial, target)
+            return target
+        finally:
+            partial.unlink(missing_ok=True)
+
+    def copy_board_files(self, page_id: Any, only: Any = None) -> tuple[int, dict[str, Any]]:
+        """Put a page's files on this PC's clipboard, ready to paste into a folder or program."""
+        if not re.fullmatch(r"(?:recording|capture|note):[A-Za-z0-9_-]{1,80}", str(page_id or "")):
+            return 422, {"detail": "Unknown page"}
+        st, page = self.spark.get("/notebook/pages/" + urllib.parse.quote(page_id) + "/contents", timeout=20.0)
+        if st != 200:
+            return 502, {"detail": "Spark did not hand over this page"}
+        items = page.get("items") or []
+        chosen = next((i for i in items if i.get("id") == only), None)
+        if only:  # one file, or the folder it stands for
+            items = [i for i in items if i is chosen or chosen and chosen.get("top") and i.get("top") == chosen["top"]]
+        home, got = pinelink_data_dir() / "board", {}
+        for old in home.glob("*") if home.is_dir() else []:  # copies made for earlier pastes
+            if re.fullmatch(r"[0-9a-f]{32}", old.name) and time.time() - old.stat().st_mtime > 2 * 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        def fetch(item):
+            top = str(item.get("top") or "")
+            key = hashlib.md5(f"{page_id}/{top}".encode()).hexdigest() if top else str(item.get("id"))
+            if not re.fullmatch(r"[0-9a-f]{32}", key) or top and not self._safe_part(top):
+                return None
+            (home / key).mkdir(parents=True, exist_ok=True)
+            os.utime(home / key)
+            return self._fetch_board_file(item, home / key) and home / key / (top or str(item["name"]))
+        # A folder that was changed since the last copy must not keep files that are gone from it.
+        for top in {str(i.get("top") or "") for i in items} - {""}:
+            shutil.rmtree(self._long(home / hashlib.md5(f"{page_id}/{top}".encode()).hexdigest()), ignore_errors=True)
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for item, file in zip(items, pool.map(fetch, items)):
+                if file is None:
+                    return 502, {"detail": f"{item.get('name')} could not be fetched from Spark"}
+                got[str(file)] = None
+        if not got:
+            return 404, {"detail": "This page has no files"}
+        if not self._files_to_clipboard(list(got)):
+            return 500, {"detail": "Windows did not accept the files. Try again."}
+        return 200, {"copied": len(got)}
+
+    @staticmethod
+    def _files_to_clipboard(paths: list[str]) -> bool:
+        if os.name != "nt":
+            return False
+        script = "$ErrorActionPreference='Stop'; $files=ConvertFrom-Json $env:PINELINK_FILES; Set-Clipboard -LiteralPath $files"
+        try:
+            return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Sta", "-Command", script], timeout=30, capture_output=True,
+                                  env={**os.environ, "PINELINK_FILES": json.dumps(paths)}, creationflags=0x08000000).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     @staticmethod
     def _library_file(folder: Any, file: Any) -> Path | None:
@@ -2388,6 +2771,22 @@ def make_handler(service: PineLinkService):
                     status, answer = service.show_note_files(self._read_json().get("id"))
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
+                if sub == "/local/goto":  # an entry to show, left by the tray for the window
+                    if method == "POST":
+                        service.notebook_goto = self._read_json().get("id")
+                    going = getattr(service, "notebook_goto", None)
+                    if method == "GET":
+                        service.notebook_goto = None
+                    self._send_raw(200, json.dumps({"id": going}).encode("utf-8"))
+                    return
+                if sub == "/local/copy" and method == "POST":
+                    asked = self._read_json()
+                    status, answer = service.copy_board_files(asked.get("id"), asked.get("file"))
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
+                    return
+                if (method == "POST" and sub == "/notebook/board") or (method == "GET" and re.fullmatch(r"/notebook/files/[0-9a-f]{32}", sub)):
+                    self._pass_through(method, sub + ("?" + query if query else ""))
+                    return
                 if sub == "/local/open" and method == "POST":  # clicking the title of Clipboard History
                     self._read_body(1024)
                     service.events.publish("notebook.open", {"source": "history"})
@@ -2405,9 +2804,89 @@ def make_handler(service: PineLinkService):
                 except ValueError:
                     self._send_raw(413, b'{"detail":"That is too large to send"}')
                     return
-                more = {"timeout": 200.0} if media else {}
+                more = {"timeout": 200.0} if media else {"timeout": 3600.0} if re.fullmatch(r"/notebook/files/[0-9a-f]{32}/words", sub) else {}
                 status, raw, kind = service.spark.fetch(method, sub + ("?" + query if query else ""), body, **more)
             self._send_raw(status, raw, kind)
+
+        def _send_to_pine(self, path: str, query: str) -> None:
+            """Only programs on this PC and the extension may send; web pages always name themselves and are turned away."""
+            port, origin = self.server.server_address[1], self.headers.get("Origin")
+            local = origin is None and self.headers.get("Sec-Fetch-Site") is None
+            if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"} or not (local or origin == EXTENSION_ORIGIN):
+                self._send_raw(403, b'{"detail":"Not allowed"}')
+                return
+            if not service.spark.is_direct_pinespeak:
+                self._send_raw(503, b'{"detail":"PineLink is not connected directly to PineSpeak yet"}')
+                return
+            try:
+                if path == "/send/file":
+                    asked = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
+                    length = int(self.headers.get("Content-Length") or "0")
+                    self.close_connection = True
+
+                    def parts():
+                        left = length
+                        while left > 0:
+                            part = self.rfile.read(min(left, 1 << 20))
+                            if not part:
+                                raise OSError("the browser stopped sending")
+                            left -= len(part)
+                            yield part
+                    answer = {"id": service.sender.file(parts(), length, asked.get("name") or "From the web", asked)["id"]}
+                else:
+                    asked = self._read_json()
+                    if path == "/send/details":
+                        answer = {"id": service.sender.details(asked)["id"]}
+                    elif asked.get("paths"):
+                        if not local:  # a browser never needs to name files on this PC
+                            self._send_raw(403, b'{"detail":"Not allowed"}')
+                            return
+                        service.sender.paths([str(p) for p in asked["paths"]][:1000])
+                        answer = {"ok": True}
+                    else:
+                        service.sender.words(asked)
+                        answer = {"ok": True}
+            except (ValueError, RuntimeError) as exc:
+                self._send_raw(422, json.dumps({"detail": str(exc)}).encode("utf-8"))
+                return
+            self._send_raw(200, json.dumps(answer).encode("utf-8"))
+
+        def _pass_through(self, method: str, route: str) -> None:
+            """Files of any size, handed on as they come, so a film can also be played from any point."""
+            self.close_connection = True
+            length = int(self.headers.get("Content-Length") or "0") if method == "POST" else 0
+
+            def parts():
+                left = length
+                while left > 0:
+                    part = self.rfile.read(min(left, 1 << 20))
+                    if not part:
+                        raise OSError("the window stopped sending")
+                    left -= len(part)
+                    yield part
+            headers = {"Content-Length": str(length), "Content-Type": "application/octet-stream"} if method == "POST" else {
+                k: self.headers[k] for k in ("Range", "If-Range") if self.headers.get(k)}
+            try:
+                resp = service.spark.stream(method, route, parts() if method == "POST" else None, headers, timeout=120.0)
+            except (http.client.HTTPException, OSError):
+                self._send_raw(503, b'{"detail":"Spark did not take the file. Try again."}' if method == "POST" else b'{"detail":"Spark is not answering"}')
+                return
+            try:
+                self.send_response(resp.status)
+                for name in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Content-Security-Policy", "ETag"):
+                    if resp.getheader(name):
+                        self.send_header(name, resp.getheader(name))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Cache-Control", "no-store" if method == "POST" else "private, max-age=3600")
+                self.end_headers()
+                shutil.copyfileobj(resp, self.wfile, 1 << 18)
+            except (http.client.HTTPException, OSError):
+                pass  # the window closed, or jumped to another point in the film
+            finally:
+                resp.connection.close()
+            if method == "POST" and resp.status == 200 and service.library_backup:
+                service.library_backup.wake.set()
 
         def _send_raw(self, status: int, raw: bytes, kind: str = "application/json") -> None:
             if status != 200:  # a turned-away body may still be unread
@@ -2701,6 +3180,10 @@ def make_handler(service: PineLinkService):
                     timeout = 40.0 if sub.startswith("/live-link/") else 10.0
                     st, data = service.spark.post(target_sub, body, timeout=timeout)
                     self._send_json(data, st)
+                    return
+
+                if path in ("/send", "/send/file", "/send/details"):
+                    self._send_to_pine(path, parsed.query)
                     return
 
                 if path.startswith("/notebook/api/"):

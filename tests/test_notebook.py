@@ -637,7 +637,8 @@ def test_folder_button_finds_the_shared_files_or_saves_a_copy(store, tmp_path, m
 
         def get_bytes(self, route, timeout=0):
             return 200, b"OggS", "audio/ogg"
-    service = types.SimpleNamespace(spark=Spark(), config={}, _show_in_explorer=shown.append, _library_file=link.PineLinkService._library_file)
+    service = types.SimpleNamespace(spark=Spark(), config={}, _show_in_explorer=shown.append, _library_file=link.PineLinkService._library_file,
+                                    _board_file=link.PineLinkService._board_file)
     show = lambda pid: link.PineLinkService.show_note_files(service, pid)
     monkeypatch.setattr(link.Path, "home", lambda: tmp_path)
     assert show("recording:recording1")[1]["shared"] and shown[-1].suffix == ".ogg"

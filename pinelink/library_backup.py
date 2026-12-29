@@ -1,4 +1,4 @@
-"""Back up every recording, transcript and capture from Spark to a shared folder.
+"""Back up every recording, transcript, capture and Quick Board file from Spark to a shared folder.
 
 Spark keeps the working library. This copies it one way: nothing here ever
 deletes from Spark or the Clip, and the backup loses only what someone deleted
@@ -38,6 +38,20 @@ CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
+def safe_board_path(path: str) -> bool:
+    parts = path.split("/")
+    return len(parts) > 2 and parts[0] == "Quick Board" and all(re.fullmatch(r'[^<>:"\\|?*\x00-\x1f]+', p) and p.strip(". ") for p in parts)
+
+
+def long_path(path: Path) -> Path:
+    """Dropped folders can be deeper than the 260 characters Windows allows in a plain path."""
+    text = str(path)
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return path
+    text = os.path.abspath(text)
+    return Path("\\\\?\\UNC" + text[1:] if text.startswith("\\\\") else "\\\\?\\" + text)
+
+
 class LibraryBackup:
     POLL_SECONDS = 60
     FULL_SECONDS = 3600
@@ -46,6 +60,7 @@ class LibraryBackup:
     def __init__(self, spark: Any, destination: str, local_dir: Path, log: Any):
         self.spark, self.share, self.local, self.log = spark, Path(destination), Path(local_dir), log
         self._lock = threading.Lock()
+        self.wake = threading.Event()  # set when something new is worth copying straight away
         self._next_full = 0.0
         self._status: dict[str, Any] = {"state": "starting", "destination": str(self.share), "error": None,
                                         "last_success_at": None, "entries": 0, "waiting_for_folder": 0}
@@ -66,7 +81,10 @@ class LibraryBackup:
             except Exception as exc:
                 self.log.warning("Library backup failed; will retry: %s", exc)
                 self._set(state="error", error=str(exc)[:240])
-            stop.wait(self.POLL_SECONDS)
+            due = time.monotonic() + self.POLL_SECONDS
+            while time.monotonic() < due and not self.wake.is_set() and not stop.wait(1):
+                pass
+            self.wake.clear()
 
     # -- one pass -----------------------------------------------------------
     def run_once(self) -> dict[str, Any]:
@@ -84,6 +102,7 @@ class LibraryBackup:
                 for row in self._fetch(full):
                     complete = self._save(db, row) and complete
                     db.commit()
+                self._board(db)
                 if full and complete:
                     self._next_full = time.monotonic() + self.FULL_SECONDS
             except (RuntimeError, OSError) as exc:
@@ -145,7 +164,7 @@ class LibraryBackup:
                     name = file["kind"] + time.strftime("/%Y-%m/%Y-%m-%d_%H%M%S_", stamp) + re.sub(r"[^A-Za-z0-9_-]", "_", str(file["key"]))
                     paths |= {name + ".ogg", name + ".txt"}
                 for path in filter(None, paths):
-                    (self.local / path).unlink(missing_ok=True)
+                    long_path(self.local / path).unlink(missing_ok=True)
                     db.execute("INSERT OR IGNORE INTO erase_files VALUES(?)", (path,))
                 for table, column in (("files", "entry_id"), ("versions", "entry_id"), ("entries", "id")):
                     db.execute(f"DELETE FROM {table} WHERE {column}=?", (entry_id,))
@@ -155,6 +174,54 @@ class LibraryBackup:
             db.commit()
             if len(got["items"]) < 500:
                 return
+
+    def _board(self, db: sqlite3.Connection) -> None:
+        """Fetch what was put on the Quick Board. Each file goes straight to disk: films can be large."""
+        st, got = self.spark.get("/notebook/board/shared", timeout=20.0)
+        if st == 404:  # an older Spark
+            return
+        if st != 200 or not isinstance(got.get("items"), list):
+            raise RuntimeError(f"Spark's Quick Board is unavailable (HTTP {st})")
+        for item in got["items"]:
+            entry_id, path, digest = str(item["id"]), str(item["path"]), str(item["sha256"])
+            if not (re.fullmatch(r"(?:file|note|recording|capture):[A-Za-z0-9_-]{1,80}", entry_id)
+                    and safe_board_path(path)):
+                continue
+            old = {r["path"]: r["sha256"] for r in db.execute("SELECT path,sha256 FROM files WHERE entry_id=? AND path LIKE 'Quick Board/%'", (entry_id,))}
+            if old == {path: digest} or db.execute("SELECT 1 FROM erased WHERE id=?", (entry_id,)).fetchone():
+                continue
+            if old.get(path) != digest:
+                kind, key = entry_id.split(":", 1)
+                staged = long_path(self.local / path)
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                partial = staged.with_name(staged.name + ".partial")
+                try:
+                    st = self.spark.download("/notebook/files/" + key if kind == "file" else "/notebook/board/words/" + urllib.parse.quote(entry_id), partial)
+                    if st != 200 or self._sha256(partial) != digest:
+                        self.log.warning("Library backup: a Quick Board file did not arrive whole; will retry (HTTP %s)", st)
+                        continue
+                    os.replace(partial, staged)
+                finally:
+                    partial.unlink(missing_ok=True)
+                db.execute("INSERT OR REPLACE INTO files(path,entry_id,sha256,on_share) VALUES(?,?,?,0)", (path, entry_id, digest))
+                db.execute("DELETE FROM erase_files WHERE path=?", (path,))
+            for gone in set(old) - {path}:  # renamed, or a note that became a link
+                long_path(self.local / gone).unlink(missing_ok=True)
+                db.execute("DELETE FROM files WHERE path=?", (gone,))
+                db.execute("INSERT OR IGNORE INTO erase_files VALUES(?)", (gone,))
+            db.commit()
+
+    @staticmethod
+    def _sha256(path: Path) -> str:
+        with path.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else LibraryBackup._digest(file)
+
+    @staticmethod
+    def _digest(file: Any) -> str:
+        total = hashlib.sha256()
+        while part := file.read(1 << 20):
+            total.update(part)
+        return total.hexdigest()
 
     def _save(self, db: sqlite3.Connection, row: dict[str, Any]) -> bool:
         """Store one entry locally. False means its audio still has to be fetched."""
@@ -219,18 +286,31 @@ class LibraryBackup:
         tmp.write_bytes(raw)
         os.replace(tmp, path)
 
+    def _remove_shared(self, path: str) -> None:
+        """Take a file out of the share, and the folder it was dropped in once that is empty."""
+        file = long_path(self.share / path)
+        file.unlink(missing_ok=True)
+        if path.startswith("Quick Board/Folders/"):
+            for up in list(file.parents)[:path.count("/") - 2]:
+                try:
+                    up.rmdir()
+                except OSError:
+                    break
+
     def _publish(self, db: sqlite3.Connection) -> None:
         # Creates only the last folder, so a missing share is an error, not a new tree.
         self.share.mkdir(exist_ok=True)
         for (path,) in db.execute("SELECT path FROM erase_files").fetchall():
-            (self.share / path).unlink(missing_ok=True)
+            self._remove_shared(path)
             db.execute("DELETE FROM erase_files WHERE path=?", (path,))
             db.commit()
         for item in db.execute("SELECT * FROM files WHERE on_share=0").fetchall():
-            staged = self.local / item["path"]
-            target = self.share / item["path"]
-            self._write(target, staged.read_bytes())
-            if hashlib.sha256(target.read_bytes()).hexdigest() != item["sha256"]:
+            staged, target = long_path(self.local / item["path"]), long_path(self.share / item["path"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".partial")
+            shutil.copyfile(staged, tmp)
+            os.replace(tmp, target)
+            if self._sha256(target) != item["sha256"]:
                 raise OSError("a copied file did not match its original")
             db.execute("UPDATE files SET on_share=1 WHERE path=?", (item["path"],))
             db.commit()

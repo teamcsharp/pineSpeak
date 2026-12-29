@@ -515,6 +515,135 @@ def words_and_devices(page, app):
     assert rows.filter(has_text="So the Tailscale").count() == 1
 
 
+def quick_board(browser, port, root, shots, problems):
+    """Paste and drop anything on the Quick Board, through a real PineLink, and take it out again."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from http.server import ThreadingHTTPServer
+    from pinelink import pinelink_service as link
+    import types
+    copied = []
+    link.pinelink_data_dir = lambda: root / "pc"
+    service = types.SimpleNamespace(spark=link.SparkClient(f"http://127.0.0.1:{port}", "t" * 20, "/api/v1/pinespeak"), config={}, library_backup=None,
+                                    _files_to_clipboard=lambda paths: copied.append(paths) or True,
+                                    _safe_part=link.PineLinkService._safe_part, _long=link.PineLinkService._long)
+    for name in ("copy_board_files", "_fetch_board_file"):
+        setattr(service, name, types.MethodType(getattr(link.PineLinkService, name), service))
+    front = ThreadingHTTPServer(("127.0.0.1", 0), link.make_handler(service))
+    threading.Thread(target=front.serve_forever, daemon=True).start()
+    context = browser.new_context(viewport={"width": 1400, "height": 860}, permissions=["clipboard-read", "clipboard-write"], accept_downloads=True)
+    page = context.new_page()
+    page.set_default_timeout(8000)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.on("console", lambda m: problems.append(m.text) if m.type == "error" and "/notebook" in str(m.location) else None)
+    page.add_init_script("if(location.hostname==='127.0.0.1')try{localStorage.setItem('notebook.moved','done')}catch{}")
+    page.goto(f"http://127.0.0.1:{front.server_address[1]}/notebook")
+    rows, quick, said = page.locator("#rows .row"), page.locator("#quick"), page.locator("#say")
+    until(lambda: rows.count() == 5, "the newest day")
+    box, side = quick.bounding_box(), page.locator("#side").bounding_box()
+    assert "Quick Board" in quick.inner_text() and abs(box["y"] + box["height"] - side["y"] - side["height"]) < 12, (box, side)
+    # Only pointing at it: Ctrl+V keeps a link, and the page that was open stays open.
+    rows.first.click()
+    shown = page.locator("#doc .title").input_value()
+    page.evaluate("navigator.clipboard.writeText('https://example.com/a?b=1')")
+    quick.hover()
+    page.keyboard.press("Control+V")
+    until(lambda: "On the Quick Board: example.com/a?b=1" in said.inner_text(), "link kept")
+    assert page.locator("#doc .title").input_value() == shown
+    until(lambda: quick.locator(".n").inner_text() == "1", "counted")
+    # Selected with a click: its entries are listed, and a copied picture opens as a page.
+    quick.click()
+    until(lambda: rows.count() == 1 and page.locator("#listTitle").inner_text() == "Quick Board", "its list")
+    page.mouse.move(900, 500)
+    page.evaluate("""async()=>{const c=document.createElement('canvas');c.width=320;c.height=180;const g=c.getContext('2d');g.fillStyle='#2f5a43';g.fillRect(0,0,320,180);g.fillStyle='#fff';g.fillRect(40,40,90,90);
+      const b=await new Promise(d=>c.toBlob(d,'image/png'));await navigator.clipboard.write([new ClipboardItem({'image/png':b})]);}""")
+    page.keyboard.press("Control+V")
+    until(lambda: rows.count() == 2, "picture kept")
+    until(lambda: page.locator("#doc .file img").evaluate("n => n.naturalWidth") == 320, "picture shown")
+    assert page.locator("#doc .title").input_value().startswith("Picture 20")
+    # Files dropped on it, several at once, of any kind and larger than other requests may be.
+    drop = """([where, names, big]) => { const d = new DataTransfer(); for (const n of names) d.items.add(new File([n.endsWith('.blend') ? new Uint8Array(big) : 'words in ' + n], n));
+      const n = document.querySelector(where); for (const t of ['dragenter', 'dragover', 'drop']) n.dispatchEvent(new DragEvent(t, {dataTransfer: d, bubbles: true, cancelable: true})); }"""
+    page.evaluate(drop, ["#quick", ["robot.blend", "robot.fbx", "readme.txt"], 6_000_000])
+    until(lambda: "3 files" in said.inner_text(), "three files")
+    until(lambda: page.locator("#doc .file").count() == 3 and rows.count() == 3, "one entry with three files")
+    named = lambda name: page.locator("#doc .file", has_text=name)
+    assert "6.0 MB" in named("robot.blend").inner_text()
+    # It is a page: write on it, add to it, take from it.
+    page.locator("#doc .body").click()
+    page.keyboard.type("Robot parts")
+    until(lambda: "Saved" in page.locator("#saved").inner_text(), "Saved")
+    page.evaluate(drop, ["#doc .sec", ["late.zip"], 1])
+    until(lambda: page.locator("#doc .file").count() == 4, "added to the open page")
+    assert page.locator("#doc .body").inner_text().strip() == "Robot parts"
+    named("robot.blend").get_by_label("Copy the file, to paste in a folder or program").click()
+    until(lambda: copied, "file copied")
+    assert Path(copied[0][0]).name == "robot.blend" and Path(copied[0][0]).stat().st_size == 6_000_000
+    rows.first.focus()
+    page.keyboard.press("Control+C")
+    until(lambda: len(copied) == 2 and len(copied[1]) == 4, "all four copied from the list")
+    with page.expect_download() as got:
+        named("readme.txt").get_by_label("Save to Downloads").click()
+    assert Path(got.value.path()).read_text() == "words in readme.txt"
+    if shots:
+        rows.nth(1).click()
+        rows.first.click(modifiers=["Control"])
+        page.wait_for_timeout(300)
+        page.screenshot(path=shots[0].replace(".png", "-both.png"))
+        rows.first.click()
+        quick.hover()
+        page.screenshot(path=shots[0])
+    named("late.zip").get_by_label("Delete this file").click()
+    page.click("#dialog >> text=Delete >> nth=-1")
+    until(lambda: page.locator("#doc .file").count() == 3, "file deleted")
+    # Typing elsewhere is never taken by the board.
+    page.evaluate("navigator.clipboard.writeText(' and arms')")
+    page.locator("#doc .body").click()
+    page.keyboard.press("Control+End")
+    page.keyboard.press("Control+V")
+    until(lambda: page.locator("#doc .body").inner_text().strip() == "Robot parts and arms", "pasted into the page")
+    assert rows.count() == 3
+    rows.last.click()
+    assert page.locator("#doc >> text=Open link").count() == 1
+    # A dropped folder is one entry that keeps its shape.
+    page.evaluate("""() => { const file = (name, words) => ({name, isDirectory: false, isFile: true, file: done => done(new File([words], name))});
+      const dir = (name, all) => ({name, isDirectory: true, createReader: () => { let given = false; return {readEntries: done => { done(given ? [] : all); given = true; }}; }});
+      const top = dir('DocBox kit', [file('setup.exe', 'MZ'), file('mix.m3u', 'song'), dir('songs', [1, 2, 3, 4, 5, 6].map(n => file(n + '.mp3', 'la'.repeat(n))))]);
+      void toBoard({files: [], folders: [top], text: '', html: ''}); }""")
+    until(lambda: rows.count() == 4 and "8 files" in page.locator("#doc .file").inner_text(), "folder kept as one")
+    page.get_by_label("Show what is in DocBox kit").click()
+    until(lambda: "songs/6.mp3" in page.locator("#doc .inside").inner_text(), "its files listed")
+    # What was dictated about it shows it at the bottom, with the words that say so.
+    page.locator("#views .row", has_text="All requests").click()
+    page.locator("#rows .row", has_text="DocBox menu").click()
+    ref = page.locator("#doc .refs .ref")
+    until(lambda: ref.count() == 1 and "said: doc box" in ref.inner_text(), "referenced")
+    page.locator("#doc .refs [aria-label='How references are matched']").click()
+    page.locator("#dialog [value=exact]").check()
+    page.click("#dialog >> text=Save")
+    until(lambda: ref.count() == 0, "the whole name, DocBox kit, was not said")
+    page.locator("#doc .refs [aria-label='How references are matched']").click()
+    page.locator("#dialog [value=balanced]").check()
+    page.click("#dialog >> text=Save")
+    until(lambda: ref.count() == 1, "referenced again")
+    ref.locator("summary").click()
+    until(lambda: "8 files" in ref.inner_text() and ref.locator(".word").count() >= 1, "expanded")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-refs.png"))
+    ref.get_by_label("Another word for this, then Enter").fill("opens faster")
+    page.keyboard.press("Enter")
+    until(lambda: "opens faster" in ref.locator("summary").inner_text(), "matched on the new word")
+    ref.get_by_text("Not about this").click()
+    until(lambda: ref.count() == 0 and page.locator("#doc .refs >> text=Put back DocBox kit").count() == 1, "taken off")
+    page.click("#doc .refs >> text=Put back DocBox kit")
+    until(lambda: ref.count() == 1, "back")
+    ref.get_by_text("Open entry").click()
+    until(lambda: page.locator("#doc .title").input_value() == "DocBox kit" and "Mentioned in" .lower() in page.locator("#doc .refs").inner_text().lower(), "entry says where")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-entry.png"))
+    context.close()
+    front.shutdown()
+
+
 def refreshes_itself(browser, port, app):
     """A window opened by PineLink reloads after an update, but not over someone typing."""
     context = browser.new_context(viewport={"width": 1400, "height": 860})
@@ -540,6 +669,7 @@ def refreshes_itself(browser, port, app):
     page.locator("#doc .body").last.click()
     page.keyboard.press("Control+End")
     page.keyboard.type(" and one more thing")
+    assert "and one more thing" in page.locator("#doc .body").last.inner_text(), "typed where it was clicked"
     page.wait_for_timeout(5500)
     assert page.evaluate("window.before") is True  # still being typed in
     page.evaluate("typed = 0")
@@ -667,6 +797,14 @@ def main():
                 page.click('#tabs >> text="View"')
                 page.click("#heads")
                 page.click('#tabs >> text="Home"')
+            if "--board" in sys.argv:
+                quick_board(browser, port, root, shots, problems)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook quick board passed")
+                return
             if "--ribbon" in sys.argv:
                 tag_icons(page, root, shots)
                 pendant_screen(page, root, shots)
@@ -702,6 +840,32 @@ def main():
             page.keyboard.press("Control+C")
             until(lambda: clip() == run, "all copied with the keyboard")
             page.evaluate("navigator.clipboard.writeText('')")
+            # Dragging runs across pages, and the button in the corner copies what is shown.
+            first, last = (page.locator("#doc .body").nth(n).bounding_box() for n in (0, 2))
+            corner = page.locator("#copyShown").bounding_box()
+            assert corner["x"] + corner["width"] < first["x"], "the corner button covers the text"
+            page.mouse.move(first["x"] + 1, first["y"] + 8)
+            page.mouse.down()
+            assert page.evaluate("getSelection().isCollapsed"), "the old selection is let go"
+            page.mouse.move(first["x"] + 60, last["y"] - 20, steps=4)
+            page.mouse.move(last["x"] + last["width"] - 2, last["y"] + last["height"] - 4, steps=4)
+            page.mouse.up()
+            page.keyboard.press("Control+C")
+            until(lambda: clip() == run, "copied across pages by dragging")
+            page.wait_for_timeout(700)  # not a double-click
+            page.mouse.move(first["x"] + 1, first["y"] + 8)
+            page.mouse.down()
+            page.mouse.move(last["x"] + 30, last["y"] + 8, steps=5)
+            page.mouse.up()
+            page.keyboard.press("Control+C")
+            until(lambda: clip().startswith(SAID[1] + "\n\n" + SAID[2] + "\n\n") and len(clip()) < len(run), "part of the last page")
+            assert page.locator("#doc .body[contenteditable=true]").count() == 3  # and can still be typed in
+            page.evaluate("navigator.clipboard.writeText('')")
+            page.click("#copyShown")
+            until(lambda: clip() == run, "copied with the corner button")
+            page.locator("#doc .body").nth(1).click()  # one page can still be typed in
+            assert page.evaluate("document.activeElement.classList.contains('body')")
+            page.evaluate("navigator.clipboard.writeText('')")
             rows.nth(3).focus()
             page.keyboard.press("Control+C")
             until(lambda: clip() == run, "all copied from the list")
@@ -715,7 +879,7 @@ def main():
             until(lambda: clip() not in ("", run) and SAID[1] in clip(), "with titles")
             titles()
             rows.nth(3).click()
-            assert page.locator("#doc .head:visible").count() == 1  # one page keeps its heading
+            assert page.locator("#doc .head:visible").count() == 1 and not page.locator("#copyShown").is_visible()  # one page keeps its heading
             # Edit with formatting; it is saved without pressing anything.
             body = page.locator("#doc .body").first
             body.click()

@@ -20,6 +20,16 @@ namespace PineLinkTrayApp
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--send")
+            {
+                SendToPine.Paths(args);
+                return;
+            }
+            if (args.Length > 0 && args[0] == "--send-clipboard")
+            {
+                SendToPine.Clip();
+                return;
+            }
             bool created;
             _mutex = new Mutex(true, "Local\\PineLinkTraySingleton", out created);
             if (!created)
@@ -325,6 +335,273 @@ namespace PineLinkTrayApp
                 }
             }
             return outList;
+        }
+    }
+
+    // "Send to Pine" in the right-click menu of Explorer and the desktop.
+    internal static class SendToPine
+    {
+        private const string Verb = "SendToPine";
+        private static bool? _shown;
+
+        public static void Paths(string[] args)
+        {
+            var paths = new List<string>();
+            for (int i = 1; i < args.Length; i++) paths.Add(args[i].TrimEnd('"'));
+            Send(new Dictionary<string, object> { { "paths", paths } });
+        }
+
+        public static void Clip()
+        {
+            try
+            {
+                if (Clipboard.ContainsFileDropList())
+                {
+                    var paths = new List<string>();
+                    foreach (string p in Clipboard.GetFileDropList()) paths.Add(p);
+                    Send(new Dictionary<string, object> { { "paths", paths } });
+                }
+                else if (Clipboard.ContainsText())
+                {
+                    Send(new Dictionary<string, object> { { "text", Clipboard.GetText() } });
+                }
+                else if (Clipboard.ContainsImage())
+                {
+                    string folder = Path.Combine(Path.GetTempPath(), "PineLink");
+                    Directory.CreateDirectory(folder);
+                    foreach (string old in Directory.GetFiles(folder, "Picture *.png"))
+                        if (File.GetLastWriteTime(old) < DateTime.Now.AddDays(-1)) try { File.Delete(old); } catch { }
+                    string file = Path.Combine(folder, "Picture " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss") + ".png");
+                    using (var image = Clipboard.GetImage()) image.Save(file, System.Drawing.Imaging.ImageFormat.Png);
+                    Send(new Dictionary<string, object> { { "paths", new List<string> { file } } });
+                }
+                else Say("There is nothing on the clipboard that can be sent.");
+            }
+            catch (ExternalException) { Say("Another program is using the clipboard. Try again."); }
+        }
+
+        private static void Send(Dictionary<string, object> what)
+        {
+            if (PineApi.Post("/send", what, 15000) == null)
+                Say("PineLink did not take it. It may be starting or updating: try again in a moment.");
+        }
+
+        private static void Say(string text)
+        {
+            MessageBox.Show(text, "Send to Pine", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        // The entries are there only while PineLink is running.
+        public static void Show(bool on, Icon icon)
+        {
+            if (_shown == on) return;
+            try
+            {
+                string exe = Application.ExecutablePath;
+                using (var classes = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes"))
+                {
+                    if (on)
+                    {
+                        string ico = Path.Combine(Path.GetDirectoryName(exe), "pine.ico");
+                        WriteIcon(icon, ico);
+                        Add(classes, "*", "Send to Pine", "\"" + exe + "\" --send \"%1\"", ico);
+                        Add(classes, "Directory", "Send to Pine", "\"" + exe + "\" --send \"%1\"", ico);
+                        Add(classes, @"Directory\Background", "Send clipboard to Pine", "\"" + exe + "\" --send-clipboard", ico);
+                    }
+                    else Remove(classes);
+                }
+                _shown = on;
+            }
+            catch (Exception) { }
+        }
+
+        private static void Add(Microsoft.Win32.RegistryKey classes, string kind, string label, string command, string ico)
+        {
+            using (var key = classes.CreateSubKey(kind + @"\shell\" + Verb))
+            {
+                key.SetValue("MUIVerb", label);
+                key.SetValue("Icon", ico);
+                key.SetValue("MultiSelectModel", "Player");  // more than fifteen files at once
+                using (var run = key.CreateSubKey("command")) run.SetValue("", command);
+            }
+        }
+
+        private static void Remove(Microsoft.Win32.RegistryKey classes)
+        {
+            foreach (string kind in new[] { "*", "Directory", @"Directory\Background" })
+                classes.DeleteSubKeyTree(kind + @"\shell\" + Verb, false);
+        }
+
+        // Icon.Save would keep only sixteen colours of an icon that was drawn.
+        private static void WriteIcon(Icon icon, string path)
+        {
+            using (var bmp = icon.ToBitmap())
+            using (var png = new MemoryStream())
+            {
+                bmp.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                using (var o = new BinaryWriter(File.Create(path)))
+                {
+                    o.Write((short)0); o.Write((short)1); o.Write((short)1);
+                    o.Write((byte)bmp.Width); o.Write((byte)bmp.Height); o.Write((short)0);
+                    o.Write((short)1); o.Write((short)32); o.Write((int)png.Length); o.Write(22);
+                    o.Write(png.ToArray());
+                }
+            }
+        }
+    }
+
+    // How a sending goes, with room to say more about it. It never takes the keyboard by itself,
+    // and closes by itself when nothing is typed.
+    internal class SendForm : Form
+    {
+        private static readonly List<SendForm> Open = new List<SendForm>();
+        public readonly string Key;
+        private string _id, _name;
+        private bool _touched, _saveWhenDone;
+        private readonly Label _state;
+        private readonly Panel _bar, _track;
+        private readonly TextBox _title, _tags, _note;
+        private readonly CheckBox _idea;
+        private readonly Button _save, _show;
+        private readonly Action _openNotebook;
+        private readonly System.Windows.Forms.Timer _close = new System.Windows.Forms.Timer { Interval = 7000 };
+
+        public SendForm(string key, string label, Icon icon, Action openNotebook)
+        {
+            Key = key;
+            _name = label;
+            _openNotebook = openNotebook;
+            Text = "Send to Pine";
+            Icon = icon;
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(360, 262);
+            FormBorderStyle = FormBorderStyle.FixedToolWindow;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            BackColor = Color.FromArgb(13, 25, 20);
+            ForeColor = Color.FromArgb(232, 244, 237);
+            Font = new Font("Segoe UI", 9.2f);
+
+            _state = new Label { Location = new Point(14, 10), Size = new Size(332, 20), AutoEllipsis = true, UseMnemonic = false, Text = "Sending " + label };
+            _track = new Panel { Location = new Point(14, 33), Size = new Size(332, 4), BackColor = Color.FromArgb(32, 54, 44) };
+            _bar = new Panel { Location = new Point(0, 0), Size = new Size(0, 4), BackColor = Color.FromArgb(143, 220, 176) };
+            _track.Controls.Add(_bar);
+            Controls.Add(_state);
+            Controls.Add(_track);
+            _title = Field("Title", 48, 24, false);
+            _tags = Field("Tags", 80, 24, false);
+            _note = Field("Note", 112, 92, true);
+            _idea = new CheckBox { Text = "It is an idea", Location = new Point(64, 212), AutoSize = true };
+            _idea.CheckedChanged += (s, e) => Touch();
+            Controls.Add(_idea);
+            _show = Button("Open", 186, () => { if (_id != null) { OpenEntry(); Close(); } });
+            _show.Enabled = false;
+            _save = Button("Close", 270, SaveOrClose);
+            AcceptButton = null;
+            _close.Tick += (s, e) => { if (!_touched && !Bounds.Contains(Cursor.Position)) Close(); };
+            FormClosed += (s, e) => { _close.Dispose(); Open.Remove(this); };
+
+            var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            Load += (s, e) => Location = new Point(area.Right - Width - 14, Math.Max(area.Top, area.Bottom - (Height + 8) * (1 + Open.IndexOf(this)) - 6));
+            Open.Add(this);
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        private TextBox Field(string label, int y, int height, bool many)
+        {
+            Controls.Add(new Label { Text = label, Location = new Point(14, y + 3), AutoSize = true, ForeColor = Color.FromArgb(156, 204, 180) });
+            var box = new TextBox { Location = new Point(64, y), Size = new Size(282, height), Multiline = many, AcceptsReturn = many, BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.FromArgb(10, 20, 15), ForeColor = Color.FromArgb(235, 247, 240), AccessibleName = label };
+            box.TextChanged += (s, e) => Touch();
+            Controls.Add(box);
+            return box;
+        }
+
+        private Button Button(string text, int x, Action run)
+        {
+            var b = new Button { Text = text, Location = new Point(x, 224), Size = new Size(76, 28), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(24, 78, 56), ForeColor = Color.FromArgb(232, 255, 242) };
+            b.FlatAppearance.BorderColor = Color.FromArgb(72, 178, 128);
+            b.Click += (s, e) => run();
+            Controls.Add(b);
+            return b;
+        }
+
+        private void Touch()
+        {
+            _touched = true;
+            _save.Text = "Save";
+        }
+
+        public void Progress(double part)
+        {
+            _bar.Width = (int)(_track.Width * Math.Max(0, Math.Min(1, part)));
+        }
+
+        public void Done(string id, string title, int missed)
+        {
+            _id = id;
+            Progress(1);
+            _state.Text = missed > 0 ? "On the Quick Board, but " + missed + (missed == 1 ? " file" : " files") + " could not be read" : "On the Quick Board: " + title;
+            _show.Enabled = true;
+            if (_saveWhenDone) Save();
+            else if (missed == 0) _close.Start();
+        }
+
+        public void Failed(string error)
+        {
+            _bar.BackColor = Color.FromArgb(214, 110, 84);
+            Progress(1);
+            _state.Text = "Not sent: " + error;
+            new ToolTip().SetToolTip(_state, error);
+            _saveWhenDone = false;
+            _save.Enabled = true;
+            _save.Text = "Close";
+            _touched = true;
+            _id = null;
+            _failed = true;
+        }
+        private bool _failed;
+
+        private void SaveOrClose()
+        {
+            if (!_touched || _failed) { Close(); return; }
+            _save.Enabled = false;
+            if (_id == null) { _saveWhenDone = true; _state.Text = "Saving once " + _name + " has arrived"; return; }
+            Save();
+        }
+
+        private void Save()
+        {
+            var body = new Dictionary<string, object> { { "id", _id }, { "title", _title.Text }, { "tags", _tags.Text }, { "note", _note.Text }, { "idea", _idea.Checked } };
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool ok = PineApi.Post("/send/details", body, 40000) != null;
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (ok) { Close(); return; }
+                        _saveWhenDone = false;
+                        _save.Enabled = true;
+                        _state.Text = "It was sent, but these details were not saved. Try again.";
+                    }));
+                }
+                catch (InvalidOperationException) { }
+            });
+        }
+
+        private void OpenEntry()
+        {
+            // The notebook asks for this when it comes to the front, or opens.
+            string id = _id;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                PineApi.Post("/notebook/api/local/goto", new Dictionary<string, object> { { "id", id } });
+                _openNotebook();
+            });
         }
     }
 
@@ -1656,6 +1933,8 @@ namespace PineLinkTrayApp
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_historyMenu);
             _menu.Items.Add(notebookItem);
+            _menu.Items.Add(new ToolStripMenuItem("Send Clipboard to Pine", null, (s, e) => SendToPine.Clip()));
+            _menu.Items.Add(new ToolStripMenuItem("Add Send to Pine to Edge or Chrome...", null, (s, e) => AddToBrowser()));
             _menu.Items.Add(profilerItem);
             _menu.Items.Add(_syncItem);
             _menu.Items.Add(new ToolStripSeparator());
@@ -1758,6 +2037,12 @@ namespace PineLinkTrayApp
             if (_historyForm == null || _historyForm.IsDisposed) return;
             try
             {
+                if (eventName.StartsWith("send."))
+                {
+                    var sent = PineApi.ParseJson(rawData);
+                    if (sent != null) _historyForm.BeginInvoke((Action)(() => ShowSending(eventName, sent)));
+                    return;
+                }
                 if (eventName == "transcript.final" || eventName == "local_asr.transcribed")
                 {
                     _historyForm.BeginInvoke((Action)(() =>
@@ -1767,6 +2052,42 @@ namespace PineLinkTrayApp
                 }
             }
             catch { }
+        }
+
+        private readonly Dictionary<string, SendForm> _sending = new Dictionary<string, SendForm>();
+
+        private void ShowSending(string what, Dictionary<string, object> d)
+        {
+            string key = PineApi.Str(d, "key");
+            SendForm form;
+            if (what == "send.started")
+            {
+                form = new SendForm(key, PineApi.Str(d, "label", "it"), _iconReady, OpenNotebook);
+                form.FormClosed += (s, e) => _sending.Remove(key);
+                _sending[key] = form;
+                form.Show();
+                return;
+            }
+            if (!_sending.TryGetValue(key, out form))
+            {
+                if (what == "send.failed") ShowTip("Not sent: " + PineApi.Str(d, "error"));  // its window was closed
+                return;
+            }
+            if (what == "send.progress") form.Progress(PineApi.Num(d, "part"));
+            else if (what == "send.done") form.Done(PineApi.Str(d, "id"), PineApi.Str(d, "title"), (int)PineApi.Num(d, "missed"));
+            else if (what == "send.failed") form.Failed(PineApi.Str(d, "error"));
+        }
+
+        // Edge and Chrome draw their own right-click menus, so they need a small extension once.
+        private void AddToBrowser()
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PineLink", "send-to-pine");
+            if (!Directory.Exists(folder)) folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PineLink", "send-to-pine");
+            if (!Directory.Exists(folder)) { ShowTip("PineLink has not made the extension yet. Try again in a moment."); return; }
+            try { Clipboard.SetText(folder); } catch (ExternalException) { }
+            try { Process.Start("msedge.exe", "edge://extensions/"); } catch (Exception) { }
+            MessageBox.Show("Edge and Chrome only let you add this yourself, once:\n\n1. On the Extensions page (edge://extensions or chrome://extensions), turn on Developer mode.\n2. Choose Load unpacked.\n3. Paste this folder, which is on your clipboard, and choose Select Folder:\n\n"
+                + folder + "\n\nAfter that, right-click text, links, pictures, films or a page and choose Send to Pine.", "Send to Pine in your browser", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private void ShowTip(string message)
@@ -1861,6 +2182,7 @@ namespace PineLinkTrayApp
         {
             _running = health != null && PineApi.Bool(health, "ok") && PineApi.Str(health, "service") == "pineLink";
             _ready = _running && PineApi.Bool(health, "ready");
+            SendToPine.Show(_running, _iconReady);
             bool loading = _running && PineApi.Bool(health, "loading");
             _pineboxConnected = _running && PineApi.Bool(health, "pinebox_connected");
             _model = _running ? PineApi.Str(health, "model") : "";
@@ -2243,6 +2565,7 @@ namespace PineLinkTrayApp
         {
             _exiting = true;
             _pollTimer.Stop();
+            SendToPine.Show(false, null);
             _tray.Visible = false;
             _tray.Dispose();
             if (_historyForm != null && !_historyForm.IsDisposed) _historyForm.Dispose();

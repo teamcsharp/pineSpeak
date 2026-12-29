@@ -10,7 +10,7 @@ One press also shows the pendant's status, as always. Two presses open Clipboard
 - **Left:** search, the special lists (Idea board, By project, General requests, Commands, Removed) and the days. Open a day to see its requests.
 - **Middle:** the requests of the chosen day or list, with product icons. In a narrow window the ribbon scrolls with the mouse wheel or the arrows at its ends. The three icons beside its title add a page, sort by time or product, and show a single product: that one opens a grid of product icons, and then wears the icon you chose.
 - **Right:** the page. Click and type to edit; it saves by itself. Earlier wording is under **Versions**.
-- **Shift-click** selects a run of requests and **Ctrl-click** adds one. They open together, oldest first. They show as one run of text without headings, each single-spaced with one blank line between them; **View > Titles** brings the headings, players and tags back. Click in the text and press **Ctrl+A**, **Ctrl+C** to copy it all, or use **Copy text** or **Copy formatted** (**Copy Markdown** keeps the blank lines Markdown needs); **File > Save as page** makes one new page and leaves the originals alone.
+- **Shift-click** selects a run of requests and **Ctrl-click** adds one. They open together, oldest first. They show as one run of text without headings, each single-spaced with one blank line between them; **View > Titles** brings the headings, players and tags back. A selection can be dragged across all of them, and the copy button in the top left corner of the page copies everything as shown. Click in the text and press **Ctrl+A**, **Ctrl+C** to copy it all, or use **Copy text** or **Copy formatted** (**Copy Markdown** keeps the blank lines Markdown needs); **File > Save as page** makes one new page and leaves the originals alone.
 
 **Titles** are written for you, a few seconds after a request arrives, by a small model on Spark's own Ollama (`title_model` in `runtime/config.json`; empty turns it off). Nothing leaves Spark. Type your own title and it stays; clear it to get the written one back. When you change a page's words, its title follows once you stop editing. Notes of under four words keep their own words as title.
 
@@ -58,6 +58,24 @@ Clicking the title of Clipboard History opens the Notebook too.
 - **Left:** the latest thing that happened. Click it for the rolling activity log: what was heard, syncs, transcriptions, commands, connections, Spark's and this PC's PineLink messages, and what this window did. It shows the last 300 lines; choose 100 to 2000, filter, or copy. Keys and constant polling are left out.
 - **Middle:** the day or page you are looking at.
 - **Right:** an icon for the pendant, Nabu, PineVoice, Pine Box, PineCam, gBox, speech recognition and PineLink on this PC. Green is connected, yellow is partly working or still looking, a red dot is not connected, grey is not known. Click one for its details, its own log and what can be done: look for the pendant or fetch its recordings, switch Nabu's dictation mode, restart Home Assistant (which holds Nabu's and PineVoice's connections) or restart the Pine Box station. Restarts ask first. PineCam reconnects by itself.
+
+**Quick Board** (bottom left) moves things between computers. Point at it, or click it, and press **Ctrl+V**; or drop things on it. It takes links, text, copied pictures, folders and any files up to 8 GB each: films, music, playlists, 3D files, archives, programs. Files pasted together become one entry, and a folder stays one item with everything inside it in place.
+- **On another computer**, open the Quick Board, choose the entry and press **Ctrl+C**, then **Ctrl+V** in a folder or program. Each file also has buttons to copy it, save it to Downloads or delete it, and can be dragged out. Pictures can be copied as a picture, and films and recordings can have their speech written down on the page.
+- **An entry is a page:** give it a title, headings, text, tags and products, or move it. Drop more files on an open page, or use **Add files**.
+- **In the shared folder**, files are under `Quick Board\Pictures`, `Videos`, `Audio`, `3D`, `Documents`, `Archives`, `Programs`, `Playlists`, `Folders`, `Other`, `Links` and `Notes`. Spark keeps the original in `data/board`; the one PC with `backup_dir` set copies them, straight away for its own and within a minute for the others. Deleting an entry or file removes both. Everything is kept until it is deleted.
+
+**References:** when something said mentions a Quick Board entry, the entry is listed at the bottom of that page. Click it to see the words that matched, and to correct them:
+- Take a word off, or add another one, and every page is matched again with it.
+- **Not about this** takes the entry off this page only; **Add reference** puts one on.
+- The wrench chooses how closely words must match for all pages (exact, balanced or loose) and which words never count.
+- An entry's own page lists the words it goes by and where it was mentioned. An entry goes by its title, file and folder names, and tags. Everyday words, and words that are in much of what is said, do not count by themselves.
+
+**Send to Pine** puts things on the Quick Board from the Windows right-click menu, while PineLink is running:
+- **Files and folders:** right-click them in Explorer or on the desktop. Several chosen together become one entry. A saved web link (`.url`) is sent as a link.
+- **In Edge or Chrome:** right-click text, a link, a picture, a film or the page. Browsers draw their own menus, so this needs a small extension, added once on each PC: PineLink's tray menu > **Add Send to Pine to Edge or Chrome...** shows the steps.
+- **From any other program:** copy, then right-click the desktop or an empty spot in a folder and choose **Send clipboard to Pine**, or use the tray menu. Windows has no menu that all programs share.
+
+A small window shows how it is going and takes a title, tags, a note, or that it is an idea. It closes by itself if you leave it alone.
 
 **Deleting:** click the trash can on an entry or under a page's title, or choose one or more entries (Shift-click for several), keep the mouse over the list and press **Delete**. After you confirm, the notes and their recordings are gone from PineSpeak for good. Spark keeps only an empty marker, so the pendant cannot sync them back. The files in the QuickSwap backup and its database entry go too, as soon as a PC with PineLink can reach that folder.
 
@@ -122,6 +140,8 @@ Under `/api/v1/pinespeak`; reading needs `read`, changing needs `write`.
 - `GET /notebook/projects`, `/notebook/days`, `/notebook/pages`, `/notebook/pages/{id}`, `/notebook/export` (Markdown); `POST /notebook/pages`, `/notebook/pages/{id}`
 - `GET /notebook/activity` (`after`, `limit`), `/notebook/devices`, `/notebook/devices/{id}/log` (`lines`); `POST /notebook/devices/{id}/{action}` (needs write and device permission)
 - `POST /notebook/delete` (`ids`): for good, with recordings; answers `deleted`, `kept` (with reasons) and `files_left`
+- `POST /notebook/board?name=&page=&folder=` (the body is the file; `page` adds it to a page, `folder` is its place inside a dropped folder), `GET /notebook/files/{id}` (ranges work), `POST /notebook/files/{id}/delete` and `/words`, `GET /notebook/board/shared`. A page with `board: true` is on the Quick Board.
+- `GET /notebook/pages/{id}/contents` (files inside folders); `GET`/`POST /notebook/pages/{id}/references` (`entry`, `shown`), `GET`/`POST /notebook/board/words/{id}` (`add`, `drop`, `restore`), `GET`/`POST /notebook/board/matching` (`level`, `ignore`)
 - `POST /notebook/arrange` (`ids`, `copy`, `day`, `parent`, `anchor`, `side`), `/notebook/books`, `/notebook/books/{id}` (`name`, `add`, `drop`, `removed`), `/notebook/dictate` (base64 16 kHz mono 16-bit PCM); `GET /notebook/tags`
 - `GET /notebook/pages/{id}/audio` (pendant recordings and watch mode clips), `/notebook/pages/{id}/files`
 - `GET /notebook/products` (`have`), `/notebook/products/{id}/original`; `POST /notebook/products` (`name`, `x`, `y`, `size`, `start`, `end`, `bounce`; the body is the picture, GIF or video), `/notebook/products/{id}/delete`

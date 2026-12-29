@@ -6,6 +6,7 @@ import hashlib
 import html
 import json
 import re
+import shutil
 import tempfile
 import uuid
 from datetime import date
@@ -17,7 +18,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, commands, devices, product_icons
+from . import archive, board, commands, devices, product_icons, references
 from . import words as spoken
 from . import fonts as font_library
 from .live_link import LiveError
@@ -27,7 +28,7 @@ from .store import StoreConflict
 _COMMAND_ID = r"^[A-Za-z0-9_-]{1,40}$"
 _BOOK_ID = r"^[0-9a-f]{32}$"
 _PAGE_LIMIT = 3_000_000  # pictures are kept inside the page; PineLink passes on up to 4 MB
-View = Literal["all", "ideas", "projects", "requests", "commands", "removed"]
+View = Literal["all", "ideas", "projects", "requests", "commands", "removed", "board"]
 
 
 class NewPage(BaseModel):
@@ -36,6 +37,29 @@ class NewPage(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     tags: list[str] = Field(default_factory=list, max_length=60)
     idea: bool = False
+    board: bool = False
+
+
+class Reference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entry: str = Field(pattern=archive.ID)
+    shown: bool | None
+
+
+BoardWords = Annotated[list[Annotated[str, Field(min_length=1, max_length=120)]], Field(max_length=200)]
+
+
+class EntryWords(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    add: BoardWords = Field(default_factory=list)
+    drop: BoardWords = Field(default_factory=list)
+    restore: BoardWords = Field(default_factory=list)
+
+
+class Matching(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: Literal["exact", "balanced", "loose"]
+    ignore: BoardWords
 
 
 class PageChange(BaseModel):
@@ -164,7 +188,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -293,9 +317,158 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     @app.post(base + "/notebook/pages")
     def create(req: NewPage, client=write):
         with store.connection() as db:
-            made = archive.create(db, req.page, req.title, req.tags, req.idea)
+            made = archive.create(db, req.page, req.title, req.tags, req.idea, req.board)
         fonts.pack(made["page"])
         return made
+
+    @app.post(base + "/notebook/board")
+    async def board_add(request: Request, name: str = Query(min_length=1, max_length=400), page: str | None = Query(None, pattern=archive.ID),
+                        folder: str = Query("", max_length=2000), client=write):
+        """Put a file on the Quick Board, or add it to a page. The body is the file; `folder` is its place in a dropped folder."""
+        length = int(request.headers.get("content-length") or 0)
+        board_dir.mkdir(parents=True, exist_ok=True)
+        if length > board.MAX_FILE:
+            raise HTTPException(413, "That file is over 8 GB")
+        if shutil.disk_usage(board_dir).free - length < board.KEEP_FREE:
+            raise HTTPException(507, "Spark's disk is nearly full")
+        blob, digest, size = uuid.uuid4().hex, hashlib.sha256(), 0
+        draft, path, kept = board_dir / ("new-" + blob), board_dir / blob, False
+        try:
+            with draft.open("wb") as file:
+                async for part in request.stream():
+                    size += len(part)
+                    if size > board.MAX_FILE:
+                        raise HTTPException(413, "That file is over 8 GB")
+                    digest.update(part)
+                    await asyncio.to_thread(file.write, part)
+            if length and size != length:
+                raise HTTPException(400, "The file did not arrive whole. Try again.")
+            draft.replace(path)
+
+            def keep():
+                with store.connection() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    pid = page or archive.create(db, "", (board.clean_folder(folder).split("/")[0] if folder else "") or board.clean_name(name), board=True, empty=True)["id"]
+                    board.add(db, pid, name, blob, size, digest.hexdigest(), folder)
+                    return archive.get(db, pid)
+            made = await asyncio.to_thread(keep)
+            kept = True
+            return made
+        except KeyError:
+            raise HTTPException(404, "Page not found")
+        finally:
+            draft.unlink(missing_ok=True)
+            if not kept:
+                path.unlink(missing_ok=True)
+
+    @app.get(base + "/notebook/board/shared")
+    def board_shared(client=read):
+        """What the shared folder should hold, for the PC that fills it."""
+        with store.connection() as db:
+            return {"items": board.shared(db)}
+
+    @app.get(base + "/notebook/board/words/{pid}")
+    def board_words(pid: str = RoutePath(pattern=archive.ID), client=read):
+        with store.connection() as db:
+            row = db.execute("SELECT text,title FROM prompts WHERE id=? AND board=1 AND text!=''", (pid,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Page not found")
+        return Response(board.words(row)[2], media_type="application/octet-stream")
+
+    def stored(fid):
+        with store.connection() as db:
+            row = board.get(db, fid)
+        if row is None or not (board_dir / row["blob"]).is_file():
+            raise HTTPException(404, "This file is no longer kept")
+        return row, board_dir / row["blob"]
+
+    @app.get(base + "/notebook/files/{fid}")
+    def board_file(fid: str = RoutePath(pattern=board.ID), client=read):
+        row, path = stored(fid)
+        return FileResponse(path, media_type=board.media_type(row["name"]), filename=row["name"],
+                            headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
+
+    @app.post(base + "/notebook/files/{fid}/delete")
+    def board_file_delete(fid: str = RoutePath(pattern=board.ID), client=write):
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = board.get(db, fid)
+            if row is None:
+                raise HTTPException(404, "This file is no longer kept")
+            # What is shown as one folder is deleted as one.
+            unused = board.remove(db, board.of_page(db, row["page"], row["top"]) if row["top"] else [row])
+            page = archive.get(db, row["page"])
+        board.discard(board_dir, unused)
+        return page
+
+    @app.get(base + "/notebook/pages/{pid}/contents")
+    def board_contents(pid: str = RoutePath(pattern=archive.ID), client=read):
+        """Every file on a page, with its place in its folder."""
+        with store.connection() as db:
+            return {"items": [{k: r[k] for k in ("id", "name", "top", "folder", "kind", "size")} for r in board.of_page(db, pid)]}
+
+    @app.get(base + "/notebook/pages/{pid}/references")
+    def page_references(pid: str = RoutePath(pattern=archive.ID), client=read):
+        """The Quick Board entries this page talks about and the words that say so; for an entry, also where it is mentioned."""
+        with store.connection() as db:
+            try:
+                answer = references.of_page(db, pid)
+            except KeyError:
+                raise HTTPException(404, "Page not found")
+            for ref in answer["refs"]:
+                item = archive.get(db, ref["id"])
+                ref.update(files=item["files"], text=item["text"][:300])
+        return answer
+
+    @app.post(base + "/notebook/pages/{pid}/references")
+    def reference_change(req: Reference, pid: str = RoutePath(pattern=archive.ID), client=write):
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                references.choose(db, pid, req.entry, req.shown)
+            except KeyError:
+                raise HTTPException(404, "Page not found")
+        return page_references(pid, client)
+
+    @app.post(base + "/notebook/board/words/{pid}")
+    def entry_words(req: EntryWords, pid: str = RoutePath(pattern=archive.ID), client=write):
+        """The words an entry goes by when people talk about it."""
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                references.change_words(db, pid, req.add, req.drop, req.restore)
+            except KeyError:
+                raise HTTPException(404, "That is not on the Quick Board")
+        return page_references(pid, client)
+
+    @app.get(base + "/notebook/board/matching")
+    def matching(client=read):
+        with store.connection() as db:
+            return references.settings(db)
+
+    @app.post(base + "/notebook/board/matching")
+    def matching_change(req: Matching, client=write):
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return references.save_settings(db, req.level, req.ignore)
+
+    @app.post(base + "/notebook/files/{fid}/words")
+    async def board_hear(fid: str = RoutePath(pattern=board.ID), client=write):
+        """What is said in a film or recording."""
+        row, path = stored(fid)
+        if not board.can_hear(row["name"]):
+            raise HTTPException(422, "There is no speech to write down in this kind of file")
+        pieces, said = board.sound(path, row["name"]), []
+        try:
+            while (pcm := await asyncio.to_thread(next, pieces, None)) is not None:
+                said.append((await transcribe(pcm))["text"].strip())
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(422, str(exc))
+        except Exception as exc:
+            raise HTTPException(503, "Spark speech recognition is unavailable") from exc
+        finally:
+            await asyncio.to_thread(pieces.close)
+        return {"text": store.apply_saved_vocabulary("\n\n".join(filter(None, said)))}
 
     @app.get(base + "/notebook/fonts")
     def font_list(client=read):
@@ -580,7 +753,8 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             item = archive.get(db, pid)
             if item is None:
                 raise HTTPException(404, "Page not found")
-            return {"folder": library_folder, "file": archive.library_file(db, pid), "title": item["title"], "day": item["day"], "audio": item["audio"]}
+            return {"folder": library_folder, "file": archive.library_file(db, pid),
+                    "board": [i["path"] for i in board.shared(db) if i["id"] in {pid, *("file:" + f["id"] for f in board.of_page(db, pid))}], "title": item["title"], "day": item["day"], "audio": item["audio"]}
 
     @app.get(base + "/notebook/pages/{pid}/revisions")
     def revisions(pid: str = RoutePath(pattern=archive.ID), client=read):

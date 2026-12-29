@@ -26,6 +26,7 @@ class Spark:
         if not self.up: return 503, {}
         if "/erased" in route:
             return 200, {"items": [e for e in self.erased if e["seq"] > int(route.rsplit("=", 1)[1])]}
+        if route == "/notebook/board/shared": return 404, {}  # an older Spark
         rows = [] if "trash=only" in route else self.captures if route.startswith("/history") else self.entries
         offset = int(route.rsplit("offset=", 1)[1])
         return 200, {"items": rows[offset:offset + 100], "total": len(rows)}

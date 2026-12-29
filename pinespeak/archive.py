@@ -15,6 +15,7 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 
+from . import board, references
 from .commands import initialize as initialize_commands, idea_lead
 from .product_icons import product_id, words
 
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS prompt_book_pages (
  book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
 """
 ID = r"^(?:recording|capture|note):[A-Za-z0-9_-]{1,80}$"
-VIEWS = ("all", "ideas", "projects", "requests", "commands", "removed")
+VIEWS = ("all", "ideas", "projects", "requests", "commands", "removed", "board")
 FOLLOW_UP_SECONDS = 300
 REVISION_SECONDS = 600
 # Where a page is filed: the day and time it was said, unless it was moved by hand.
@@ -50,6 +51,7 @@ DAY = "coalesce(filed_day,date(spoken_at,'unixepoch','localtime'))"
 PLACE = "coalesce(place,spoken_at)"
 LEVELS = 2  # subpages, and subpages of those
 _ADDED = {"filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
+          "board": "INTEGER NOT NULL DEFAULT 0",  # put on the Quick Board
           "auto_title": "TEXT", "titled_for": "TEXT"}  # a written title, and the words it was written for
 _IDEA = re.compile(r"\bideas?\b", re.I)
 _NOT_IDEA = re.compile(r"\b(?:no|any|(?:have|has|had|having)n'?t an|not have an)\s+ideas?\b", re.I)
@@ -173,7 +175,7 @@ def clip_time(session_id):
 
 
 def initialize(db, history_query):
-    db.executescript(SCHEMA)
+    db.executescript(SCHEMA + board.SCHEMA + references.SCHEMA)
     have = {r["name"] for r in db.execute("PRAGMA table_info(prompts)")}
     for name, kind in _ADDED.items():
         if name not in have:
@@ -231,7 +233,7 @@ def follows_idea(db, spoken_at):
 def _where(view="all", q="", project=None, day=None, book=None):
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
     clauses += {"ideas": ["idea=1"], "projects": ["projects!='[]'"], "commands": ["run.id IS NOT NULL"],
-                "requests": ["idea=0", "projects='[]'", "run.id IS NULL"]}.get(view, [])
+                "requests": ["idea=0", "projects='[]'", "run.id IS NULL", "board=0"], "board": ["board=1"]}.get(view, [])
     for word in q.split():
         term = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
         clauses.append("(text LIKE ? ESCAPE '\\' OR coalesce(title,auto_title) LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR original LIKE ? ESCAPE '\\')")
@@ -249,6 +251,9 @@ def _where(view="all", q="", project=None, day=None, book=None):
 
 
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
+            "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'count',n)) FROM (SELECT min(id) AS id,CASE top WHEN '' THEN name ELSE top END AS name,"
+            "CASE top WHEN '' THEN kind ELSE 'Folders' END AS kind,sum(size) AS size,count(*) AS n,top='' AS loose "
+            "FROM prompt_files f WHERE f.page=prompts.id GROUP BY top,CASE top WHEN '' THEN id END ORDER BY loose,2 COLLATE NOCASE)) AS files,"
             "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,"
             "coalesce((SELECT seconds FROM watch_clips w WHERE prompts.id='capture:'||w.id),(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL)) AS audio_seconds,"
             "(EXISTS(SELECT 1 FROM watch_clips w WHERE prompts.source!='note' AND prompts.id='capture:'||w.id) OR EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL)) AS has_audio,run.id AS command_run,run.command_name,run.target AS command_target,run.state AS command_state,"
@@ -267,6 +272,7 @@ def _view(row):
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
+            "board": bool(item["board"]), "files": json.loads(item["files"]),
             "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"],
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
@@ -335,15 +341,15 @@ def get(db, pid):
     return _view(db.execute(_COLUMNS + _where("all")[0].replace("removed_at IS NULL", "prompts.id=?"), (pid,)).fetchone())
 
 
-def create(db, page, title=None, tags=(), idea=False):
+def create(db, page, title=None, tags=(), idea=False, board=False, empty=False):
     page = clean(page)
     text = plain(page)
-    if not text:
+    if not text and not empty:
         raise ValueError("The page is empty")
     now, pid = time.time(), "note:" + uuid.uuid4().hex
-    db.execute("INSERT INTO prompts(id,source,original,text,page,title,spoken_at,logged_at,updated_at,tags,projects,idea,idea_set)"
-               " VALUES(?,'note',?,?,?,?,?,?,?,?,?,?,?)", (pid, text, text, page, title or None, now, now, now, json.dumps(list(tags)),
-                                                       json.dumps(projects_in(text, tags)), int(idea or says_idea(text, tags)), int(idea)))
+    db.execute("INSERT INTO prompts(id,source,original,text,page,title,spoken_at,logged_at,updated_at,tags,projects,idea,idea_set,board)"
+               " VALUES(?,'note',?,?,?,?,?,?,?,?,?,?,?,?)", (pid, text, text, page, title or None, now, now, now, json.dumps(list(tags)),
+                                                       json.dumps(projects_in(text, tags)), int(idea or says_idea(text, tags)), int(idea), int(board)))
     return get(db, pid)
 
 
@@ -419,6 +425,7 @@ def delete(db, pid):
     db.execute("UPDATE prompts SET parent=?,updated_at=? WHERE parent=?", (row["parent"], now, pid))
     for table in ("prompt_revisions", "prompt_book_pages", "command_runs"):
         db.execute(f"DELETE FROM {table} WHERE prompt_id=?", (pid,))
+    references.forget_page(db, pid)
     db.execute("DELETE FROM prompts WHERE id=?", (pid,))
     return True
 
@@ -503,9 +510,10 @@ def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=Fals
     for i in ids:
         row = rows[i]
         db.execute("INSERT INTO prompts(id,source,original,text,page,title,spoken_at,logged_at,updated_at,tags,projects,projects_set,idea,idea_set,"
-                   "filed_day,place,parent) VALUES(?,'note',?,?,?,?,?,?,?,?,?,1,?,1,?,?,?)",
+                   "filed_day,place,parent,board) VALUES(?,'note',?,?,?,?,?,?,?,?,?,1,?,1,?,?,?,?)",
                    (made[i], row["text"], row["text"], row["page"], row["title"], row["spoken_at"], now, now, row["tags"], row["projects"], row["idea"],
-                    day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent)))
+                    day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent), row["board"]))
+        board.copy(db, i, made[i])
     return [get(db, i) for i in made.values()]
 
 

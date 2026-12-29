@@ -12,6 +12,14 @@ Every request gets a short written title, made in the background by a small mode
 
 Playing a recording slides a media player down over the page: pictures of what the recording is about, its title, when and on which device it was said, which computer transcribed it, previous / play / next, a sound meter and a position slider.
 
+Quick Board, at the bottom left of the Notebook, keeps anything pasted or dropped on it (links, text, pictures, films, folders, programs, any file up to 8 GB) as an entry that every computer can copy from. The files are also sorted by kind into the shared folder.
+
+Pages list the Quick Board entries they mention, with the words that matched, which can be corrected.
+
+"Send to Pine" in the Windows right-click menu puts files, folders and the clipboard on the Quick Board while PineLink runs; a small extension does the same for text, links and media in Edge and Chrome.
+
+With several pages open, a selection can be dragged across all of them, and a copy button in the corner copies everything shown.
+
 Several selected requests open as one run of text without headings, one blank line apart, ready to copy.
 
 The Notebook window reopens at the same screen, position and size as when it was closed.
