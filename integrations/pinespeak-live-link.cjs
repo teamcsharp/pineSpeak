@@ -558,14 +558,14 @@ class LiveLink {
   }
   loseButtonLease(turn,reason=''){
     if(turn!==this.epoch||!this.enabled||this.mode!=='button')return;
-    const active=this.buttonActive,lease=this.lease,transferred=reason==='transferred';++this.epoch;this.native.cancel?.();
+    const active=this.buttonActive,lease=this.lease,watching=reason==='watch',transferred=reason==='transferred';++this.epoch;this.native.cancel?.();
     this.enabled=false;this.lease=null;this.buttonActive=false;this.buttonRecording=false;this.targets.clear();
     this.cancel(this.timer);this.timer=null;this.cancel(this.heartbeatTimer);this.heartbeatTimer=null;
-    this.state=transferred?'disabled':'unavailable';this.progress='';
+    this.state=transferred||watching?'disabled':'unavailable';this.progress='';
     if(transferred){this.isServerRecipient=false;this.userWasIdle=true;this.transferredAwayAt=this.clock();}
-    this.reason=transferred?'Live Link moved to another computer. Move the mouse or type here to bring it back.':'Live Link connection lost. Saved recordings remain in History; enable again to link this computer.';
-    if(active&&!transferred)this.buttonReceipt('unavailable','',this.reason,4500);
-    this.trace('lease_closed',{reason:transferred?'transferred':'connection_lost'});this.emit();if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(250);if(lease&&!transferred)this.post(BUTTON_BASE+'/'+lease+'/stop',{keep_wanted:true}).catch(()=>{});
+    this.reason=watching?'The pendant is in watch mode. liveSpeak comes back when it ends.':transferred?'Live Link moved to another computer. Move the mouse or type here to bring it back.':'Live Link connection lost. Saved recordings remain in History; enable again to link this computer.';
+    if(active&&!transferred&&!watching)this.buttonReceipt('unavailable','',this.reason,4500);
+    this.trace('lease_closed',{reason:watching?'watch':transferred?'transferred':'connection_lost'});this.emit();if(this.historyWakeEnabled&&!this.historyWakeClosed)this.queueHistoryWake(250);if(lease&&!transferred)this.post(BUTTON_BASE+'/'+lease+'/stop',{keep_wanted:true}).catch(()=>{});
   }
   queueButtonHeartbeat(turn){
     this.cancel(this.heartbeatTimer);
@@ -2106,8 +2106,8 @@ function install(options){
   if(usePineLinkFastPath&&widget){ownTimer=setTimeout(learnProjects,2000);ownTimer.unref?.();}
   const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
     if(name==='nabu.activity')widget.showNabu(String(data?.phase||''),data?.text);
-    // Three taps start with two, which opened History. The notebook replaces it.
-    if(name==='notebook.open')widget.closeHistory();
+    // Three taps start with two, which opened History. What the third does replaces it.
+    if(name==='notebook.open'||name==='history.close')widget.closeHistory();
   }):null;
   const close=()=>{if(updater)updater.closed=true;clearTimeout(updateTimer);ownStopped=true;clearTimeout(ownTimer);stopNabu?.();localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
   let localAsr=null;

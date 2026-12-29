@@ -701,7 +701,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      const content=document.createElement('div');content.className='history-content';
      const heading=document.createElement('h2');heading.className='history-row-title';heading.textContent=title;heading.title=title;
      const meta=document.createElement('div');meta.className='history-meta';
-     const source=document.createElement('span');source.textContent=({clip:'Clip recording',live_link:'Live Link',quick_clipboard:'Quick clipboard',nabu:'Nabu dictation'})[entry.source]||'Saved capture';meta.append(source);
+     const source=document.createElement('span');source.textContent=({clip:'Clip recording',live_link:'Live Link',quick_clipboard:'Quick clipboard',nabu:'Nabu dictation',watch:'Watch mode'})[entry.source]||'Saved capture';meta.append(source);
      if(entry.completion==='partial'||entry.status==='partial'){const partial=document.createElement('span');partial.textContent='\u00b7 Partial capture';partial.className='history-pending';meta.append(partial);}
      const saved=dateLabel(entry.saved_at);
      if(saved){const time=document.createElement('time');time.textContent='\u00b7 '+saved;time.title='Saved '+saved;const date=new Date(typeof entry.saved_at==='number'?entry.saved_at*1000:entry.saved_at);time.dateTime=date.toISOString();meta.append(time);}

@@ -7,6 +7,8 @@ The Clip keeps its complete copy. Anything short of a provably whole session
 falls back to the ordinary download, which asks only for the missing segments.
 """
 import asyncio
+import base64
+import binascii
 import json
 import re
 from collections import OrderedDict
@@ -15,6 +17,12 @@ from types import SimpleNamespace
 MIN_FIRMWARE = (1, 0, 1)
 GLYPHY_FIRMWARE = (1, 0, 2)
 GLYPHY_TASKS = ("reading", "typed")
+ANIM_FIRMWARE = (1, 0, 5)
+ANIM_SLOTS = ("idle", "stopped", "reading", "typed", "history", "triple", "watch", "heard", "sync", "synced")
+
+
+class Refused(Exception):
+    """Why the Clip's screen cannot be changed now. Safe to show."""
 
 
 def chunks(directory):
@@ -35,6 +43,7 @@ class LiveSync:
         self.results = OrderedDict()
         self.firmware = None  # (connection_epoch, version)
         self.glyphy_task = None
+        self.anim_lock = asyncio.Lock()
         journal.listener = self.observe
 
     def attach_loop(self, loop):
@@ -99,6 +108,46 @@ class LiveSync:
 
         self.glyphy_task = asyncio.create_task(send())
         return True
+
+    async def screen(self, slot=None, data=None, crc=0, every=None, show=None, tell=None):
+        """Change an animation on the Clip. It gives way to recordings between any two pieces."""
+        async with self.anim_lock:
+            device = self.get_existing()
+            if device is None or not device.is_connected:
+                raise Refused("The pendant is not connected")
+            if not await self._supported(device) or self.firmware[1] < ANIM_FIRMWARE:
+                raise Refused("The pendant needs firmware 1.0.5 for animations")
+            epoch = self.journal.connection_epoch
+
+            async def ask(command):
+                for _ in range(150):
+                    if self.journal.connection_epoch != epoch or not device.is_connected:
+                        raise Refused("The pendant went out of range")
+                    if self.journal.state == "IDLE" and not (self.active or self.ordinary or self.busy()):
+                        break
+                    await asyncio.sleep(0.2)
+                else:
+                    raise Refused("The pendant is busy with a recording")
+                try:
+                    reply = await device.send_command("AT+ANIM=" + command)
+                except Exception as exc:
+                    raise Refused("The pendant did not answer") from exc
+                if not reply.get("ok"):
+                    raise Refused(str(reply.get("msg") or "The pendant refused the animation")[:100])
+
+            if every is not None:
+                await ask(f"every,{int(every)}")
+            if slot in ANIM_SLOTS and data is None:
+                await ask("drop," + slot)
+            elif slot in ANIM_SLOTS:
+                await ask(f"new,{len(data)}")
+                for at in range(0, len(data), 168):  # a command holds at most 255 characters
+                    await ask(f"w,{at},{base64.b64encode(data[at:at + 168]).decode()}")
+                await ask(f"keep,{slot},{crc:08x}")
+            if tell:
+                await ask("tell," + tell)
+            if show in ANIM_SLOTS:
+                await ask("show," + show)
 
     async def _receive(self, sid):
         device = self.get_existing()
@@ -208,5 +257,23 @@ def install(app, get_existing, journal, session_dir, transfer_factory, busy):
     @app.post("/api/glyphy/{task}")
     async def glyphy(task: str):
         return {"ok": True, "shown": live.show_glyphy(task)}
+
+    from fastapi import Body, HTTPException
+
+    @app.post("/api/anim")
+    async def anim(body: dict = Body(...)):
+        data, every, tell = body.get("data"), body.get("every"), body.get("tell")
+        try:
+            data = None if data is None else base64.b64decode(data, validate=True)
+            if every is not None and not 0 <= int(every) <= 240 or data is not None and len(data) > 16 + 120 * 528:
+                raise ValueError
+            if tell is not None and not re.fullmatch(r"[ -~]{1,199}", str(tell)):
+                raise ValueError
+            await live.screen(body.get("slot"), data, int(body.get("crc") or 0), every, body.get("show"), tell)
+        except (ValueError, TypeError, binascii.Error):
+            raise HTTPException(422, "Not an animation")
+        except Refused as exc:
+            raise HTTPException(503, str(exc))
+        return {"ok": True}
 
     return live

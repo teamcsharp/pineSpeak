@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
  recording_id TEXT, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
  created_at REAL NOT NULL, updated_at REAL NOT NULL, claimed_at REAL, acknowledged_at REAL);
 CREATE INDEX IF NOT EXISTS delivery_inbox ON deliveries(destination_id,status,created_at);
+CREATE TABLE IF NOT EXISTS watch_clips (id TEXT PRIMARY KEY, seconds REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS capture_history (
  id TEXT PRIMARY KEY, source TEXT NOT NULL, text TEXT NOT NULL,
  segments TEXT NOT NULL, started_at REAL, created_at REAL NOT NULL,
@@ -218,7 +219,7 @@ class Store:
         """
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", capture_id):
             raise ValueError("Invalid capture identifier")
-        if source not in ("live_link", "quick_clipboard", "nabu"):
+        if source not in ("live_link", "quick_clipboard", "nabu", "watch"):
             raise ValueError("Invalid capture source")
         if started_at is not None and not math.isfinite(started_at):
             raise ValueError("Invalid capture time")
@@ -646,6 +647,8 @@ class Store:
             row = None
             if kind == "capture":
                 row = db.execute("DELETE FROM capture_history WHERE id=? RETURNING id", (item_id,)).fetchone()
+                if row and db.execute("DELETE FROM watch_clips WHERE id=? RETURNING id", (item_id,)).fetchone() and data_dir:
+                    (Path(data_dir) / "watch" / (item_id + ".wav")).unlink(missing_ok=True)
                 if row:
                     self.event(db, "capture.deleted", {"capture_id": item_id, "actor": actor})
             elif kind == "recording":

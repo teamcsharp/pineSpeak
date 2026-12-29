@@ -51,6 +51,7 @@ class ExternalDictationRouter:
         # A triple press waiting for the active PC to open the notebook.
         self._notebook: dict[str, Any] | None = None
         self._notebook_seen: deque[str] = deque(maxlen=64)
+        self._close_history_at = 0.0
         self._load_persisted_mode()
 
     def note_activity(self, phase: str, turn: int = 0) -> dict[str, Any]:
@@ -75,6 +76,25 @@ class ExternalDictationRouter:
                 self._notebook_seen.append(gesture_id)
             self._notebook = {"source": source, "at": time.time()}
             return {"ok": True, "accepted": True, "target_pc": self.active_pc_name}
+
+    def first_time(self, gesture_id: str) -> bool:
+        """Whether this gesture is new. Asking marks it as handled."""
+        with self._lock:
+            if gesture_id in self._notebook_seen:
+                return False
+            self._notebook_seen.append(gesture_id)
+            return True
+
+    def close_history(self) -> None:
+        """A third press does something else: put away the History its first two opened."""
+        with self._lock:
+            self._close_history_at = time.time()
+
+    def _claim_close_locked(self, now: float, is_primary: bool) -> bool:
+        if not is_primary or now - self._close_history_at > self.NOTEBOOK_SECONDS:
+            return False
+        self._close_history_at = 0.0
+        return True
 
     def _claim_notebook_locked(self, now: float, is_primary: bool, is_best: bool) -> dict[str, Any] | None:
         asked = self._notebook
@@ -382,6 +402,7 @@ class ExternalDictationRouter:
                 "server_time": now,
                 "items": claimed,
                 "notebook": self._claim_notebook_locked(now, is_primary, best_pc == client_hash),
+                "close_history": self._claim_close_locked(now, is_primary),
                 # Only the PC that will receive the words shows the bubble.
                 "activity": {**self.activity, "age": round(now - self.activity["at"], 2)} if is_primary else None,
             }

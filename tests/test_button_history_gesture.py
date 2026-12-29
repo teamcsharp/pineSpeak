@@ -42,7 +42,7 @@ def test_only_exact_idle_raw_firmware_gesture_is_journaled():
     owner, device = observer_fixture()
     assert owner.snapshot()["history_gesture_protocol_supported"] is True
     assert owner.snapshot()["history_gesture_supported"] is False
-    for raw in ({"event": "button", "status": "single_click"},
+    for raw in ({"event": "button", "status": "quadruple_click"},
                 {"event": "button", "status": "double_tap"},
                 {"event": "double_click"}, {"event": "state", "state": "IDLE"}):
         device.event_callback(raw)
@@ -294,7 +294,7 @@ def test_third_press_opens_the_notebook_once_with_or_without_live_link(tmp_path,
     async def scenario():
         link, live, owner, device, calls, store = await setup(tmp_path)
         asked = []
-        link.on_notebook = lambda source, gesture: asked.append((source, gesture))
+        link.on_press = lambda press, gesture: asked.append((press, gesture))
         try:
             lease = await link.start("pinebox", "history-test-computer")
             look = lambda: link.poll(link.current)
@@ -306,7 +306,12 @@ def test_third_press_opens_the_notebook_once_with_or_without_live_link(tmp_path,
             device.event_callback({"event": "button", "status": "triple_click"})
             await look()
             await look()
-            assert asked == [("pendant", owner.boot_id + ":2")]
+            assert asked == [("triple", owner.boot_id + ":2")]
+            owner._last_single_tap_at = 0.0
+            device.event_callback({"event": "button", "status": "single_click"})
+            await look()
+            await look()
+            assert asked[1:] == [("single", owner.boot_id + ":3")]
         finally:
             await link.close()
             await live.close()

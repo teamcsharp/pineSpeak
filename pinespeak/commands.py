@@ -19,7 +19,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS voice_commands (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, triggers TEXT NOT NULL, target TEXT NOT NULL,
  template TEXT NOT NULL DEFAULT '{all}', tool TEXT, arguments TEXT, by_name INTEGER NOT NULL DEFAULT 0,
- station_check TEXT, max_age REAL NOT NULL DEFAULT 300, enabled INTEGER NOT NULL DEFAULT 1,
+ station_check TEXT, max_age REAL NOT NULL DEFAULT 86400, enabled INTEGER NOT NULL DEFAULT 1,
  created_at REAL NOT NULL, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS command_runs (
  id TEXT PRIMARY KEY, prompt_id TEXT NOT NULL UNIQUE, command_id TEXT NOT NULL, command_name TEXT NOT NULL,
@@ -28,11 +28,13 @@ CREATE TABLE IF NOT EXISTS command_runs (
 CREATE INDEX IF NOT EXISTS command_runs_created ON command_runs(created_at DESC);
 """
 HOURS = 3600
+KEEP_TRYING = 24 * HOURS  # both for words that reach Spark late and for systems that are down
+RETRY = (2, 3, 5, 10, 15, 30)
 # {all} is everything said, {rest} is what followed the trigger.
 STARTERS = (
     dict(id="idea-board", name="Add to idea board", target="ideas", template="{rest}", max_age=0,
          triggers=["add to idea board", "add to the idea board", "add to my idea board", "add this to the idea board", "new idea"]),
-    dict(id="radio", name="Give the DJs a topic", target="radio", template="{rest}", max_age=12 * HOURS,
+    dict(id="radio", name="Give the DJs a topic", target="radio", template="{rest}",
          triggers=["to the radio", "to the radio station", "to the DJs", "tell the DJs", "tell the radio"]),
     dict(id="export", name="Export from Pine Box", target="pinebox", template="{all}", station_check="parse_export_command",
          triggers=["export"]),
@@ -59,11 +61,15 @@ MAX_NAMED_WORDS = 60
 
 def initialize(db):
     db.executescript(SCHEMA)
+    if not db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_wait'").fetchone():
+        # They used to be dropped after 5 minutes (12 hours for topics).
+        db.execute("UPDATE voice_commands SET max_age=? WHERE max_age IN (300,43200)", (KEEP_TRYING,))
+        db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_wait','1')")
     if db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_seeded'").fetchone():
         return
     now = time.time()
     for item in STARTERS:
-        row = {"by_name": 0, "station_check": None, "max_age": 300, **item, "triggers": json.dumps(item["triggers"])}
+        row = {"by_name": 0, "station_check": None, "max_age": KEEP_TRYING, **item, "triggers": json.dumps(item["triggers"])}
         db.execute("INSERT OR IGNORE INTO voice_commands(" + ",".join(row) + ",created_at,updated_at) VALUES(" + "?," * len(row) + "?,?)",
                    [*row.values(), now, now])
     db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_seeded','1')")
@@ -135,7 +141,7 @@ def save(db, data, cid=None):
     arguments = data.get("arguments")
     row = {"name": name, "triggers": json.dumps(triggers), "target": data["target"], "template": data.get("template") or "{all}",
            "tool": data.get("tool") or None, "arguments": json.dumps(arguments) if arguments else None,
-           "by_name": int(data.get("by_name", False)), "max_age": data.get("max_age", 300), "enabled": int(data.get("enabled", True)),
+           "by_name": int(data.get("by_name", False)), "max_age": data.get("max_age", KEEP_TRYING), "enabled": int(data.get("enabled", True)),
            "updated_at": now}
     if cid is None:
         cid = uuid.uuid4().hex[:12]
@@ -149,10 +155,29 @@ class CommandError(Exception):
     """A message that is safe to show."""
 
 
+class NotDelivered(CommandError):
+    """It certainly did not arrive, so it is safe to send again."""
+
+
+class Uncertain(CommandError):
+    """It was sent, but no answer came back. Sending it again could do it twice."""
+
+
+# "Export ..." can also be ordinary dictation. With Pine Box down it cannot be asked, so only these are held for it.
+_FOR_STATION = re.compile(r"\b(?:pine|radio|station|broadcast|show|pip|last\s+(?:\S+\s+){0,3}(?:seconds?|minutes?|hours?))", re.I)
+
+
+def _status(exc):
+    """The HTTP status inside an error, also when it is wrapped in a group."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code
+    return next((s for e in getattr(exc, "exceptions", ()) if (s := _status(e))), None)
+
+
 class CommandCenter:
     def __init__(self, store, targets_file):
         self.store, self.targets_file = store, Path(targets_file)
-        self._targets, self._stamp, self.tasks = {}, None, set()
+        self._targets, self._stamp, self.tasks, self.down = {}, None, set(), {}
 
     # --- where commands may go
     def targets(self):
@@ -210,7 +235,8 @@ class CommandCenter:
                 if not await self.station_claims(text, item["station_check"]):
                     return None
             except (httpx.HTTPError, ValueError, CommandError):
-                return None
+                if not _FOR_STATION.search(text):
+                    return None
         sent = fill(item["template"], rest, text)
         if item["arguments"]:
             sent = json.dumps(fill(item["arguments"], rest, text), ensure_ascii=False)
@@ -250,6 +276,20 @@ class CommandCenter:
             log.exception("command_check_failed")
             return None
 
+    async def order(self, text, key):
+        """Run a saved command without anything being said, such as from a button. At most once for each key."""
+        found = await self.preview(text)
+        if found is None or found["command"]["target"] == "ideas":
+            raise CommandError("\u201c" + text + "\u201d is not a command that can run right now")
+        item, now = found["command"], time.time()
+        run = {"id": uuid.uuid4().hex, "prompt_id": key, "command_id": item["id"], "command_name": item["name"], "target": item["target"],
+               "sent": found["sent"], "state": "queued", "reply": None, "created_at": now, "updated_at": now}
+        with self.store.connection() as db:
+            new = db.execute("INSERT OR IGNORE INTO command_runs(" + ",".join(run) + ") VALUES(" + ",".join("?" * len(run)) + ")", list(run.values())).rowcount
+        if new:
+            self.start(run)
+        return run
+
     def held(self, prompt_id):
         """The command these words were claimed by, for the PC's activity pill."""
         with self.store.connection() as db:
@@ -258,7 +298,7 @@ class CommandCenter:
 
     # --- doing
     def start(self, run):
-        if run and run["state"] == "queued":
+        if run and run["state"] in ("queued", "waiting"):
             task = asyncio.create_task(self.perform(run))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
@@ -266,29 +306,98 @@ class CommandCenter:
     def _set(self, run, state, reply=None):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            changed = db.execute("UPDATE command_runs SET state=?,reply=?,updated_at=? WHERE id=? AND state IN ('queued','running')",
+            changed = db.execute("UPDATE command_runs SET state=?,reply=?,updated_at=? WHERE id=? AND state IN ('queued','running','waiting')",
                                  (state, reply, time.time(), run["id"])).rowcount
-            if changed and state != "running":
+            if changed and state not in ("running", "waiting"):
                 self.store.event(db, "command.finished", {"run_id": run["id"], "prompt_id": run["prompt_id"], "state": state,
                                                           "command": run["command_name"], "target": run["target"]})
         return bool(changed)
 
     async def perform(self, run):
-        if not self._set(run, "running"):
-            return
+        """Send it, and keep trying for a day while the system it is for cannot be reached."""
+        place = "pinebox" if run["target"] in ("pinebox", "radio", "repair") else run["target"]
+        line, since, unsure, tries = self.down.setdefault(place, []), time.time(), run.get("unsure", False), 0
+        if unsure:
+            since = run["created_at"]
         try:
-            with self.store.connection() as db:
-                item = db.execute("SELECT * FROM voice_commands WHERE id=?", (run["command_id"],)).fetchone()
-            reply = await self.send(run["target"], run["sent"], view({**dict(item), "uses": 0}) if item else None)
-            self._set(run, "done", str(reply or "Done")[:4000])
+            while True:
+                # In the order they were said, once the system is back.
+                while line and run["id"] in line and line[0] != run["id"]:
+                    await asyncio.sleep(1)
+                if not self._set(run, "running"):
+                    return
+                try:
+                    with self.store.connection() as db:
+                        item = db.execute("SELECT * FROM voice_commands WHERE id=?", (run["command_id"],)).fetchone()
+                    item = view({**dict(item), "uses": 0}) if item else None
+                    if unsure and await self._topic_arrived(run["sent"], since):
+                        reply = "Queued as the DJs' next topic"
+                    else:
+                        if item and item["station_check"]:
+                            await self._ask_station(run["sent"], item["station_check"])
+                        reply = await self.send(run["target"], run["sent"], item)
+                    self._set(run, "done", str(reply or "Done")[:4000])
+                    return
+                except (NotDelivered, Uncertain) as exc:
+                    if isinstance(exc, Uncertain):
+                        if run["target"] != "radio":  # a topic can be looked up, anything else cannot
+                            raise
+                        unsure = True
+                    if time.time() - run["created_at"] > KEEP_TRYING:
+                        raise CommandError(str(exc) + ". It was tried for 24 hours") from exc
+                    if run["id"] not in line:
+                        line.append(run["id"])
+                    if not tries:
+                        log.warning("Command \"%s\" is waiting: %s", run["command_name"], exc)
+                    self._set(run, "waiting", str(exc) + ". It is tried again until it works")
+                    await asyncio.sleep(RETRY[min(tries, len(RETRY) - 1)])
+                    tries += 1
         except CommandError as exc:
             self._set(run, "failed", str(exc)[:500])
         except asyncio.CancelledError:
-            self._set(run, "failed", "PineSpeak restarted before an answer came back")
-            raise
+            raise  # recover() goes on with it after the restart
         except Exception as exc:
             log.warning("command_failed target=%s error=%s", run["target"], type(exc).__name__)
             self._set(run, "failed", "No usable answer from " + run["target"] + " (" + type(exc).__name__ + ")")
+        finally:
+            if run["id"] in line:
+                line.remove(run["id"])
+
+    async def _ask_station(self, text, parser):
+        try:
+            claimed = await self.station_claims(text, parser)
+        except httpx.HTTPStatusError as exc:
+            self._ok(exc.response, "Pine Box")
+            raise
+        except (httpx.HTTPError, ValueError) as exc:
+            raise NotDelivered("Pine Box is not answering") from exc
+        if not claimed:
+            raise CommandError("Pine Box did not recognise this as something to export")
+
+    async def _topic_arrived(self, text, since):
+        """Whether an earlier try did reach the DJs, although its answer was lost."""
+        target = self.targets().get("pinebox") or {}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=5), trust_env=False) as client:
+                answer = await client.get(target["url"].rstrip("/") + "/api/dj/topics", headers={**self._headers(target), "User-Agent": "PineSpeak"})
+            self._ok(answer, "Pine Box")
+            rows = answer.json()["topics"]
+        except CommandError:
+            raise
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
+            raise Uncertain("Pine Box is not answering") from exc
+        text = " ".join(text[:400].split())
+        return any(r.get("added", 0) >= int(since) and " ".join(str(r.get("text", "")).split()) == text for r in rows)
+
+    async def again(self, run_id):
+        """Run one that failed or was not run, because the person asked for it."""
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("UPDATE command_runs SET state='queued',reply=NULL,created_at=?,updated_at=? WHERE id=? AND state IN ('failed','late') RETURNING *",
+                             (time.time(), time.time(), run_id)).fetchone()
+        if row is None:
+            raise KeyError(run_id)
+        self.start(dict(row))
 
     async def send(self, target_id, sent, item=None):
         targets = self.targets()
@@ -299,18 +408,18 @@ class CommandCenter:
             base, headers = target["url"].rstrip("/"), {**self._headers(target), "User-Agent": "PineSpeak"}
             async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=5), trust_env=False) as client:
                 if target_id == "radio":
-                    answer = await client.post(base + "/api/dj/topics", headers=headers, json={"text": sent[:400], "kind": "topic", "next": True})
+                    answer = await self._post(client, "Pine Box", base + "/api/dj/topics", headers=headers, json={"text": sent[:400], "kind": "topic", "next": True})
                     self._ok(answer, "Pine Box")
                     return "Queued as the DJs' next topic" + (" (first 400 characters)" if len(sent) > 400 else "")
                 try:
-                    answer = await client.post(base + "/v1/chat/completions", headers=headers,
+                    answer = await self._post(client, "Pine Box", base + "/v1/chat/completions", headers=headers,
                                                json={"stream": False, "messages": [{"role": "user", "content": sent}]})
-                except httpx.ConnectError:
+                except NotDelivered:
                     if target_id != "repair" or not target.get("lifeboat_url"):
-                        raise CommandError("Pine Box is not answering") from None
+                        raise
                     # The station's own program is down: its lifeboat restarts it.
                     key = headers["Authorization"].removeprefix("Bearer ")
-                    answer = await client.post(target["lifeboat_url"].rstrip("/") + "/restart/spark-agent", headers={"X-Lifeboat-Key": key})
+                    answer = await self._post(client, "The Pine Box lifeboat", target["lifeboat_url"].rstrip("/") + "/restart/spark-agent", headers={"X-Lifeboat-Key": key})
                     self._ok(answer, "The Pine Box lifeboat")
                     return "Pine Box was down; its lifeboat is restarting it"
                 self._ok(answer, "Pine Box")
@@ -322,8 +431,20 @@ class CommandCenter:
         if not tool:
             raise CommandError("Choose which tool this command uses")
         arguments = json.loads(sent) if (item or {}).get("arguments") else fill(target.get("arguments") or {"text": "{all}"}, sent, sent)
-        async with self.mcp(target) as session:
-            result = await session.call_tool(tool, arguments)
+        name, sent_it, result = target.get("name", target_id), False, None
+        try:
+            async with self.mcp(target) as session:
+                sent_it = True
+                result = await session.call_tool(tool, arguments)
+        except CommandError:
+            raise
+        except Exception as exc:
+            if result is None:  # otherwise only the goodbye failed
+                refused = _status(exc)
+                if refused in (400, 401, 403, 404) and not sent_it:
+                    raise CommandError(f"{name} refused it (HTTP {refused})") from exc
+                raise (Uncertain(f"{name} stopped answering. It may have worked; run it again if not") if sent_it
+                       else NotDelivered(f"{name} is not answering")) from exc
         words = "\n".join(c.text for c in result.content if getattr(c, "text", None))
         if result.isError:
             raise CommandError(words or "The tool reported an error")
@@ -338,7 +459,18 @@ class CommandCenter:
         return words
 
     @staticmethod
+    async def _post(client, name, url, **what):
+        try:
+            return await client.post(url, **what)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise NotDelivered(name + " is not answering") from exc
+        except httpx.HTTPError as exc:
+            raise Uncertain(name + " stopped answering. It may have worked; run it again if not") from exc
+
+    @staticmethod
     def _ok(answer, name):
+        if answer.status_code in (408, 425, 429, 503):  # busy or still starting: nothing was done
+            raise NotDelivered(f"{name} is not ready yet")
         if answer.is_error:
             raise CommandError(f"{name} refused it (HTTP {answer.status_code})")
 
@@ -371,10 +503,14 @@ class CommandCenter:
                                                 "ORDER BY r.created_at DESC LIMIT ?", (limit,))]
 
     def recover(self):
-        """A command cut off by a restart is reported, never repeated."""
+        """After a restart: the runs to go on with. One that was already sent is not repeated, unless it can be looked up."""
         with self.store.connection() as db:
-            db.execute("UPDATE command_runs SET state='failed',reply='PineSpeak restarted before an answer came back',updated_at=? "
-                       "WHERE state IN ('queued','running')", (time.time(),))
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE command_runs SET state='failed',reply='PineSpeak restarted before an answer came back. It may have worked; run it again if not',updated_at=? "
+                       "WHERE state='running' AND target!='radio'", (time.time(),))
+            rows = [dict(r) for r in db.execute("SELECT * FROM command_runs WHERE state IN ('queued','waiting','running') ORDER BY created_at,rowid")]
+            db.execute("UPDATE command_runs SET state='waiting' WHERE state='running'")
+        return [{**r, "state": "waiting", "unsure": r["target"] == "radio" and r["state"] != "queued"} for r in rows]
 
     async def close(self):
         for task in list(self.tasks):

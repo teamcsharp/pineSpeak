@@ -1,12 +1,13 @@
 diff --git a/applications/clip/CMakeLists.txt b/applications/clip/CMakeLists.txt
-index 7926588..2eb3c4d 100644
+index 7926588..55e66f7 100644
 --- a/applications/clip/CMakeLists.txt
 +++ b/applications/clip/CMakeLists.txt
-@@ -34,6 +34,7 @@ target_sources(app PRIVATE
+@@ -34,6 +34,8 @@ target_sources(app PRIVATE
      src/haptic.c
      src/button.c
      src/display.c
 +    src/glyphy.c
++    src/anim.c
      src/icons.c
      src/wifi.c
      src/wifi_udp.c
@@ -42,17 +43,76 @@ index a6de192..fefa335 100644
  
  config CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC
 diff --git a/applications/clip/VERSION b/applications/clip/VERSION
-index b52a931..343c6ff 100644
+index b52a931..cab2cb7 100644
 --- a/applications/clip/VERSION
 +++ b/applications/clip/VERSION
 @@ -1,4 +1,4 @@
  VERSION_MAJOR = 1
  VERSION_MINOR = 0
 -PATCHLEVEL = 0
-+PATCHLEVEL = 4
++PATCHLEVEL = 5
  VERSION_TWEAK = 0
+diff --git a/applications/clip/include/anim.h b/applications/clip/include/anim.h
+new file mode 100644
+index 0000000..a0617d4
+--- /dev/null
++++ b/applications/clip/include/anim.h
+@@ -0,0 +1,53 @@
++/*
++ * Animations sent by the host, one file for each moment, on the internal
++ * file system (/lfs/anim). A frame is one 88x48 page buffer, so a file can be
++ * played straight into the display buffer without memory of its own.
++ */
++#ifndef CLIP_ANIM_H
++#define CLIP_ANIM_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#define ANIM_FRAME_BYTES  528U
++#define ANIM_MAX_FRAMES   120U
++#define ANIM_MAX_MS       15000U
++
++enum anim_slot {
++	ANIM_STOPPED = 0,       /* a recording has just ended */
++	ANIM_READING,
++	ANIM_TYPED,
++	ANIM_HISTORY,
++	ANIM_TRIPLE,
++	ANIM_SYNC,
++	ANIM_SYNCED,
++	ANIM_IDLE,
++	ANIM_WATCH,             /* watch mode began, or was asked about */
++	ANIM_HEARD,             /* watch mode heard one of its words */
++	ANIM_SLOTS,
++	ANIM_NONE = ANIM_SLOTS,
++};
++
++/* Name of a slot in AT+ANIM, and back. ANIM_NONE when unknown. */
++const char *anim_name(enum anim_slot slot);
++enum anim_slot anim_find(const char *name);
++
++/* Length and frame time of a stored animation; false when there is none. */
++bool anim_info(enum anim_slot slot, uint16_t *frames, uint16_t *step_ms);
++
++/* Reads one frame into a display buffer. */
++int anim_frame(enum anim_slot slot, uint16_t frame, uint8_t *buf);
++
++/* Receiving: a new file of known size, its bytes in order, then a check of
++ * the whole before it replaces the slot's animation. */
++int anim_begin(uint32_t size);
++int anim_write(uint32_t offset, const uint8_t *data, size_t len);
++int anim_keep(enum anim_slot slot, uint32_t crc);
++int anim_drop(enum anim_slot slot);
++
++/* Minutes between idle animations; 0 is never. */
++uint8_t anim_every(void);
++int anim_set_every(uint8_t minutes);
++
++#endif
 diff --git a/applications/clip/include/ble.h b/applications/clip/include/ble.h
-index d9259e2..59721c6 100644
+index d9259e2..8e68208 100644
 --- a/applications/clip/include/ble.h
 +++ b/applications/clip/include/ble.h
 @@ -104,6 +104,12 @@ int ble_send_stream_data(const uint8_t *data, uint16_t len);
@@ -63,26 +123,27 @@ index d9259e2..59721c6 100644
 +uint32_t ble_connection_epoch(void);
 +
 +/** Send a fresh idle gesture on this exact connection generation only. */
-+int ble_notify_button_clicks(bool triple, uint32_t expected_epoch, uint32_t posted_at_ms);
++int ble_notify_button_clicks(int clicks, uint32_t expected_epoch, uint32_t posted_at_ms);
 +
  /**
   * @brief Check if BLE notify is enabled
   *
 diff --git a/applications/clip/include/clip_event.h b/applications/clip/include/clip_event.h
-index d2d4ba6..dd1251b 100644
+index d2d4ba6..79131eb 100644
 --- a/applications/clip/include/clip_event.h
 +++ b/applications/clip/include/clip_event.h
-@@ -33,6 +33,8 @@ enum clip_event {
+@@ -33,6 +33,9 @@ enum clip_event {
      CLIP_EVENT_USB_CONNECTED,
      CLIP_EVENT_OTA_START,
      CLIP_EVENT_OTA_DONE,
 +    CLIP_EVENT_BUTTON_DOUBLE_CLICK, /* Idle host shortcut; no state change. */
 +    CLIP_EVENT_BUTTON_TRIPLE_CLICK, /* Same, for a third press. */
++    CLIP_EVENT_BUTTON_SINGLE_CLICK, /* Same, for one press; sent beside STATUS_SHOW. */
      CLIP_EVENT_COUNT,
  };
  
 diff --git a/applications/clip/include/display.h b/applications/clip/include/display.h
-index 5dc9342..0f2f9ae 100644
+index 5dc9342..de654bf 100644
 --- a/applications/clip/include/display.h
 +++ b/applications/clip/include/display.h
 @@ -29,9 +29,8 @@ enum ui_state {
@@ -97,12 +158,13 @@ index 5dc9342..0f2f9ae 100644
  	UI_STATE_PAUSED,               /**< Paused recording */
  	UI_STATE_POWER_OFF,            /**< Power-off confirmation */
  	UI_STATE_USB_CONNECTED,        /**< USB plugged in */
-@@ -78,9 +77,22 @@ enum ui_event {
+@@ -78,9 +77,35 @@ enum ui_event {
  	UI_EVENT_USB_BLOCKED,          /**< USB MSC active, cannot record */
  	UI_EVENT_WIFI_ON,              /**< WiFi AP or STA came up */
  	UI_EVENT_WIFI_OFF,             /**< WiFi AP or STA went down */
 +	UI_EVENT_SYNC,                 /**< A transfer started */
 +	UI_EVENT_GLYPHY_TASK,          /**< Show the task from display_show_task() */
++	UI_EVENT_ANIM_SHOW,            /**< Play the slot from display_show_anim() */
  	UI_EVENT_ANIM_TICK,            /**< Animation frame tick (internal) */
  };
  
@@ -114,13 +176,25 @@ index 5dc9342..0f2f9ae 100644
 +	GLYPHY_TASK_READING,           /**< The host is transcribing */
 +	GLYPHY_TASK_TYPED,             /**< The words reached the text box */
 +	GLYPHY_TASK_HISTORY,           /**< Double-tap: clipboard history */
-+	GLYPHY_TASK_NOTEBOOK,          /**< Triple-tap: the notebook */
++	GLYPHY_TASK_WATCH,             /**< Watch mode began, or is still on */
++	GLYPHY_TASK_HEARD,             /**< Watch mode heard one of its words */
++	GLYPHY_TASK_TRIPLE,            /**< Triple-tap: what the host has set it to do */
 +};
++
++/** The live stream that is running is watch mode: the host only listens for
++ * its words, so the screen says so and then goes dark. */
++bool display_is_watching(void);
++
++/** Scrolls a line of text through once (see glyphy_ticker). */
++int display_tell(const char *text);
++
++/** Plays the animation of a moment now (enum anim_slot), if the screen is free. */
++int display_show_anim(int slot);
 +
  /* =============================================================================
   * Display Status Structure
   * ============================================================================= */
-@@ -230,4 +242,9 @@ void display_notify_wifi(bool on);
+@@ -230,4 +255,9 @@ void display_notify_wifi(bool on);
   */
  void display_notify_usb_mode(bool on);
  
@@ -132,10 +206,10 @@ index 5dc9342..0f2f9ae 100644
  #endif /* CLIP_DISPLAY_H */
 diff --git a/applications/clip/include/glyphy.h b/applications/clip/include/glyphy.h
 new file mode 100644
-index 0000000..44ed6b3
+index 0000000..725794a
 --- /dev/null
 +++ b/applications/clip/include/glyphy.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,56 @@
 +/*
 + * Glyphy on the Clip's 88x48 OLED.
 + *
@@ -176,13 +250,24 @@ index 0000000..44ed6b3
 + * free above row 28. */
 +void glyphy_peek(uint8_t *buf, uint32_t elapsed_ms, bool done);
 +
++/* The idle marquee: "Pine Link" scrolls through, ripples, then he winks and
++ * the view zooms into his eye. letter gives the 16 rows of an 8x16 character.
++ * False once it is over. */
++#define GLYPHY_MARQUEE_MS 9000
++bool glyphy_marquee(uint8_t *buf, uint32_t elapsed_ms, const uint8_t *(*letter)(char c));
++
++/* Text twice the size, right to left. {e} {c} {m} {k} {i} are pictures: eye,
++ * clock, microphone, tag and bulb. glyphy_ticker_ms is how long it takes. */
++uint32_t glyphy_ticker_ms(const char *text);
++void glyphy_ticker(uint8_t *buf, uint32_t elapsed_ms, const char *text, const uint8_t *(*letter)(char c));
++
 +/* Draws into a cleared 88x48 page buffer. small leaves the bottom 12 rows
 + * free for a caption. level is 0..100 and only used when listening. */
 +void glyphy_draw(uint8_t *buf, enum glyphy_mood mood, uint32_t step, int level, bool small);
 +
 +#endif
 diff --git a/applications/clip/prj.conf b/applications/clip/prj.conf
-index 1e8c660..3267384 100644
+index 1e8c660..ea26ad3 100644
 --- a/applications/clip/prj.conf
 +++ b/applications/clip/prj.conf
 @@ -297,7 +297,7 @@ CONFIG_CLIP_AUDIO_THREAD_PRIORITY=0
@@ -194,11 +279,310 @@ index 1e8c660..3267384 100644
  CONFIG_CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC=300
  
  CONFIG_CLIP_STORAGE_FILES_PER_GROUP=100
+@@ -475,3 +475,4 @@ CONFIG_PM_PARTITION_SIZE_LITTLEFS=0
+ 
+ # SN dual-backup record CRC
+ CONFIG_CRC=y
++CONFIG_BASE64=y
+diff --git a/applications/clip/src/anim.c b/applications/clip/src/anim.c
+new file mode 100644
+index 0000000..6c3c2bd
+--- /dev/null
++++ b/applications/clip/src/anim.c
+@@ -0,0 +1,272 @@
++/*
++ * Animations sent by the host. See anim.h.
++ */
++#include <zephyr/kernel.h>
++#include <zephyr/fs/fs.h>
++#include <zephyr/sys/byteorder.h>
++#include <zephyr/sys/crc.h>
++#include <errno.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "anim.h"
++
++#define DIR_PATH   "/lfs/anim"
++#define NEW_PATH   DIR_PATH "/new"
++#define EVERY_PATH DIR_PATH "/every"
++#define DEFAULT_EVERY_MIN 15U
++
++/* Header: "PLA1", frame time in 10 ms, zero, frames (LE), eight zeros. */
++#define HEADER_BYTES 16U
++
++static const char *const names[ANIM_SLOTS] = {
++	"stopped", "reading", "typed", "history", "triple", "sync", "synced", "idle", "watch", "heard",
++};
++
++/* A file is opened for each frame and never stays open: nothing dangles when
++ * it is replaced, or when the file system is rebuilt by a factory reset. */
++static K_MUTEX_DEFINE(lock);
++static uint32_t new_size;
++static uint8_t every;
++static bool every_known;
++
++const char *anim_name(enum anim_slot slot)
++{
++	return slot < ANIM_SLOTS ? names[slot] : "";
++}
++
++enum anim_slot anim_find(const char *name)
++{
++	for (int i = 0; i < ANIM_SLOTS; i++) {
++		if (strcmp(name, names[i]) == 0) {
++			return (enum anim_slot)i;
++		}
++	}
++	return ANIM_NONE;
++}
++
++static void slot_path(enum anim_slot slot, char *path, size_t len)
++{
++	snprintf(path, len, DIR_PATH "/%s", names[slot]);
++}
++
++/* Reads len bytes at an offset; anything less is an error. */
++static int read_at(const char *path, uint32_t offset, void *data, size_t len)
++{
++	struct fs_file_t f;
++	int rc;
++
++	fs_file_t_init(&f);
++	rc = fs_open(&f, path, FS_O_READ);
++	if (rc != 0) {
++		return rc;
++	}
++	rc = fs_seek(&f, offset, FS_SEEK_SET);
++	if (rc == 0) {
++		ssize_t got = fs_read(&f, data, len);
++
++		rc = got == (ssize_t)len ? 0 : got < 0 ? (int)got : -EIO;
++	}
++	(void)fs_close(&f);
++	return rc;
++}
++
++static int read_header(const char *path, uint32_t size, uint16_t *frames, uint16_t *step_ms)
++{
++	uint8_t h[HEADER_BYTES];
++	int rc = read_at(path, 0, h, sizeof(h));
++
++	if (rc != 0) {
++		return rc;
++	}
++	*step_ms = (uint16_t)(h[4] * 10U);
++	*frames = sys_get_le16(&h[6]);
++	if (memcmp(h, "PLA1", 4) != 0 || *frames == 0U || *frames > ANIM_MAX_FRAMES ||
++	    *step_ms < 50U || (uint32_t)*frames * *step_ms > ANIM_MAX_MS ||
++	    (size != 0U && size != HEADER_BYTES + *frames * ANIM_FRAME_BYTES)) {
++		return -EINVAL;
++	}
++	return 0;
++}
++
++bool anim_info(enum anim_slot slot, uint16_t *frames, uint16_t *step_ms)
++{
++	char path[32];
++	struct fs_dirent entry;
++	bool ok;
++
++	if (slot >= ANIM_SLOTS) {
++		return false;
++	}
++	slot_path(slot, path, sizeof(path));
++	k_mutex_lock(&lock, K_FOREVER);
++	ok = fs_stat(path, &entry) == 0 && read_header(path, entry.size, frames, step_ms) == 0;
++	k_mutex_unlock(&lock);
++	return ok;
++}
++
++int anim_frame(enum anim_slot slot, uint16_t frame, uint8_t *buf)
++{
++	char path[32];
++	int rc;
++
++	if (slot >= ANIM_SLOTS) {
++		return -EINVAL;
++	}
++	slot_path(slot, path, sizeof(path));
++	k_mutex_lock(&lock, K_FOREVER);
++	rc = read_at(path, HEADER_BYTES + frame * ANIM_FRAME_BYTES, buf, ANIM_FRAME_BYTES);
++	k_mutex_unlock(&lock);
++	return rc;
++}
++
++/* flags as for fs_open; the file is closed, and so stored, before returning. */
++static int put(const char *path, fs_mode_t flags, const void *data, size_t len)
++{
++	struct fs_file_t f;
++	int rc;
++	int closed;
++
++	fs_file_t_init(&f);
++	rc = fs_open(&f, path, FS_O_CREATE | FS_O_WRITE | flags);
++	if (rc != 0) {
++		return rc;
++	}
++	if (len > 0) {
++		ssize_t done = fs_write(&f, data, len);
++
++		rc = done == (ssize_t)len ? 0 : done < 0 ? (int)done : -ENOSPC;
++	}
++	closed = fs_close(&f);
++	return rc != 0 ? rc : closed;
++}
++
++int anim_begin(uint32_t size)
++{
++	int rc;
++
++	if (size < HEADER_BYTES + ANIM_FRAME_BYTES ||
++	    size > HEADER_BYTES + ANIM_MAX_FRAMES * ANIM_FRAME_BYTES ||
++	    (size - HEADER_BYTES) % ANIM_FRAME_BYTES != 0U) {
++		return -EINVAL;
++	}
++	k_mutex_lock(&lock, K_FOREVER);
++	rc = fs_mkdir(DIR_PATH);
++	if (rc == 0 || rc == -EEXIST) {
++		rc = put(NEW_PATH, FS_O_TRUNC, NULL, 0);
++	}
++	new_size = rc == 0 ? size : 0U;
++	k_mutex_unlock(&lock);
++	return rc;
++}
++
++int anim_write(uint32_t offset, const uint8_t *data, size_t len)
++{
++	struct fs_dirent entry;
++	int rc;
++
++	k_mutex_lock(&lock, K_FOREVER);
++	rc = fs_stat(NEW_PATH, &entry);
++	if (rc == 0) {
++		if (len == 0U || offset + len > new_size) {
++			rc = -EINVAL;
++		} else if (entry.size == offset + len) {
++			rc = 0;         /* the same bytes again, after a lost reply */
++		} else if (entry.size != offset) {
++			rc = -ESPIPE;
++		} else {
++			rc = put(NEW_PATH, FS_O_APPEND, data, len);
++		}
++	}
++	k_mutex_unlock(&lock);
++	return rc;
++}
++
++int anim_keep(enum anim_slot slot, uint32_t crc)
++{
++	char path[32];
++	struct fs_dirent entry;
++	struct fs_file_t f;
++	uint8_t part[128];
++	uint16_t frames;
++	uint16_t step_ms;
++	uint32_t sum = 0;
++	ssize_t got = 0;
++	int rc;
++
++	if (slot >= ANIM_SLOTS) {
++		return -EINVAL;
++	}
++	slot_path(slot, path, sizeof(path));
++	k_mutex_lock(&lock, K_FOREVER);
++	rc = fs_stat(NEW_PATH, &entry);
++	if (rc == 0 && (new_size == 0U || entry.size != new_size)) {
++		rc = -EAGAIN;
++	}
++	if (rc == 0) {
++		rc = read_header(NEW_PATH, entry.size, &frames, &step_ms);
++	}
++	if (rc == 0) {
++		fs_file_t_init(&f);
++		rc = fs_open(&f, NEW_PATH, FS_O_READ);
++	}
++	if (rc == 0) {
++		while ((got = fs_read(&f, part, sizeof(part))) > 0) {
++			sum = crc32_ieee_update(sum, part, (size_t)got);
++		}
++		(void)fs_close(&f);
++		rc = got < 0 ? (int)got : sum != crc ? -EBADMSG : fs_rename(NEW_PATH, path);
++	}
++	if (rc == 0) {
++		new_size = 0U;
++	}
++	k_mutex_unlock(&lock);
++	return rc;
++}
++
++int anim_drop(enum anim_slot slot)
++{
++	char path[32];
++	int rc;
++
++	if (slot >= ANIM_SLOTS) {
++		return -EINVAL;
++	}
++	slot_path(slot, path, sizeof(path));
++	k_mutex_lock(&lock, K_FOREVER);
++	rc = fs_unlink(path);
++	k_mutex_unlock(&lock);
++	return rc == -ENOENT ? 0 : rc;
++}
++
++uint8_t anim_every(void)
++{
++	k_mutex_lock(&lock, K_FOREVER);
++	if (!every_known) {
++		/* Before the file system is mounted this fails too, so only a
++		 * value that was really read is remembered. */
++		every_known = read_at(EVERY_PATH, 0, &every, 1) == 0;
++		if (!every_known) {
++			every = DEFAULT_EVERY_MIN;
++		}
++	}
++	k_mutex_unlock(&lock);
++	return every;
++}
++
++int anim_set_every(uint8_t minutes)
++{
++	int rc;
++
++	k_mutex_lock(&lock, K_FOREVER);
++	rc = fs_mkdir(DIR_PATH);
++	if (rc == 0 || rc == -EEXIST) {
++		rc = put(EVERY_PATH, FS_O_TRUNC, &minutes, 1);
++	}
++	if (rc == 0) {
++		every = minutes;
++		every_known = true;
++	}
++	k_mutex_unlock(&lock);
++	return rc;
++}
 diff --git a/applications/clip/src/at_commands.c b/applications/clip/src/at_commands.c
-index 64f4431..1a458c6 100644
+index 64f4431..821cbee 100644
 --- a/applications/clip/src/at_commands.c
 +++ b/applications/clip/src/at_commands.c
-@@ -793,6 +793,19 @@ void clip_log_fs_disable(void)
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <zephyr/kernel.h>
++#include <zephyr/sys/base64.h>
+ #include <zephyr/logging/log.h>
+ #include <zephyr/logging/log_backend.h>
+ #include <zephyr/logging/log_ctrl.h>
+@@ -37,6 +38,7 @@
+ #include "ble.h"
+ #include "wifi.h"
+ #include "display.h"
++#include "anim.h"
+ #include "haptic.h"
+ #include "usb_cdc.h"
+ #include "rtc_stream.h"
+@@ -793,6 +795,103 @@ void clip_log_fs_disable(void)
      k_sleep(K_MSEC(100));
  }
  
@@ -209,8 +593,92 @@ index 64f4431..1a458c6 100644
 +        display_show_task(GLYPHY_TASK_READING);
 +    } else if (ctx->args && strcmp(ctx->args, "typed") == 0) {
 +        display_show_task(GLYPHY_TASK_TYPED);
++    } else if (ctx->args && strcmp(ctx->args, "watch") == 0) {
++        display_show_task(GLYPHY_TASK_WATCH);
++    } else if (ctx->args && strcmp(ctx->args, "heard") == 0) {
++        display_show_task(GLYPHY_TASK_HEARD);
 +    } else {
-+        return create_json_response(false, "Use reading or typed", NULL, response, len);
++        return create_json_response(false, "Use reading, typed, watch or heard", NULL, response, len);
++    }
++    return create_json_response(true, NULL, NULL, response, len);
++}
++
++/* ANIM Command Handler - animations for the moments the screen shows.
++ *   AT+ANIM?                    what is stored, and minutes between idle ones
++ *   AT+ANIM=new,<bytes>         start receiving
++ *   AT+ANIM=w,<offset>,<base64> the next bytes
++ *   AT+ANIM=keep,<slot>,<crc32> check, then replace the slot's animation
++ *   AT+ANIM=drop,<slot>         back to Glyphy's own
++ *   AT+ANIM=show,<slot>         play it now
++ *   AT+ANIM=tell,<text>         scroll a line of text once
++ *   AT+ANIM=every,<minutes>     idle animation; 0 is never */
++static int cmd_anim_handler(struct at_cmd_ctx *ctx, char *response, size_t len)
++{
++    char *a, *b = NULL, *c = NULL;
++    int rc = -EINVAL;
++
++    if (ctx->type != AT_CMD_TYPE_SET) {
++        char data[320];
++        int n = snprintf(data, sizeof(data), "{\"every\":%u,\"slots\":{", anim_every());
++        bool first = true;
++
++        for (int i = 0; i < ANIM_SLOTS; i++) {
++            uint16_t frames, step;
++
++            if (anim_info((enum anim_slot)i, &frames, &step)) {
++                n += snprintf(data + n, sizeof(data) - n, "%s\"%s\":[%u,%u]", first ? "" : ",",
++                              anim_name((enum anim_slot)i), frames, step);
++                first = false;
++            }
++        }
++        snprintf(data + n, sizeof(data) - n, "}}");
++        return create_json_response(true, NULL, data, response, len);
++    }
++
++    a = (char *)ctx->args;
++    if (a != NULL) {
++        b = strchr(a, ',');
++    }
++    if (b == NULL) {
++        return create_json_response(false, "Bad animation command", NULL, response, len);
++    }
++    *b++ = '\0';
++    if (strcmp(a, "tell") == 0) {
++        (void)display_tell(b);
++        return create_json_response(true, NULL, NULL, response, len);
++    }
++    c = strchr(b, ',');
++    if (c != NULL) {
++        *c++ = '\0';
++    }
++    if (strcmp(a, "w") == 0 && c != NULL) {
++        uint8_t raw[184];
++        size_t got = 0;
++
++        if (base64_decode(raw, sizeof(raw), &got, (const uint8_t *)c, strlen(c)) == 0) {
++            rc = anim_write(strtoul(b, NULL, 10), raw, got);
++        }
++    } else if (strcmp(a, "new") == 0) {
++        rc = anim_begin(strtoul(b, NULL, 10));
++    } else if (strcmp(a, "keep") == 0 && c != NULL) {
++        rc = anim_keep(anim_find(b), strtoul(c, NULL, 16));
++    } else if (strcmp(a, "drop") == 0) {
++        rc = anim_drop(anim_find(b));
++    } else if (strcmp(a, "show") == 0 && anim_find(b) != ANIM_NONE) {
++        rc = display_show_anim(anim_find(b));
++    } else if (strcmp(a, "every") == 0) {
++        unsigned long minutes = strtoul(b, NULL, 10);
++
++        rc = minutes <= 240U ? anim_set_every((uint8_t)minutes) : -EINVAL;
++        if (rc == 0) {
++            display_post_event(UI_EVENT_STATUS_REFRESH);    /* count from the new time */
++        }
++    }
++    if (rc != 0) {
++        char why[40];
++
++        snprintf(why, sizeof(why), "Animation error %d", rc);
++        return create_json_response(false, why, NULL, response, len);
 +    }
 +    return create_json_response(true, NULL, NULL, response, len);
 +}
@@ -218,7 +686,7 @@ index 64f4431..1a458c6 100644
  /* BRIGHTNESS Command Handler - Get/Set OLED brightness */
  static int cmd_brightness_handler(struct at_cmd_ctx *ctx, char *response, size_t len)
  {
-@@ -3187,6 +3200,15 @@ int at_commands_register(void)
+@@ -3187,6 +3286,24 @@ int at_commands_register(void)
  
  
  
@@ -229,6 +697,15 @@ index 64f4431..1a458c6 100644
 +        .handler = cmd_glyphy_handler,
 +    };
 +    err = at_server_register_cmd(&glyphy_cmd);
++    if (err) return err;
++
++    /* ANIM - Animations for the moments the screen shows */
++    static const struct at_command anim_cmd = {
++        .name = "ANIM",
++        .flags = AT_CMD_SET | AT_CMD_QUERY,
++        .handler = cmd_anim_handler,
++    };
++    err = at_server_register_cmd(&anim_cmd);
 +    if (err) return err;
 +
      /* BRIGHTNESS - Get/Set OLED brightness */
@@ -250,7 +727,7 @@ index 12a237d..fe6a171 100644
               */
              if (ble_is_audio_vis_subscribed() ||
 diff --git a/applications/clip/src/ble.c b/applications/clip/src/ble.c
-index 3436e6a..473c5f4 100644
+index 3436e6a..81770f1 100644
 --- a/applications/clip/src/ble.c
 +++ b/applications/clip/src/ble.c
 @@ -26,6 +26,10 @@
@@ -289,14 +766,15 @@ index 3436e6a..473c5f4 100644
          ble_ctx.notify_enabled = false;
          ble_ctx.file_data_notify_enabled = false;
          ble_ctx.audio_vis_notify_enabled = false;
-@@ -963,6 +974,50 @@ int ble_send(const uint8_t *data, uint16_t len)
+@@ -963,6 +974,51 @@ int ble_send(const uint8_t *data, uint16_t len)
      return 0;
  }
  
-+int ble_notify_button_clicks(bool triple, uint32_t expected_epoch, uint32_t posted_at_ms)
++int ble_notify_button_clicks(int clicks, uint32_t expected_epoch, uint32_t posted_at_ms)
 +{
-+    const char *event = triple ? "{\"event\":\"button\",\"status\":\"triple_click\"}"
-+                               : "{\"event\":\"button\",\"status\":\"double_click\"}";
++    const char *event = clicks == 3 ? "{\"event\":\"button\",\"status\":\"triple_click\"}"
++                      : clicks == 2 ? "{\"event\":\"button\",\"status\":\"double_click\"}"
++                                    : "{\"event\":\"button\",\"status\":\"single_click\"}";
 +    const size_t event_len = strlen(event);
 +    struct bt_conn *conn = NULL;
 +    int err = 0;
@@ -340,7 +818,7 @@ index 3436e6a..473c5f4 100644
  int ble_notify_state_change(const char *state, const char *session_id, int duration)
  {
      char buf[128];
-@@ -1107,6 +1162,11 @@ int ble_send_stream_data(const uint8_t *data, uint16_t len)
+@@ -1107,6 +1163,11 @@ int ble_send_stream_data(const uint8_t *data, uint16_t len)
      return bt_gatt_notify(ble_ctx.conn, &clip_svc.attrs[7], data, len);
  }
  
@@ -353,7 +831,7 @@ index 3436e6a..473c5f4 100644
  {
      return ble_ctx.conn != NULL;
 diff --git a/applications/clip/src/button.c b/applications/clip/src/button.c
-index d4cc793..9744654 100644
+index d4cc793..4b5739d 100644
 --- a/applications/clip/src/button.c
 +++ b/applications/clip/src/button.c
 @@ -11,6 +11,7 @@
@@ -377,9 +855,20 @@ index d4cc793..9744654 100644
  static void button_event_callback(const struct device *dev, enum button_action action)
  {
      ARG_UNUSED(dev);
-@@ -80,10 +87,15 @@ static void button_event_callback(const struct device *dev, enum button_action a
+@@ -78,12 +85,28 @@ static void button_event_callback(const struct device *dev, enum button_action a
+ 
+     switch (action) {
      case BUTTON_SINGLE_CLICK:
-         if (state == CLIP_STATE_RECORDING || state == CLIP_STATE_PAUSED) {
+-        if (state == CLIP_STATE_RECORDING || state == CLIP_STATE_PAUSED) {
++        if (state == CLIP_STATE_RECORDING && display_is_watching()) {
++            /* Watch mode: three presses end it, one shows that it is on. */
++            if (idle_double_click_pending &&
++                (uint32_t)(k_uptime_get_32() - idle_double_click_ms) <= TRIPLE_CLICK_WINDOW_MS) {
++                clip_post_event(CLIP_EVENT_BUTTON_TRIPLE_CLICK);
++            } else {
++                (void)display_show_task(GLYPHY_TASK_WATCH);
++            }
++        } else if (state == CLIP_STATE_RECORDING || state == CLIP_STATE_PAUSED) {
              clip_post_event(CLIP_EVENT_MARK);  /* MARK event handler vibrates */
 +        } else if (state == CLIP_STATE_IDLE && idle_double_click_pending &&
 +                   (uint32_t)(k_uptime_get_32() - idle_double_click_ms) <= TRIPLE_CLICK_WINDOW_MS) {
@@ -388,12 +877,23 @@ index d4cc793..9744654 100644
          } else if (state == CLIP_STATE_IDLE || state == CLIP_STATE_ERROR
                     || state == CLIP_STATE_WIFI_SYNC) {
              clip_post_event(CLIP_EVENT_STATUS_SHOW);
++            if (state == CLIP_STATE_IDLE && ble_is_connected() && ble_is_notify_enabled()) {
++                clip_post_event(CLIP_EVENT_BUTTON_SINGLE_CLICK);
++            }
          }
 +        idle_double_click_pending = false;
          break;
  
      case BUTTON_LONG_PRESS:
-@@ -193,6 +205,13 @@ static void button_event_callback(const struct device *dev, enum button_action a
+@@ -189,10 +212,20 @@ static void button_event_callback(const struct device *dev, enum button_action a
+          * button. The single click beside it is the bookmark. The driver
+          * already held every single click for the double-click window, so
+          * the bookmark is no later than before. */
+-        if (state == CLIP_STATE_RECORDING) {
++        if (state == CLIP_STATE_RECORDING && display_is_watching()) {
++            idle_double_click_pending = true;
++            idle_double_click_ms = k_uptime_get_32();
++        } else if (state == CLIP_STATE_RECORDING) {
              clip_post_event(CLIP_EVENT_PAUSE);
          } else if (state == CLIP_STATE_PAUSED) {
              clip_post_event(CLIP_EVENT_RESUME);
@@ -408,14 +908,14 @@ index d4cc793..9744654 100644
          break;
  
 diff --git a/applications/clip/src/clip_event.c b/applications/clip/src/clip_event.c
-index 220dbc8..eff142a 100644
+index 220dbc8..a74ad6c 100644
 --- a/applications/clip/src/clip_event.c
 +++ b/applications/clip/src/clip_event.c
-@@ -59,13 +59,17 @@ LOG_MODULE_REGISTER(clip_event, LOG_LEVEL_WRN); /* chatty event-flow logs */
+@@ -59,17 +59,24 @@ LOG_MODULE_REGISTER(clip_event, LOG_LEVEL_WRN); /* chatty event-flow logs */
   * session ended through WIFI_OFF -> IDLE and the device then sat in IDLE
   * with the pipeline still paused (button START answered -EBUSY, STOP is
   * invalid in IDLE) until an AT+STOP force-stop or a reboot.
-+ * BUTTON_DOUBLE_CLICK and BUTTON_TRIPLE_CLICK are idle-only host shortcuts
++ * BUTTON_SINGLE_CLICK, _DOUBLE_CLICK and _TRIPLE_CLICK are idle-only host shortcuts
 + * (implicit zero elsewhere).
   */
  static const uint8_t transition_table[CLIP_STATE_OTA + 1][CLIP_EVENT_COUNT] = {
@@ -426,11 +926,19 @@ index 220dbc8..eff142a 100644
 -                         TRANS_SAME, TRANS_SAME, TRANS_SAME },
 +                         TRANS_SAME, TRANS_SAME, TRANS_SAME,
 +                         [CLIP_EVENT_BUTTON_DOUBLE_CLICK] = TRANS_SAME,
-+                         [CLIP_EVENT_BUTTON_TRIPLE_CLICK] = TRANS_SAME },
++                         [CLIP_EVENT_BUTTON_TRIPLE_CLICK] = TRANS_SAME,
++                         [CLIP_EVENT_BUTTON_SINGLE_CLICK] = TRANS_SAME },
      /* RECORDING     */ { 0, CLIP_STATE_IDLE, CLIP_STATE_PAUSED, 0,
                           TRANS_SAME, 0, 0,
                           TRANS_SAME, TRANS_SAME, 0,
-@@ -99,6 +103,8 @@ static const uint8_t transition_table[CLIP_STATE_OTA + 1][CLIP_EVENT_COUNT] = {
+-                         TRANS_SAME, TRANS_SAME, TRANS_SAME },
++                         TRANS_SAME, TRANS_SAME, TRANS_SAME,
++                         /* posted in watch mode only (button.c) */
++                         [CLIP_EVENT_BUTTON_TRIPLE_CLICK] = TRANS_SAME },
+     /* TRANSMITTING  */ { 0, 0, 0, 0, 0,
+                          CLIP_STATE_WIFI_SYNC, 0,
+                          TRANS_SAME, TRANS_SAME, 0,
+@@ -99,6 +106,8 @@ static const uint8_t transition_table[CLIP_STATE_OTA + 1][CLIP_EVENT_COUNT] = {
  
  struct clip_event_item {
      enum clip_event event;
@@ -439,7 +947,7 @@ index 220dbc8..eff142a 100644
      bool start_rtc;
      int start_transport;
      struct k_sem *done_sem;
-@@ -558,6 +564,8 @@ static int post_event_async(enum clip_event event, bool start_rtc)
+@@ -558,6 +567,8 @@ static int post_event_async(enum clip_event event, bool start_rtc)
  {
      struct clip_event_item item = {
          .event = event,
@@ -448,7 +956,7 @@ index 220dbc8..eff142a 100644
          .start_rtc = start_rtc,
          .start_transport = TRANSPORT_TYPE_BLE,
      };
-@@ -581,6 +589,8 @@ static int post_event_sync(enum clip_event event, bool start_rtc,
+@@ -581,6 +592,8 @@ static int post_event_sync(enum clip_event event, bool start_rtc,
  
      struct clip_event_item item = {
          .event = event,
@@ -457,7 +965,7 @@ index 220dbc8..eff142a 100644
          .start_rtc = start_rtc,
          .start_transport = start_transport,
          .done_sem = &sem,
-@@ -655,6 +665,22 @@ void clip_event_process(void)
+@@ -655,6 +668,23 @@ void clip_event_process(void)
              goto notify;
          }
  
@@ -465,7 +973,8 @@ index 220dbc8..eff142a 100644
 +         * Drop it after a busy dispatcher, reconnect, update or data reset.
 +         * Unsigned subtraction also handles the 32-bit uptime wrap. */
 +        const bool host_shortcut = item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK ||
-+                                   item.event == CLIP_EVENT_BUTTON_TRIPLE_CLICK;
++                                   item.event == CLIP_EVENT_BUTTON_TRIPLE_CLICK ||
++                                   item.event == CLIP_EVENT_BUTTON_SINGLE_CLICK;
 +        if (host_shortcut &&
 +            ((uint32_t)(k_uptime_get_32() - item.posted_at_ms) > 1000U ||
 +             item.ble_epoch != ble_connection_epoch() ||
@@ -480,19 +989,21 @@ index 220dbc8..eff142a 100644
          /* The START mode and transport are carried by this queue item, so
           * concurrent producers cannot redirect one another's request. */
          current_start_rtc = item.event == CLIP_EVENT_START && item.start_rtc;
-@@ -745,7 +771,18 @@ void clip_event_process(void)
+@@ -745,7 +775,20 @@ void clip_event_process(void)
          enum clip_state new_state = (next == TRANS_SAME) ? current
                                                           : (enum clip_state)next;
  
 -        enum clip_event_result result = execute_transition(item.event, current, new_state);
 +        enum clip_event_result result;
 +        if (host_shortcut) {
-+            const bool triple = item.event == CLIP_EVENT_BUTTON_TRIPLE_CLICK;
++            const int clicks = item.event == CLIP_EVENT_BUTTON_TRIPLE_CLICK ? 3
++                             : item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK ? 2 : 1;
 +
-+            result = ble_notify_button_clicks(triple, item.ble_epoch, item.posted_at_ms) == 0
++            result = ble_notify_button_clicks(clicks, item.ble_epoch, item.posted_at_ms) == 0
 +                ? CLIP_EVENT_OK : CLIP_EVENT_ERROR;
-+            if (result == CLIP_EVENT_OK) {
-+                display_show_task(triple ? GLYPHY_TASK_NOTEBOOK : GLYPHY_TASK_HISTORY);
++            /* One press keeps the status screen it already brought up. */
++            if (result == CLIP_EVENT_OK && clicks > 1) {
++                display_show_task(clicks == 3 ? GLYPHY_TASK_TRIPLE : GLYPHY_TASK_HISTORY);
 +            }
 +        } else {
 +            result = execute_transition(item.event, current, new_state);
@@ -501,10 +1012,10 @@ index 220dbc8..eff142a 100644
          if (result == CLIP_EVENT_OK && next != TRANS_SAME) {
              /* Sanity check: warn if state leaves RECORDING while audio active */
 diff --git a/applications/clip/src/display.c b/applications/clip/src/display.c
-index 2cd4bc6..b7a954a 100644
+index 2cd4bc6..a35eca1 100644
 --- a/applications/clip/src/display.c
 +++ b/applications/clip/src/display.c
-@@ -10,9 +10,10 @@
+@@ -10,9 +10,11 @@
  #include <zephyr/pm/device.h>
  #include <zephyr/logging/log.h>
  #include <string.h>
@@ -513,10 +1024,11 @@ index 2cd4bc6..b7a954a 100644
  
  #include "display.h"
 +#include "glyphy.h"
++#include "anim.h"
  #include "wifi.h"
  #include "icons.h"
  #include "audio.h"
-@@ -42,7 +43,15 @@ LOG_MODULE_REGISTER(display, LOG_LEVEL_WRN); /* flash budget: INF kept for batte
+@@ -42,7 +44,15 @@ LOG_MODULE_REGISTER(display, LOG_LEVEL_WRN); /* flash budget: INF kept for batte
  #define DISPLAY_EVENT_QUEUE_SIZE  16
  #define DISPLAY_ANIMATION_PERIOD  K_MSEC(50)
  #define DISPLAY_STATUS_TIMEOUT_MS       CONFIG_CLIP_DISPLAY_STATUS_TIMEOUT_MS
@@ -533,7 +1045,7 @@ index 2cd4bc6..b7a954a 100644
  /* The USB icon on VBUS, then the status bar for its own DISPLAY_STATUS_TIMEOUT_MS. */
  #define DISPLAY_USB_TIMEOUT_MS       3000
  /* A paired phone or computer connecting wakes the screen for this long. What
-@@ -64,37 +73,8 @@ LOG_MODULE_REGISTER(display, LOG_LEVEL_WRN); /* flash budget: INF kept for batte
+@@ -64,37 +74,8 @@ LOG_MODULE_REGISTER(display, LOG_LEVEL_WRN); /* flash budget: INF kept for batte
   * Recording Screen
   * ============================================================================= */
  
@@ -573,7 +1085,7 @@ index 2cd4bc6..b7a954a 100644
  
  /* =============================================================================
   * Module State
-@@ -115,10 +95,25 @@ enum ui_state display_get_state(void)
+@@ -115,10 +96,37 @@ enum ui_state display_get_state(void)
  	return g_ui_state;
  }
  
@@ -590,7 +1102,19 @@ index 2cd4bc6..b7a954a 100644
 + * doing. Owned by the display thread, except the request slot. */
 +static enum glyphy_mood g_gly_mood;
 +static const char *g_gly_caption;
-+static enum { GLY_EMOTION, GLY_TASK, GLY_SYNC, GLY_SYNCED } g_gly_kind;
++static enum { GLY_EMOTION, GLY_TASK, GLY_SYNC, GLY_SYNCED, GLY_MARQUEE, GLY_SHOW, GLY_TELL } g_gly_kind;
++/* The host's animation for this moment, or ANIM_NONE for Glyphy's own. */
++static enum anim_slot g_anim = ANIM_NONE;
++static uint16_t g_anim_frames;
++static uint16_t g_anim_step_ms;
++static atomic_t g_anim_request = ATOMIC_INIT(ANIM_NONE);
++static int64_t g_off_since_ms;
++static volatile bool g_watch;
++static char g_ticker[200];
++#define ANIM_REQUEST_TELL            100
++#define MARQUEE_STEP_MS              50
++/* Idle animations stop below this charge, unless charging. */
++#define IDLE_MIN_BATTERY             15
 +static int64_t g_gly_since_ms;
 +static int64_t g_gly_until_ms;
 +static atomic_t g_gly_request = ATOMIC_INIT(GLYPHY_TASK_NONE);
@@ -603,7 +1127,7 @@ index 2cd4bc6..b7a954a 100644
  
  /* Display status */
  static struct display_status g_status = {
-@@ -133,8 +128,6 @@ static struct display_status g_status = {
+@@ -133,8 +141,6 @@ static struct display_status g_status = {
  static bool g_recording = false;
  static bool g_has_untransferred = false;
  
@@ -612,7 +1136,7 @@ index 2cd4bc6..b7a954a 100644
  static int64_t g_rec_wave_start_ms = 0;
  static int64_t g_status_bar_start_ms = 0;
  
-@@ -165,7 +158,6 @@ static void set_ui_state(enum ui_state new_state);
+@@ -165,14 +171,14 @@ static void set_ui_state(enum ui_state new_state);
  static void render_current_state(void);
  static void draw_char_6x12(uint8_t *buf, char c, int x, int y);
  static int draw_string_6x12(uint8_t *buf, const char *str, int x, int y);
@@ -620,7 +1144,16 @@ index 2cd4bc6..b7a954a 100644
  
  /* Event queue */
  K_MSGQ_DEFINE(display_event_queue, sizeof(enum ui_event),
-@@ -215,167 +207,6 @@ static void clear_screen(uint8_t *buf)
+ 		     DISPLAY_EVENT_QUEUE_SIZE, 4);
+ 
+ /* UI thread */
+-K_THREAD_DEFINE(display_thread, 2048,
++/* 3072: frames are read from the file system on this thread. */
++K_THREAD_DEFINE(display_thread, 3072,
+ 		display_thread_fn, NULL, NULL, NULL,
+ 		6, 0, 0);
+ 
+@@ -215,167 +221,6 @@ static void clear_screen(uint8_t *buf)
  	memset(buf, 0, OLED_BUF_SIZE);
  }
  
@@ -788,16 +1321,17 @@ index 2cd4bc6..b7a954a 100644
  /* The two lines of the next prompt, each cut to PROMPT_LEN characters. */
  static void set_prompt(const char *headline, const char *reason)
  {
-@@ -399,103 +230,6 @@ static void render_prompt(uint8_t *buf)
- 	draw_string_6x12(buf, g_prompt_l2, (OLED_WIDTH - (int)strlen(g_prompt_l2) * 6 + 1) / 2, 30);
+@@ -400,204 +245,207 @@ static void render_prompt(uint8_t *buf)
  }
  
--/* =============================================================================
+ /* =============================================================================
 - * Mark Animation
-- * ============================================================================= */
--
++ * Display Flush
+  * ============================================================================= */
+ 
 -static void draw_black_circle(uint8_t *buf, int radius, float scale)
--{
++static void flush_display(void)
+ {
 -	const int x_mid = OLED_WIDTH / 2;
 -	const int y_mid = OLED_HEIGHT / 2;
 -
@@ -808,24 +1342,47 @@ index 2cd4bc6..b7a954a 100644
 -		for (int dx = -scaled_radius; dx <= scaled_radius; dx++) {
 -			int x = x_mid + dx;
 -			int y = y_mid + dy;
--
++	if (!display_dev) {
++		return;
++	}
+ 
 -			if (x < 0 || x >= OLED_WIDTH || y < 0 || y >= OLED_HEIGHT) {
 -				continue;
 -			}
--
++	struct display_buffer_descriptor desc = {
++		.buf_size = OLED_BUF_SIZE,
++		.width = OLED_WIDTH,
++		.height = OLED_HEIGHT,
++		.pitch = OLED_WIDTH,
++	};
+ 
 -			int dist_sq = dx * dx + dy * dy;
 -			int radius_sq = scaled_radius * scaled_radius;
--
++	display_write(display_dev, 0, 0, &desc, display_buffer);
++}
+ 
 -			if (dist_sq <= radius_sq) {
 -				clear_pixel_direct(buf, x, y);
 -			}
 -		}
--	}
--}
--
++static void flush_if_changed(void)
++{
++	if (g_shadow_valid && memcmp(g_shadow, display_buffer, OLED_BUF_SIZE) == 0) {
++		return;
+ 	}
++	memcpy(g_shadow, display_buffer, OLED_BUF_SIZE);
++	g_shadow_valid = true;
++	flush_display();
+ }
+ 
 -static void draw_vertical_lines(uint8_t *buf, int white_circle_radius,
 -				int line_length, int thickness, int offset_pixels)
--{
++/* =============================================================================
++ * Glyphy
++ * ============================================================================= */
++
++static void render_glyphy(uint8_t *buf, enum glyphy_mood mood, const char *caption)
+ {
 -	const int x_mid = OLED_WIDTH / 2;
 -	const int y_mid = OLED_HEIGHT / 2;
 -
@@ -841,7 +1398,8 @@ index 2cd4bc6..b7a954a 100644
 -			}
 -		}
 -	}
--
++	uint32_t step = (uint32_t)(k_uptime_get() / GLYPHY_STEP_MS);
+ 
 -	for (int i = 0; i < line_length; i++) {
 -		for (int t = 0; t < thickness; t++) {
 -			int x = x_mid - (thickness / 2) + t;
@@ -850,67 +1408,112 @@ index 2cd4bc6..b7a954a 100644
 -				set_pixel_direct(buf, x, y);
 -			}
 -		}
--	}
--}
--
++	clear_screen(buf);
++	glyphy_draw(buf, mood, step, g_level, caption != NULL);
++	if (caption) {
++		draw_string_6x12(buf, caption,
++				 (OLED_WIDTH - (int)strlen(caption) * 6 + 1) / 2, 36);
+ 	}
+ }
+ 
 -static float get_animation_progress(int frame, int total_frames)
--{
++/* Recording: he listens, and his mouth and the side bars follow the voice. */
++static void render_listening(uint8_t *buf)
+ {
 -	float phase = (float)frame / (float)total_frames;
 -	float sine_val = (1.0f - (float)cosf(phase * 6.28318f)) / 2.0f;
 -	return sine_val;
 -}
--
++	int64_t now = k_uptime_get();
++	int level = CLAMP(audio_get_energy_fine(), 0, 100);
++	int fall = (int)(MIN(now - g_level_ms, 1000) * LEVEL_RELEASE_PER_50MS / 50);
+ 
 -static void render_mark_animation(uint8_t *buf, int frame)
 -{
 -	clear_screen(buf);
--
++	/* A syllable stays visible while it decays. */
++	g_level_ms = now;
++	g_level = (uint8_t)MAX(level, (int)g_level - fall);
+ 
 -	float anim_value = get_animation_progress(frame, MARK_ANIM_FRAMES);
--
++	if (now < g_mark_until_ms) {
++		render_glyphy(buf, GLYPHY_PLEASED, "Marked");
++	} else {
++		render_glyphy(buf, GLYPHY_LISTENING, NULL);
++	}
++}
+ 
 -	int white_radius = MARK_WHITE_CIRCLE_STABLE_RADIUS +
 -		(int)((MARK_WHITE_CIRCLE_MAX_RADIUS - MARK_WHITE_CIRCLE_STABLE_RADIUS) * anim_value);
 -	draw_circle_mark(buf, white_radius, 1.0f);
--
++/* Paused: asleep beside the elapsed time. Drawn once and then left alone (the
++ * audio thread counts encoded frames, and encodes none while paused). */
++static void render_paused(uint8_t *buf)
++{
++	char text[14];
++	uint32_t secs = audio_recording_elapsed_sec();
+ 
 -	int black_radius;
 -	if (anim_value <= 0.5f) {
 -		black_radius = (int)(MARK_BLACK_CIRCLE_MAX_RADIUS * (anim_value * 2.0f));
--	} else {
++	if (secs >= 3600U) {
++		snprintk(text, sizeof(text), "%u:%02u:%02u", (unsigned int)(secs / 3600U),
++			 (unsigned int)((secs % 3600U) / 60U), (unsigned int)(secs % 60U));
+ 	} else {
 -		float contract = 1.0f - ((anim_value - 0.5f) * 2.0f);
 -		black_radius = MARK_BLACK_CIRCLE_STABLE_RADIUS +
 -			(int)((MARK_BLACK_CIRCLE_MAX_RADIUS - MARK_BLACK_CIRCLE_STABLE_RADIUS) * contract);
--	}
++		snprintk(text, sizeof(text), "Paused %02u:%02u",
++			 (unsigned int)(secs / 60U), (unsigned int)(secs % 60U));
+ 	}
 -	draw_black_circle(buf, black_radius, 1.0f);
 -
 -	int line_length = MARK_LINE_STABLE_LENGTH +
 -		(int)((MARK_LINE_MAX_LENGTH - MARK_LINE_STABLE_LENGTH) * anim_value);
 -	draw_vertical_lines(buf, white_radius, line_length, MARK_LINE_THICKNESS,
 -			    MARK_LINE_OFFSET_FROM_WHITE);
--}
--
++	render_glyphy(buf, GLYPHY_ASLEEP, text);
+ }
+ 
 -/* Mark animation frame counter */
 -static int g_mark_frame = 0;
 -
- /* =============================================================================
-  * Display Flush
-  * ============================================================================= */
-@@ -516,88 +250,139 @@ static void flush_display(void)
- 	display_write(display_dev, 0, 0, &desc, display_buffer);
+-/* =============================================================================
+- * Display Flush
+- * ============================================================================= */
++static const uint8_t *letter_8x16(char c);
+ 
+-static void flush_display(void)
++static void glyphy_show(int kind, enum glyphy_mood mood, const char *caption, int32_t ms, enum anim_slot slot)
+ {
+-	if (!display_dev) {
+-		return;
++	g_anim = anim_info(slot, &g_anim_frames, &g_anim_step_ms) ? slot : ANIM_NONE;
++	if (g_anim != ANIM_NONE && slot != ANIM_READING && slot != ANIM_SYNC) {
++		ms = (int32_t)g_anim_frames * g_anim_step_ms;   /* once through */
+ 	}
+-
+-	struct display_buffer_descriptor desc = {
+-		.buf_size = OLED_BUF_SIZE,
+-		.width = OLED_WIDTH,
+-		.height = OLED_HEIGHT,
+-		.pitch = OLED_WIDTH,
+-	};
+-
+-	display_write(display_dev, 0, 0, &desc, display_buffer);
++	k_work_cancel_delayable(&display_timeout_work);
++	g_gly_mood = mood;
++	g_gly_caption = caption;
++	g_gly_kind = kind;
++	g_gly_since_ms = k_uptime_get();
++	g_gly_until_ms = g_gly_since_ms + ms;
++	set_ui_state(UI_STATE_GLYPHY);
  }
  
-+static void flush_if_changed(void)
-+{
-+	if (g_shadow_valid && memcmp(g_shadow, display_buffer, OLED_BUF_SIZE) == 0) {
-+		return;
-+	}
-+	memcpy(g_shadow, display_buffer, OLED_BUF_SIZE);
-+	g_shadow_valid = true;
-+	flush_display();
-+}
-+
- /* =============================================================================
+-/* =============================================================================
 - * Status Bar Rendering
-+ * Glyphy
-  * ============================================================================= */
- 
+- * ============================================================================= */
+-
 -/* 8x16 font for battery percentage (0-9) */
 -static const uint8_t digit_8x16[10][16] = {
 -	{0x00,0x00,0x7C,0xC6,0xCE,0xDE,0xD6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00}, /* 0 */
@@ -924,25 +1527,14 @@ index 2cd4bc6..b7a954a 100644
 -	{0x00,0x00,0x7C,0xC6,0xC6,0xC6,0x7C,0xC6,0xC6,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00}, /* 8 */
 -	{0x00,0x00,0x7C,0xC6,0xC6,0xC6,0x7E,0x06,0x06,0x06,0x0C,0x78,0x00,0x00,0x00,0x00}, /* 9 */
 -};
-+static void render_glyphy(uint8_t *buf, enum glyphy_mood mood, const char *caption)
-+{
-+	uint32_t step = (uint32_t)(k_uptime_get() / GLYPHY_STEP_MS);
- 
+-
 -/* 8x16 percent sign */
 -static const uint8_t percent_8x16[16] = {
 -	0x00,0x00,0x00,0x00,0x63,0x66,0x66,0x0C,0x18,0x30,0x66,0xC3,0x00,0x00,0x00,0x00
 -};
-+	clear_screen(buf);
-+	glyphy_draw(buf, mood, step, g_level, caption != NULL);
-+	if (caption) {
-+		draw_string_6x12(buf, caption,
-+				 (OLED_WIDTH - (int)strlen(caption) * 6 + 1) / 2, 36);
-+	}
-+}
- 
+-
 -static void draw_digit(uint8_t *buf, char c, int x, int y)
-+/* Recording: he listens, and his mouth and the side bars follow the voice. */
-+static void render_listening(uint8_t *buf)
++static void glyphy_show_task(enum glyphy_task task)
  {
 -	if (c >= '0' && c <= '9') {
 -		int digit = c - '0';
@@ -955,25 +1547,33 @@ index 2cd4bc6..b7a954a 100644
 -				}
 -			}
 -		}
-+	int64_t now = k_uptime_get();
-+	int level = CLAMP(audio_get_energy_fine(), 0, 100);
-+	int fall = (int)(MIN(now - g_level_ms, 1000) * LEVEL_RELEASE_PER_50MS / 50);
-+
-+	/* A syllable stays visible while it decays. */
-+	g_level_ms = now;
-+	g_level = (uint8_t)MAX(level, (int)g_level - fall);
-+
-+	if (now < g_mark_until_ms) {
-+		render_glyphy(buf, GLYPHY_PLEASED, "Marked");
-+	} else {
-+		render_glyphy(buf, GLYPHY_LISTENING, NULL);
++	switch (task) {
++	case GLYPHY_TASK_READING:
++		glyphy_show(GLY_TASK, GLYPHY_THINKING, "Reading", GLYPHY_WORK_MAX_MS, ANIM_READING);
++		break;
++	case GLYPHY_TASK_TYPED:
++		glyphy_show(GLY_TASK, GLYPHY_PLEASED, "Typed", GLYPHY_NOTE_MS, ANIM_TYPED);
++		break;
++	case GLYPHY_TASK_HISTORY:
++		glyphy_show(GLY_TASK, GLYPHY_ROLLING, "History", GLYPHY_NOTE_MS, ANIM_HISTORY);
++		break;
++	case GLYPHY_TASK_WATCH:
++		glyphy_show(GLY_TASK, GLYPHY_THINKING, "Watching", 2600, ANIM_WATCH);
++		break;
++	case GLYPHY_TASK_HEARD:
++		haptic_play_pattern(HAPTIC_SHORT);
++		glyphy_show(GLY_TASK, GLYPHY_PLEASED, "Got It", GLYPHY_NOTE_MS, ANIM_HEARD);
++		break;
++	case GLYPHY_TASK_TRIPLE:
++		glyphy_show(GLY_TASK, GLYPHY_PLEASED, "On It", GLYPHY_NOTE_MS, ANIM_TRIPLE);
++		break;
++	default:
++		break;
  	}
  }
  
 -static void draw_percent(uint8_t *buf, int x, int y)
-+/* Paused: asleep beside the elapsed time. Drawn once and then left alone (the
-+ * audio thread counts encoded frames, and encodes none while paused). */
-+static void render_paused(uint8_t *buf)
++static void glyphy_show_emotion(void)
  {
 -	for (int row = 0; row < 16; row++) {
 -		uint8_t row_data = percent_8x16[row];
@@ -982,66 +1582,6 @@ index 2cd4bc6..b7a954a 100644
 -				set_pixel_direct(buf, x + col, y + row);
 -			}
 -		}
-+	char text[14];
-+	uint32_t secs = audio_recording_elapsed_sec();
-+
-+	if (secs >= 3600U) {
-+		snprintk(text, sizeof(text), "%u:%02u:%02u", (unsigned int)(secs / 3600U),
-+			 (unsigned int)((secs % 3600U) / 60U), (unsigned int)(secs % 60U));
-+	} else {
-+		snprintk(text, sizeof(text), "Paused %02u:%02u",
-+			 (unsigned int)(secs / 60U), (unsigned int)(secs % 60U));
- 	}
-+	render_glyphy(buf, GLYPHY_ASLEEP, text);
- }
- 
--/**
-- * @brief Draw battery icon based on charging status and level
-- */
--static void draw_battery_by_level(uint8_t *buf, int x, int y, uint8_t percent, bool charging)
-+static void glyphy_show(int kind, enum glyphy_mood mood, const char *caption, int32_t ms)
- {
--	if (charging) {
--		const uint8_t *bmp = icon_get_bitmap(ICON_BATTERY_CHARGING, NULL, NULL);
--		if (bmp) {
--			icon_draw_bitmap(buf, x, y, bmp, ICON_WIDTH, ICON_HEIGHT);
--		}
--		return;
-+	k_work_cancel_delayable(&display_timeout_work);
-+	g_gly_mood = mood;
-+	g_gly_caption = caption;
-+	g_gly_kind = kind;
-+	g_gly_since_ms = k_uptime_get();
-+	g_gly_until_ms = g_gly_since_ms + ms;
-+	set_ui_state(UI_STATE_GLYPHY);
-+}
-+
-+static void glyphy_show_task(enum glyphy_task task)
-+{
-+	switch (task) {
-+	case GLYPHY_TASK_READING:
-+		glyphy_show(GLY_TASK, GLYPHY_THINKING, "Reading", GLYPHY_WORK_MAX_MS);
-+		break;
-+	case GLYPHY_TASK_TYPED:
-+		glyphy_show(GLY_TASK, GLYPHY_PLEASED, "Typed", GLYPHY_NOTE_MS);
-+		break;
-+	case GLYPHY_TASK_HISTORY:
-+		glyphy_show(GLY_TASK, GLYPHY_ROLLING, "History", GLYPHY_NOTE_MS);
-+		break;
-+	case GLYPHY_TASK_NOTEBOOK:
-+		glyphy_show(GLY_TASK, GLYPHY_PLEASED, "Notebook", GLYPHY_NOTE_MS);
-+		break;
-+	default:
-+		break;
- 	}
-+}
- 
--	/* Draw empty battery outline */
--	const uint8_t *outline = icon_get_bitmap(ICON_BATTERY_LOW, NULL, NULL);
--	if (outline) {
--		icon_draw_bitmap(buf, x, y, outline, ICON_WIDTH, ICON_HEIGHT);
-+static void glyphy_show_emotion(void)
-+{
 +	uint8_t pick = (uint8_t)(sys_rand32_get() % GLYPHY_EMOTIONS);
 +
 +	if (pick == g_last_emotion) {
@@ -1049,39 +1589,88 @@ index 2cd4bc6..b7a954a 100644
  	}
 +	g_last_emotion = pick;
 +	g_gly_next = GLYPHY_TASK_NONE;
-+	glyphy_show(GLY_EMOTION, (enum glyphy_mood)pick, NULL, GLYPHY_EMOTION_MS);
-+}
++	glyphy_show(GLY_EMOTION, (enum glyphy_mood)pick, NULL, GLYPHY_EMOTION_MS, ANIM_STOPPED);
+ }
  
--	/* Fill bar: 1px gap from walls → cols 9–14 (6 px) × rows 7–18 (12 rows) */
--	int fill_rows = ((int)percent * 12 + 50) / 100;
--	if (fill_rows > 12) fill_rows = 12;
--	if (percent > 0 && fill_rows == 0) fill_rows = 1;
+-/**
+- * @brief Draw battery icon based on charging status and level
+- */
+-static void draw_battery_by_level(uint8_t *buf, int x, int y, uint8_t percent, bool charging)
 +/* The current face has had its time: what is there to show next? */
 +static void glyphy_advance(void)
-+{
-+	int64_t now = k_uptime_get();
- 
--	for (int row = 18; row >= (19 - fill_rows); row--) {
--		for (int col = 9; col <= 14; col++) {
--			set_pixel_direct(buf, x + col, y + row);
+ {
+-	if (charging) {
+-		const uint8_t *bmp = icon_get_bitmap(ICON_BATTERY_CHARGING, NULL, NULL);
+-		if (bmp) {
+-			icon_draw_bitmap(buf, x, y, bmp, ICON_WIDTH, ICON_HEIGHT);
 -		}
++	int64_t now = k_uptime_get();
++
++	/* A long animation of the user's gives way to the next thing that happens. */
 +	if (now < g_gly_until_ms &&
++	    (g_gly_next == GLYPHY_TASK_NONE || now - g_gly_since_ms < GLYPHY_EMOTION_MS) &&
 +	    (g_gly_kind != GLY_SYNC || g_status.transferring ||
 +	     now - g_gly_since_ms < GLYPHY_SYNC_MIN_MS)) {
-+		return;
-+	}
+ 		return;
+ 	}
+-
+-	/* Draw empty battery outline */
+-	const uint8_t *outline = icon_get_bitmap(ICON_BATTERY_LOW, NULL, NULL);
+-	if (outline) {
+-		icon_draw_bitmap(buf, x, y, outline, ICON_WIDTH, ICON_HEIGHT);
 +	if (g_gly_next != GLYPHY_TASK_NONE) {
 +		enum glyphy_task next = g_gly_next;
 +
 +		g_gly_next = GLYPHY_TASK_NONE;
 +		glyphy_show_task(next);
 +	} else if (g_gly_kind == GLY_EMOTION && g_status.transferring) {
-+		glyphy_show(GLY_SYNC, GLYPHY_PLEASED, "Sync", GLYPHY_WORK_MAX_MS);
++		glyphy_show(GLY_SYNC, GLYPHY_PLEASED, "Sync", GLYPHY_WORK_MAX_MS, ANIM_SYNC);
 +	} else if (g_gly_kind == GLY_SYNC && !g_status.transferring) {
-+		glyphy_show(GLY_SYNCED, GLYPHY_PLEASED, "Synced", GLYPHY_SYNCED_MS);
++		glyphy_show(GLY_SYNCED, GLYPHY_PLEASED, "Synced", GLYPHY_SYNCED_MS, ANIM_SYNCED);
++	} else if (g_gly_kind >= GLY_MARQUEE || g_watch) {
++		set_ui_state(UI_STATE_OFF);
 +	} else {
 +		set_ui_state(UI_STATE_STATUS_BAR);
 +		k_work_schedule(&display_timeout_work, K_MSEC(DISPLAY_STATUS_TIMEOUT_MS));
+ 	}
++}
++
++/* Nothing has happened for a while: the marquee, or the user's own. */
++static void glyphy_show_idle(int kind)
++{
++	glyphy_show(kind, GLYPHY_PLEASED, NULL, GLYPHY_MARQUEE_MS, ANIM_IDLE);
++}
+ 
+-	/* Fill bar: 1px gap from walls → cols 9–14 (6 px) × rows 7–18 (12 rows) */
+-	int fill_rows = ((int)percent * 12 + 50) / 100;
+-	if (fill_rows > 12) fill_rows = 12;
+-	if (percent > 0 && fill_rows == 0) fill_rows = 1;
++static void render_moment(uint8_t *buf)
++{
++	int64_t now = k_uptime_get();
++	uint32_t age = (uint32_t)(now - g_gly_since_ms);
+ 
+-	for (int row = 18; row >= (19 - fill_rows); row--) {
+-		for (int col = 9; col <= 14; col++) {
+-			set_pixel_direct(buf, x + col, y + row);
++	if (g_anim != ANIM_NONE) {
++		if (anim_frame(g_anim, (uint16_t)((age / g_anim_step_ms) % g_anim_frames), buf) == 0) {
++			return;
+ 		}
++		g_anim = ANIM_NONE;     /* unreadable or just replaced: Glyphy instead */
++	}
++	if (g_gly_kind == GLY_TELL) {
++		clear_screen(buf);
++		glyphy_ticker(buf, age, g_ticker, letter_8x16);
++	} else if (g_gly_kind == GLY_SYNC || g_gly_kind == GLY_SYNCED) {
++		clear_screen(buf);
++		glyphy_peek(buf, g_gly_kind == GLY_SYNCED ? GLYPHY_SYNC_MIN_MS : age, g_gly_kind == GLY_SYNCED);
++		draw_string_6x12(buf, g_gly_caption, 2, 8);
++	} else if (g_gly_kind == GLY_MARQUEE || (g_gly_kind == GLY_SHOW && g_gly_caption == NULL)) {
++		clear_screen(buf);
++		(void)glyphy_marquee(buf, age, letter_8x16);
++	} else {
++		render_glyphy(buf, g_gly_mood, g_gly_caption);
  	}
  }
  
@@ -1092,7 +1681,7 @@ index 2cd4bc6..b7a954a 100644
  /* Full-screen 88x48 low battery icon (Vertical MSB First, 88 cols x 6 bytes/col) */
  #define LOWBAT_WIDTH  88
  #define LOWBAT_HEIGHT 48
-@@ -709,26 +494,18 @@ static int status_icon_x(icon_id_t id)
+@@ -709,26 +557,18 @@ static int status_icon_x(icon_id_t id)
  	}
  }
  
@@ -1127,7 +1716,7 @@ index 2cd4bc6..b7a954a 100644
  
  	/* Status icon at the right end.
  	 * Query live USB-drive and Wi-Fi state so the mode icon updates
-@@ -742,27 +519,34 @@ static void render_status_bar(uint8_t *buf)
+@@ -742,27 +582,34 @@ static void render_status_bar(uint8_t *buf)
  	bool wifi_sta = wifi_is_sta_mode();
  	icon_id_t icon_id;
  
@@ -1173,7 +1762,18 @@ index 2cd4bc6..b7a954a 100644
  				 bitmap, ICON_WIDTH, ICON_HEIGHT);
  	}
  }
-@@ -1089,13 +873,9 @@ static void set_ui_state(enum ui_state new_state)
+@@ -1066,6 +913,10 @@ static void set_ui_state(enum ui_state new_state)
+ 		g_brief_show = false;
+ 	}
+ 
++	if (new_state == UI_STATE_OFF) {
++		g_off_since_ms = k_uptime_get();
++	}
++
+ 	if (g_ui_state != new_state) {
+ 		LOG_DBG("UI state: %d -> %d", g_ui_state, new_state);
+ 
+@@ -1089,13 +940,9 @@ static void set_ui_state(enum ui_state new_state)
  		k_work_cancel_delayable(&display_anim_work);
  
  		g_ui_state = new_state;
@@ -1188,11 +1788,12 @@ index 2cd4bc6..b7a954a 100644
  			g_rec_wave_start_ms = k_uptime_get();
  		}
  
-@@ -1111,18 +891,42 @@ static void handle_event(enum ui_event event)
+@@ -1111,18 +958,85 @@ static void handle_event(enum ui_event event)
  	switch (event) {
  	case UI_EVENT_REC_START:
  		g_recording = true;
 -		wave_reset();
++		g_watch = false;
 +		g_level = 0;
 +		g_level_ms = k_uptime_get();
 +		g_mark_until_ms = 0;
@@ -1208,13 +1809,20 @@ index 2cd4bc6..b7a954a 100644
 -		k_work_cancel_delayable(&display_timeout_work);
 -		set_ui_state(UI_STATE_STATUS_BAR);
 -		k_work_schedule(&display_timeout_work, K_MSEC(DISPLAY_STATUS_TIMEOUT_MS));
++		if (g_watch) {
++			g_watch = false;
++			g_gly_next = GLYPHY_TASK_NONE;
++			glyphy_show(GLY_TASK, GLYPHY_ASLEEP, "Watch Over", GLYPHY_NOTE_MS, ANIM_NONE);
++			break;
++		}
 +		glyphy_show_emotion();
 +		break;
 +
 +	case UI_EVENT_SYNC:
 +		if (g_status.transferring && !g_recording && !g_ota_active &&
-+		    (g_ui_state == UI_STATE_OFF || g_ui_state == UI_STATE_STATUS_BAR)) {
-+			glyphy_show(GLY_SYNC, GLYPHY_PLEASED, "Sync", GLYPHY_WORK_MAX_MS);
++		    (g_ui_state == UI_STATE_OFF || g_ui_state == UI_STATE_STATUS_BAR ||
++		     (g_ui_state == UI_STATE_GLYPHY && g_gly_kind >= GLY_MARQUEE))) {
++			glyphy_show(GLY_SYNC, GLYPHY_PLEASED, "Sync", GLYPHY_WORK_MAX_MS, ANIM_SYNC);
 +		}
 +		break;
 +
@@ -1223,10 +1831,19 @@ index 2cd4bc6..b7a954a 100644
 +		enum glyphy_task task =
 +			(enum glyphy_task)atomic_set(&g_gly_request, GLYPHY_TASK_NONE);
 +
-+		if (task == GLYPHY_TASK_NONE || g_recording || g_ota_active) {
++		if (task == GLYPHY_TASK_WATCH && g_recording && audio_session_is_rtc()) {
++			g_watch = true;
++		}
++		if (task == GLYPHY_TASK_NONE || (g_recording && !g_watch) || g_ota_active ||
++		    (!g_watch && (task == GLYPHY_TASK_WATCH || task == GLYPHY_TASK_HEARD))) {
++			break;
++		}
++		if (g_watch && g_ui_state == UI_STATE_REC_WAVE) {
++			glyphy_show_task(task);
 +			break;
 +		}
 +		if (g_ui_state == UI_STATE_GLYPHY && g_gly_kind == GLY_EMOTION) {
++			/* glyphy_advance() moves on after GLYPHY_EMOTION_MS */
 +			g_gly_next = task;      /* let the emotion finish */
 +		} else if (g_ui_state == UI_STATE_GLYPHY || g_ui_state == UI_STATE_OFF ||
 +			   g_ui_state == UI_STATE_STATUS_BAR) {
@@ -1234,10 +1851,36 @@ index 2cd4bc6..b7a954a 100644
 +		}
  		break;
 +	}
++
++	case UI_EVENT_ANIM_SHOW:
++	{
++		int asked = (int)atomic_set(&g_anim_request, ANIM_NONE);
++		enum anim_slot slot = (enum anim_slot)asked;
++
++		if (asked == ANIM_REQUEST_TELL) {
++			if (!g_recording && !g_ota_active &&
++			    (g_ui_state == UI_STATE_GLYPHY || g_ui_state == UI_STATE_OFF ||
++			     g_ui_state == UI_STATE_STATUS_BAR)) {
++				glyphy_show(GLY_TELL, GLYPHY_PLEASED, NULL,
++					    (int32_t)glyphy_ticker_ms(g_ticker), ANIM_NONE);
++			}
++			break;
++		}
++		if (slot < ANIM_SLOTS && !g_recording && !g_ota_active && !g_status.transferring &&
++		    (g_ui_state == UI_STATE_GLYPHY || g_ui_state == UI_STATE_OFF ||
++		     g_ui_state == UI_STATE_STATUS_BAR)) {
++			if (slot == ANIM_IDLE) {
++				glyphy_show_idle(GLY_SHOW);
++			} else {
++				glyphy_show(GLY_SHOW, GLYPHY_PLEASED, "Original", GLYPHY_NOTE_MS, slot);
++			}
++		}
++		break;
++	}
  
  	case UI_EVENT_REC_PAUSE:
  		set_ui_state(UI_STATE_PAUSED);
-@@ -1130,13 +934,15 @@ static void handle_event(enum ui_event event)
+@@ -1130,13 +1044,15 @@ static void handle_event(enum ui_event event)
  
  	case UI_EVENT_REC_RESUME:
  		if (g_recording) {
@@ -1256,7 +1899,7 @@ index 2cd4bc6..b7a954a 100644
  		break;
  
  	case UI_EVENT_STATUS_SHOW:
-@@ -1268,21 +1074,12 @@ static void handle_event(enum ui_event event)
+@@ -1268,21 +1184,12 @@ static void handle_event(enum ui_event event)
  				k_work_schedule(&display_timeout_work,
  						K_MSEC(DISPLAY_PAIRING_GUIDE_TIMEOUT_MS));
  			}
@@ -1273,13 +1916,14 @@ index 2cd4bc6..b7a954a 100644
  			set_ui_state(UI_STATE_OFF);
  		} else if (g_ui_state == UI_STATE_ERROR) {
  			g_error_active = false;
- 			if (g_recording) {
+-			if (g_recording) {
 -				set_ui_state(UI_STATE_REC_DOT);
++			if (g_recording && !g_watch) {
 +				set_ui_state(UI_STATE_REC_WAVE);
  			} else {
  				set_ui_state(UI_STATE_OFF);
  			}
-@@ -1369,7 +1166,7 @@ static void render_current_state(void)
+@@ -1369,7 +1276,7 @@ static void render_current_state(void)
  
  	case UI_STATE_STATUS_BAR: /* Status bar */
  		render_status_bar(display_buffer);
@@ -1288,7 +1932,7 @@ index 2cd4bc6..b7a954a 100644
  		/* Check 3s timeout - transition to OFF or PAIRING_GUIDE */
  		if (k_uptime_get() - g_status_bar_start_ms >= DISPLAY_STATUS_TIMEOUT_MS) {
  			if (ble_is_bonded()) {
-@@ -1382,66 +1179,29 @@ static void render_current_state(void)
+@@ -1382,66 +1289,20 @@ static void render_current_state(void)
  		}
  		break;
  
@@ -1358,22 +2002,14 @@ index 2cd4bc6..b7a954a 100644
 -				set_ui_state(UI_STATE_STATUS_BAR);
 -				k_work_schedule(&display_timeout_work, K_MSEC(DISPLAY_STATUS_TIMEOUT_MS));
 -			}
-+		if (g_gly_kind == GLY_SYNC || g_gly_kind == GLY_SYNCED) {
-+			clear_screen(display_buffer);
-+			glyphy_peek(display_buffer,
-+				    g_gly_kind == GLY_SYNCED ? GLYPHY_SYNC_MIN_MS
-+				    : (uint32_t)(k_uptime_get() - g_gly_since_ms),
-+				    g_gly_kind == GLY_SYNCED);
-+			draw_string_6x12(display_buffer, g_gly_caption, 2, 8);
-+		} else {
-+			render_glyphy(display_buffer, g_gly_mood, g_gly_caption);
- 		}
+-		}
 -		/* Don't render again - animation is complete and state has changed */
++		render_moment(display_buffer);
 +		flush_if_changed();
  		break;
  
  	case UI_STATE_PAUSED: /* Paused */
-@@ -1459,18 +1219,10 @@ static void render_current_state(void)
+@@ -1459,18 +1320,10 @@ static void render_current_state(void)
  		flush_display();
  		break;
  
@@ -1395,7 +2031,7 @@ index 2cd4bc6..b7a954a 100644
  
  	case UI_STATE_OTA: /* OTA update */
  	{
-@@ -1592,9 +1344,12 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
+@@ -1592,9 +1445,21 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
  	while (true) {
  		k_timeout_t wait;
  		if (g_ui_state == UI_STATE_REC_WAVE) {
@@ -1403,6 +2039,15 @@ index 2cd4bc6..b7a954a 100644
 -		} else if (g_ui_state == UI_STATE_STATUS_BAR ||
 -			   g_ui_state == UI_STATE_PAIRING_GUIDE) {
 +			wait = K_MSEC(250);
++		} else if (g_ui_state == UI_STATE_GLYPHY && g_anim != ANIM_NONE) {
++			wait = K_MSEC(g_anim_step_ms);
++		} else if (g_ui_state == UI_STATE_GLYPHY &&
++			   g_gly_kind >= GLY_MARQUEE) {
++			wait = K_MSEC(MARQUEE_STEP_MS);
++		} else if (g_ui_state == UI_STATE_OFF && anim_every() != 0U) {
++			int64_t due = g_off_since_ms + anim_every() * 60000LL - k_uptime_get();
++
++			wait = K_MSEC(MAX(due, 0));
 +		} else if (g_ui_state == UI_STATE_GLYPHY ||
 +			   g_ui_state == UI_STATE_STATUS_BAR ||
 +			   g_ui_state == UI_STATE_USB_CONNECTED) {
@@ -1411,7 +2056,20 @@ index 2cd4bc6..b7a954a 100644
  			wait = K_SECONDS(1);
  		} else {
  			wait = K_FOREVER;
-@@ -1622,7 +1377,9 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
+@@ -1616,13 +1481,22 @@ static void display_thread_fn(void *p1, void *p2, void *p3)
+ 			}
+ 
+ 			render_current_state();
++		} else if (g_ui_state == UI_STATE_OFF) {
++			g_off_since_ms = k_uptime_get();
++			if (!g_recording && !g_ota_active && !g_status.transferring && ble_is_bonded() &&
++			    (g_status.battery_charging || g_status.battery_percent >= IDLE_MIN_BATTERY)) {
++				glyphy_show_idle(GLY_MARQUEE);
++				render_current_state();
++			}
+ 		} else {
+ 			render_current_state();
+ 		}
  
  		/* Start/stop animation work */
  		if (g_ui_state == UI_STATE_REC_WAVE) {
@@ -1422,7 +2080,7 @@ index 2cd4bc6..b7a954a 100644
  		} else {
  			k_work_cancel_delayable(&display_anim_work);
  		}
-@@ -1673,6 +1430,12 @@ int display_post_event(enum ui_event event)
+@@ -1673,6 +1547,32 @@ int display_post_event(enum ui_event event)
  	return k_msgq_put(&display_event_queue, &event, K_NO_WAIT);
  }
  
@@ -1432,10 +2090,30 @@ index 2cd4bc6..b7a954a 100644
 +	return display_post_event(UI_EVENT_GLYPHY_TASK);
 +}
 +
++bool display_is_watching(void)
++{
++	return g_watch;
++}
++
++int display_tell(const char *text)
++{
++	size_t n = strnlen(text, sizeof(g_ticker) - 1);
++
++	memcpy(g_ticker, text, n);
++	g_ticker[n] = '\0';
++	return display_show_anim(ANIM_REQUEST_TELL);
++}
++
++int display_show_anim(int slot)
++{
++	atomic_set(&g_anim_request, (atomic_val_t)slot);
++	return display_post_event(UI_EVENT_ANIM_SHOW);
++}
++
  int display_update_status(const struct display_status *status)
  {
  	if (!status) {
-@@ -1743,9 +1506,11 @@ void display_set_transferring(bool transferring)
+@@ -1743,9 +1643,11 @@ void display_set_transferring(bool transferring)
  		g_has_untransferred = storage_has_unsynced_sessions();
  	}
  
@@ -1450,7 +2128,19 @@ index 2cd4bc6..b7a954a 100644
  		display_post_event(UI_EVENT_STATUS_REFRESH);
  	}
  }
-@@ -1951,17 +1716,6 @@ static void draw_char_8x16(uint8_t *buf, char c, int x, int y)
+@@ -1935,6 +1837,11 @@ static const uint8_t boot_font_8x16[95][16] = {
+ 	{0x00, 0x00, 0x76, 0xDC, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, /* '~' */
+ };
+ 
++static const uint8_t *letter_8x16(char c)
++{
++	return boot_font_8x16[c >= 32 && c <= 126 ? c - 32 : 0];
++}
++
+ static void draw_char_8x16(uint8_t *buf, char c, int x, int y)
+ {
+ 	if (c < 32 || c > 126) {
+@@ -1951,17 +1858,6 @@ static void draw_char_8x16(uint8_t *buf, char c, int x, int y)
  	}
  }
  
@@ -1470,10 +2160,10 @@ index 2cd4bc6..b7a954a 100644
  	if (ble_is_bonded()) {
 diff --git a/applications/clip/src/glyphy.c b/applications/clip/src/glyphy.c
 new file mode 100644
-index 0000000..7c98c21
+index 0000000..de3d90b
 --- /dev/null
 +++ b/applications/clip/src/glyphy.c
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,471 @@
 +/*
 + * Glyphy on the Clip's 88x48 OLED. See glyphy.h.
 + */
@@ -1672,6 +2362,189 @@ index 0000000..7c98c21
 +			rect(buf, 6 + (int)i * 8 - size / 2, 32 - size / 2, size, size);
 +		}
 +	}
++}
++
++/* Enlarges the buffer around (cx, cy), which moves to the middle. scale is in
++ * 1/256; what lies outside the screen is dark. */
++static void zoom(uint8_t *buf, int cx, int cy, int scale)
++{
++	uint8_t from[W * H / 8];
++
++	for (int i = 0; i < W * H / 8; i++) {
++		from[i] = buf[i];
++		buf[i] = 0;
++	}
++	for (int y = 0; y < H; y++) {
++		for (int x = 0; x < W; x++) {
++			int sx = cx + ((x - W / 2) * 256 + (x < W / 2 ? -scale / 2 : scale / 2)) / scale;
++			int sy = cy + ((y - H / 2) * 256 + (y < H / 2 ? -scale / 2 : scale / 2)) / scale;
++
++			if (sx >= 0 && sx < W && sy >= 0 && sy < H &&
++			    (from[(sy / 8) * W + sx] >> (sy % 8)) & 1U) {
++				plot(buf, x, y, true);
++			}
++		}
++	}
++}
++
++/* From IBM Carbon (Apache-2.0): view, time, microphone, tag, idea. */
++static const struct {
++	char key;
++	uint32_t rows[32];
++} pictures[] = {
++	{ 'e', {
++		0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x0007F000,
++		0x003FFE00, 0x00F83F80, 0x03E007C0, 0x078001E0, 0x0F03E0F0, 0x1C0FF078,
++		0x181C7818, 0x3838181C, 0x70380C0C, 0x70300C06, 0x60300C0E, 0x30301C0E,
++		0x38181C1C, 0x181E3818, 0x1E0FF038, 0x0F07C0F0, 0x078001E0, 0x03E007C0,
++		0x01FC1F00, 0x007FFC00, 0x000FE000, 0x00000000, 0x00000000, 0x00000000,
++		0x00000000, 0x00000000} },
++	{ 'c', {
++		0x00000000, 0x00000000, 0x000FF000, 0x003FFE00, 0x00F83F00, 0x01C00780,
++		0x038001C0, 0x070180E0, 0x0E018070, 0x1C018030, 0x1C018018, 0x18018018,
++		0x3801801C, 0x3801800C, 0x3001800C, 0x3001800C, 0x3001C00C, 0x3000E00C,
++		0x3000701C, 0x3800381C, 0x18001C18, 0x18000838, 0x0C000038, 0x0E000070,
++		0x070000E0, 0x038001C0, 0x01E00380, 0x00FC1F00, 0x007FFC00, 0x000FF000,
++		0x00000000, 0x00000000} },
++	{ 'm', {
++		0x00000000, 0x00000000, 0x0003E000, 0x000FF000, 0x001FF000, 0x001FF800,
++		0x001FF800, 0x001FF800, 0x001FF800, 0x001FF800, 0x001FF800, 0x001FF800,
++		0x001FF800, 0x001FF800, 0x019FF980, 0x019FF980, 0x019FF980, 0x019FF980,
++		0x019FF980, 0x01CFFB80, 0x00CFF380, 0x00E7C700, 0x00700E00, 0x003C3C00,
++		0x001FF800, 0x0007E000, 0x00018000, 0x00018000, 0x001FF800, 0x001FF800,
++		0x00000000, 0x00000000} },
++	{ 'k', {
++		0x00000000, 0x00000000, 0x1FFF0000, 0x3FFF8000, 0x3003C000, 0x3001E000,
++		0x30F0F000, 0x31F87800, 0x339C3C00, 0x330C1E00, 0x330C0F00, 0x339C0780,
++		0x31F803C0, 0x30F001E0, 0x380000F0, 0x1C000078, 0x1E000038, 0x0F00001C,
++		0x0780001C, 0x03C0003C, 0x01E00078, 0x00F000F0, 0x007801E0, 0x003C03C0,
++		0x001E0780, 0x000F0F00, 0x00079E00, 0x0003FC00, 0x0001F800, 0x0000F000,
++		0x00000000, 0x00000000} },
++	{ 'i', {
++		0x00000000, 0x00000000, 0x0007F000, 0x001FFC00, 0x007C3E00, 0x00F00F00,
++		0x01E00700, 0x01C00380, 0x03800180, 0x038001C0, 0x030000C0, 0x030000C0,
++		0x030000C0, 0x030000C0, 0x030001C0, 0x018001C0, 0x01800380, 0x01C00380,
++		0x00E00700, 0x00700E00, 0x00381C00, 0x00181800, 0x00000000, 0x00000000,
++		0x001FF800, 0x001FF800, 0x00000000, 0x00000000, 0x0007E000, 0x0007E000,
++		0x00000000, 0x00000000} },
++};
++
++static const uint32_t *picture(const char *text)
++{
++	if (text[0] == '{' && text[1] != 0 && text[2] == '}') {
++		for (unsigned int i = 0; i < sizeof(pictures) / sizeof(pictures[0]); i++) {
++			if (pictures[i].key == text[1]) {
++				return pictures[i].rows;
++			}
++		}
++	}
++	return 0;
++}
++
++#define TICKER_PX_PER_S 88
++#define PICTURE_W       38
++
++uint32_t glyphy_ticker_ms(const char *text)
++{
++	int width = W;
++
++	for (; *text != 0; text++) {
++		bool pic = picture(text) != 0;
++
++		width += pic ? PICTURE_W : 16;
++		text += pic ? 2 : 0;
++	}
++	return (uint32_t)width * 1000U / TICKER_PX_PER_S;
++}
++
++void glyphy_ticker(uint8_t *buf, uint32_t elapsed_ms, const char *text, const uint8_t *(*letter)(char c))
++{
++	int x0 = W - (int)(elapsed_ms * TICKER_PX_PER_S / 1000U);
++
++	for (; *text != 0 && x0 < W; text++) {
++		const uint32_t *pic = picture(text);
++
++		if (x0 > -PICTURE_W) {
++			const uint8_t *rows = pic ? 0 : letter(*text);
++
++			for (int r = 0; r < (pic ? 32 : 16); r++) {
++				for (int b = 0; b < (pic ? 32 : 8); b++) {
++					if (pic && (pic[r] & (0x80000000U >> b))) {
++						plot(buf, x0 + b, 8 + r, true);
++					} else if (!pic && (rows[r] & (0x80 >> b))) {
++						rect(buf, x0 + b * 2, 8 + r * 2, 2, 2);
++					}
++				}
++			}
++		}
++		x0 += pic ? PICTURE_W : 16;
++		text += pic ? 2 : 0;
++	}
++}
++
++bool glyphy_marquee(uint8_t *buf, uint32_t elapsed_ms, const uint8_t *(*letter)(char c))
++{
++	static const char text[] = "Pine Link";
++	int t = (int)elapsed_ms;
++
++	if (t < 4000) {                         /* twice the size, right to left */
++		int x0 = W - t * (W + 9 * 16) / 4000;
++
++		for (int i = 0; text[i] != 0; i++) {
++			const uint8_t *rows = letter(text[i]);
++
++			for (int r = 0; r < 16; r++) {
++				for (int b = 0; b < 8; b++) {
++					if (rows[r] & (0x80 >> b)) {
++						rect(buf, x0 + i * 16 + b * 2, 8 + r * 2, 2, 2);
++					}
++				}
++			}
++		}
++		return true;
++	}
++	t -= 4000;
++	if (t < 2000) {                         /* rings run outwards from a drop */
++		for (int ring = 0; ring < 3; ring++) {
++			int radius = (t - ring * 380) * 54 / 1000;
++			int inner = radius > 2 ? radius - 2 : 0;
++
++			if (radius <= 0 || radius > 56) {
++				continue;
++			}
++			for (int y = 0; y < H; y++) {
++				for (int x = 0; x < W; x++) {
++					int d = (x - W / 2) * (x - W / 2) + (y - H / 2) * (y - H / 2);
++
++					if (d <= radius * radius && d >= inner * inner) {
++						plot(buf, x, y, true);
++					}
++				}
++			}
++		}
++		return true;
++	}
++	t -= 2000;
++
++	struct look k = { C_EYE, C_EYE, C_NOSE, C_BACK, C_UNDER, C_SLASH };
++
++	if (t < GLYPHY_MARQUEE_MS - 6000) {
++		if (t >= 700 && t < 1300) {
++			k.r = C_DASH;
++		}
++		draw_face(buf, 11, false, &k, false);
++		if (t < 250) {                  /* springs up out of the rings */
++			zoom(buf, W / 2, H / 2, 64 + t * 192 / 250);
++		} else if (t >= 1700) {         /* faster and faster, into the open eye */
++			int z = t - 1700;
++			int near = z < 600 ? z : 600;
++
++			zoom(buf, W / 2 - (W / 2 - 28) * near / 600, H / 2 - (H / 2 - 20) * near / 600,
++			     256 + z * z / 256);
++		}
++		return true;
++	}
++	return false;
 +}
 +
 +void glyphy_draw(uint8_t *buf, enum glyphy_mood mood, uint32_t step, int level, bool small)

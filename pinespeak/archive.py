@@ -213,8 +213,8 @@ def _where(view="all", q="", project=None, day=None, book=None):
 
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,"
-            "(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL) AS audio_seconds,"
-            "EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL) AS has_audio,run.command_name,run.target AS command_target,run.state AS command_state,"
+            "coalesce((SELECT seconds FROM watch_clips w WHERE prompts.id='capture:'||w.id),(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL)) AS audio_seconds,"
+            "(EXISTS(SELECT 1 FROM watch_clips w WHERE prompts.source!='note' AND prompts.id='capture:'||w.id) OR EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL)) AS has_audio,run.id AS command_run,run.command_name,run.target AS command_target,run.state AS command_state,"
             "run.reply AS command_reply")
 
 
@@ -231,7 +231,7 @@ def _view(row):
             "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
             "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"],
-            "command": None if not item["command_name"] else {"name": item["command_name"], "target": item["command_target"],
+            "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
 
 

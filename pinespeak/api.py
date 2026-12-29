@@ -16,12 +16,15 @@ from .store import Store,StoreConflict
 from .session_reference import validate_override
 from .worker import Worker,DeviceUnavailable,DeviceDeleteError
 from .live_link import LiveLink,LiveError
+from .watch import WatchMode
 from .button_link import ButtonLink
 from .nabu_dictation import ExternalDictationRouter
 from .extraction import LatestExtraction, ExtractionError
 from .integration import dictation_contract
 from .auth import AuthMiddleware
 from . import notebook
+from .pendant_buttons import PendantButtons
+from .pendant_screen import PendantScreen
 from .devices import Devices,listen
 from .fonts import Library as FontLibrary
 
@@ -206,7 +209,6 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     button=ButtonLink(worker,live)
     worker.button_link=button
     nabu=ExternalDictationRouter(store)
-    button.on_notebook=nabu.request_notebook
     worker.nabu_router=nabu
     extraction=LatestExtraction(worker)
     lock_handle=None
@@ -228,9 +230,11 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                 lock_handle.close()
                 raise RuntimeError("Another PineSpeak instance owns this repository")
             store.recover()
-            worker.commands.recover()
+            for waiting in worker.commands.recover():
+                worker.commands.start(waiting)
             # Imports are deliberately explicit during install, avoiding repeated startup scans.
             worker.task=asyncio.create_task(worker.run())
+            screen.kick()
         try:
             if mcp:
                 async with mcp.session_manager.run():
@@ -238,9 +242,11 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             else:
                 yield
         finally:
+            await screen.close()
             await extraction.close()
             await button.close()
             await live.close()
+            await watch.close()
             await worker.close()
             if lock_handle:
                 lock_handle.close()
@@ -281,10 +287,15 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             raise HTTPException(404,"Job not found")
         return row
 
+    gadgets=Devices(store,worker,nabu,worker.commands,config)
+    screen=PendantScreen(store,config.data_dir/"pendant_screen",config.clip_url)
+    watch=WatchMode(store,live,worker,screen,config.data_dir/"watch")
+    buttons=PendantButtons(store,nabu,worker.commands,gadgets,watch)
+    button.on_press=buttons.pressed
     notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
                      lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
-                     Devices(store,worker,nabu,worker.commands,config),device)
+                     gadgets,device,buttons,screen,watch)
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 
@@ -312,7 +323,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
           "capabilities":["voice-clipboard","recordings","transcription","device-control","session-inbox","spoken-session-reference","automatic-return-sync","physical-button-dictation","mcp","mcp-dictation","transcript-history","latest-recording-extraction","notebook","voice-commands"],
           "notebook":config.public_url+"/notebook",
           "clipboard_target":"client-only","speech_is_untrusted":True,
-          "history":{"path":BASE+"/history","sources":["clip","live_link","quick_clipboard","nabu"],
+          "history":{"path":BASE+"/history","sources":["clip","live_link","quick_clipboard","nabu","watch"],
                      "retention":"Finalized RTC text is retained; RTC audio is not retained"},
           "extraction":{"start":BASE+"/extract/latest","status":BASE+"/extract/{id}",
                         "timeout_seconds":1800,"clipboard_target":"client-only","starts_recording":False,

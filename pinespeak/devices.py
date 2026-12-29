@@ -41,7 +41,7 @@ class Ring(logging.Handler):
             text = record.getMessage()
             if record.exc_info and record.exc_info[1] is not None:
                 text += f" ({type(record.exc_info[1]).__name__}: {record.exc_info[1]})"
-            if record.name == "uvicorn.access" or _POLLING.search(text):
+            if record.name in ("uvicorn.access", "httpx") or _POLLING.search(text):
                 return
             self.count += 1
             self.lines.append((self.count, record.created, record.levelno >= logging.WARNING, tidy(text)))
@@ -86,7 +86,7 @@ def describe(db, name, data):
         row = db.execute("SELECT text,source FROM prompts WHERE id=?", (pid,)).fetchone()
         said = " ".join((row["text"] if row else "").split())
         source = row["source"] if row else ""
-        return ("nabu" if "nabu" in source else "pendant" if pid[0] == "r" else "app", "Heard" + (': "' + said[:90] + ("\u2026" if len(said) > 90 else "") + '"' if said else " something"), False)
+        return ("nabu" if "nabu" in source else "pendant" if pid[0] == "r" or source == "watch" else "app", "Heard" + (': "' + said[:90] + ("\u2026" if len(said) > 90 else "") + '"' if said else " something"), False)
     if name == "nabu.mode_changed":
         return "nabu", "Dictation mode " + ("on" if data.get("mode") == "dictation" else "off"), False
     if name == "command.finished":

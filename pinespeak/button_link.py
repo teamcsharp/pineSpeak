@@ -76,14 +76,15 @@ class ButtonLink:
         self.last_snapshot, self.last_snapshot_at = data, time.time()
         return data
 
-    # Set by the API: opens the notebook on the active PC, once per gesture ID.
-    on_notebook = None
+    # Set by the API: does what this press is set to do. It sorts out repeats by gesture ID.
+    on_press = None
+    PRESSES = {"button.single_tap": "single", "button.triple_tap": "triple"}
 
-    def notebook_gesture(self, boot_id, event, now):
+    def press_gesture(self, boot_id, event, now):
         at = event["observed_at"]
-        if (self.on_notebook and event.get("source") == "device" and event.get("state") in ("IDLE", "WIFI_SYNC")
+        if (self.on_press and event.get("source") == "device" and event.get("state") in ("IDLE", "WIFI_SYNC")
                 and 0 <= now - at <= self.HISTORY_GESTURE_SECONDS):
-            self.on_notebook("pendant", f"{boot_id}:{event['cursor']}")
+            self.on_press(self.PRESSES[event["type"]], f"{boot_id}:{event['cursor']}")
 
     async def gestures(self, after=0):
         """Lightweight read-only double-tap gesture feed for native desktop overlays.
@@ -383,7 +384,7 @@ class ButtonLink:
                     or snapshot["errors"] != old["errors"]
                     or snapshot["cursor"] < old["cursor"]):
                 return result
-            expected, events, notebook = old["cursor"], [], []
+            expected, events, presses = old["cursor"], [], []
             for item in snapshot["events"]:
                 if not isinstance(item, dict) or type(item.get("cursor")) is not int or item["cursor"] != expected + 1:
                     return result
@@ -398,14 +399,14 @@ class ButtonLink:
                     events.append({"event": "history.requested", "payload": {
                         "requested_at": at, "source": "device_double_tap",
                         "gesture_id": snapshot["boot_id"] + ":" + str(expected)}})
-                elif item.get("type") == "button.triple_tap":
-                    notebook.append(item)
+                elif item.get("type") in self.PRESSES:
+                    presses.append(item)
             # Do not deliver a partial page whose unseen suffix could contain a
             # gap or invalid observation. The fresh cursor consumes it once.
             if expected == snapshot["cursor"]:
                 result["events"] = events
-                for item in notebook:
-                    self.notebook_gesture(snapshot["boot_id"], item, now)
+                for item in presses:
+                    self.press_gesture(snapshot["boot_id"], item, now)
             return result
 
     async def start(self, actor, client_instance, silence_seconds=1.5):
@@ -778,9 +779,9 @@ class ButtonLink:
                     self.emit(s, "history.requested", {"requested_at": at,
                         "source": "device_double_tap", "gesture_id": s["boot_id"] + ":" + str(cursor)})
                 continue
-            if kind == "button.triple_tap":
+            if kind in self.PRESSES:
                 if not connection_lost and at >= s["armed_at"]:
-                    self.notebook_gesture(s["boot_id"], event, time.time())
+                    self.press_gesture(s["boot_id"], event, time.time())
                 continue
             if not re.fullmatch(r"[0-9]{14}", sid):
                 continue

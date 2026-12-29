@@ -273,6 +273,21 @@ def status_bar(page, store, shots):
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-device.png"))
     page.click("#dialog >> text=Close")
+    # Choose what three presses do, from the pendant's window.
+    page.locator("#gadgets [aria-label^=Pendant]").click()
+    page.click("#dialog >> text=Button presses")
+    what, words = page.get_by_label("Three presses", exact=True), page.get_by_label("Three presses: command")
+    what.wait_for()
+    assert not words.is_visible() and page.get_by_label("One press", exact=True).input_value() == "notebook"
+    what.select_option("command")
+    words.fill("to the radio good morning")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-presses.png"))
+    page.click("#dialog >> text=Save")
+    until(lambda: "Pendant button saved" in page.locator("#say").inner_text(), "presses saved")
+    page.evaluate("presses()")
+    until(lambda: words.is_visible() and words.input_value() == "to the radio good morning", "kept")
+    page.click("#dialog >> text=Cancel")
     page.click("#logShut")
     assert not page.locator("#logPanel").is_visible()
 
@@ -387,6 +402,55 @@ def tag_icons(page, folder, shots):
     page.keyboard.press("Escape")
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-tags.png"))
+
+
+def pendant_screen(page, folder, shots):
+    """Drop a video on a moment: it becomes characters, exactly as the pendant will show them."""
+    page.click('#tabs >> text="Pendant"')
+    page.click("#screens")
+    cards = page.locator("#dialog .screen")
+    until(lambda: cards.count() == 10, "ten moments")
+    lit = "n => {const d = n.getContext('2d').getImageData(0, 0, 88, 48).data; let k = 0; for (let i = 0; i < d.length; i += 4) k += d[i] > 100; return k;}"
+    until(lambda: cards.nth(1).locator("canvas").evaluate(lit) > 200, "the pendant's own animation")
+    if shots:
+        page.wait_for_timeout(1200)
+        page.screenshot(path=shots[0].replace(".png", "-screens.png"))
+    cards.nth(3).hover()
+    for name, kind, tag in (("wide.mp4", "video/mp4", "video"), ("small.gif", "image/gif", "canvas")):
+        page.evaluate("""([b, name, kind]) => {const d = new DataTransfer();
+          d.items.add(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], name, {type: kind}));
+          document.activeElement.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true}));}""",
+                      [base64.b64encode((folder / name).read_bytes()).decode(), name, kind])
+        page.locator("#dialog .stage.flat " + tag).wait_for()
+    assert page.locator("#dialogTitle").inner_text() == "Animation for Typed"
+    out = page.locator("#dialog .oled")
+    drawn = {}
+    for look in ("dots", "large", "small"):
+        page.get_by_label("Drawn with").select_option(look)
+        page.wait_for_timeout(300)
+        drawn[look] = out.evaluate(lit)
+        if shots:
+            page.screenshot(path=shots[0].replace(".png", f"-anim-{look}.png"))
+    assert all(200 < n < 4000 for n in drawn.values()) and len(set(drawn.values())) == 3, drawn
+    page.click("#dialog >> text=Bounce")
+    page.click("#dialog >> text=Send to pendant")
+    until(lambda: cards.count() == 10 and "small" in cards.nth(3).inner_text() or "Waiting" in cards.nth(3).inner_text(), "saved", 20)
+    kept = page.evaluate("""async () => {const s = (await api('/notebook/screen')).slots[3].custom, f = bytes((await api('/notebook/screen/typed/frames')).frames); return [s.name, s.count, s.step, f.length];}""")
+    assert kept[0] == "small" and kept[3] == kept[1] * 528 and 30 <= kept[1] <= 40 and kept[2] == 100, kept
+    cards.nth(3).get_by_role("button", name="Use original").click()
+    until(lambda: cards.nth(3).get_by_role("button", name="Change").count() == 1, "original again")
+    page.get_by_label("Idle animation").select_option("30")
+    until(lambda: page.evaluate("async () => (await api('/notebook/screen')).every") == 30, "interval kept")
+    page.click("#dialog >> text=Close")
+    page.click("#watch")
+    page.get_by_label("Your own words").fill("remind me\n  shopping   list\n")
+    page.get_by_label("Voice commands").uncheck()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-watch.png"))
+    page.locator("#dialog").get_by_role("button", name="Save", exact=True).click()
+    got = lambda: page.evaluate("async () => {const w = await api('/notebook/watch'); return [w.words, w.commands, w.ideas, w.active];}")
+    until(lambda: got() == [["remind me", "shopping list"], False, True, False], "watch mode kept")
+    page.click('#tabs >> text="Home"')
 
 
 def refreshes_itself(browser, port, app):
@@ -509,6 +573,7 @@ def main():
                 page.click('#tabs >> text="Home"')
             if "--ribbon" in sys.argv:
                 tag_icons(page, root, shots)
+                pendant_screen(page, root, shots)
                 page.locator("#rows .row").first.click()
                 ribbon(page, context, app)
                 refreshes_itself(browser, port, app)

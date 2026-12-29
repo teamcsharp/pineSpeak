@@ -19,6 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import archive, commands, devices, product_icons
 from . import fonts as font_library
+from .live_link import LiveError
+from .pendant_screen import FRAME, MAX_FRAMES, NotNow
 from .store import StoreConflict
 
 _COMMAND_ID = r"^[A-Za-z0-9_-]{1,40}$"
@@ -89,6 +91,39 @@ class Speech(BaseModel):
     audio: str = Field(min_length=4000, max_length=3_900_000)
 
 
+class Press(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    do: Literal["notebook", "watch", "command", "dictation", "sync", "none"]
+    text: str = Field("", max_length=600)
+
+
+class Watch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ideas: bool
+    products: bool
+    commands: bool
+    words: list[Annotated[str, Field(max_length=80)]] = Field(max_length=40)
+    pause: int = Field(ge=2, le=20)
+
+
+class Presses(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    single: Press
+    triple: Press
+
+
+class Animation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field("", max_length=120)
+    step: int = Field(ge=50, le=2550)
+    frames: str = Field(max_length=FRAME * MAX_FRAMES * 4 // 3 + 8)
+
+
+class Every(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    minutes: int = Field(ge=0, le=240)
+
+
 class VoiceCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=80)
@@ -99,7 +134,7 @@ class VoiceCommand(BaseModel):
     arguments: dict[str, Any] | None = None
     by_name: bool = False
     station_check: str | None = None  # kept from the starter command; not editable
-    max_age: float = Field(default=300, ge=0, le=604800, allow_inf_nan=False)
+    max_age: float = Field(default=86400, ge=0, le=604800, allow_inf_nan=False)
     enabled: bool = True
 
 
@@ -108,7 +143,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -333,6 +368,89 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         except (httpx.HTTPError, commands.CommandError) as exc:
             raise HTTPException(503, str(exc) or "No answer")
 
+    @app.get(base + "/notebook/buttons")
+    def button_view(client=read):
+        """What one and three presses of the pendant's button do."""
+        return buttons.view()
+
+    @app.post(base + "/notebook/buttons")
+    def button_change(req: Presses, client=device):
+        if "write" not in client["scopes"]:
+            raise HTTPException(403, "Permission required: write")
+        try:
+            return buttons.save(req.model_dump())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
+    def draw(client, change):
+        if "write" not in client["scopes"]:
+            raise HTTPException(403, "Permission required: write")
+        try:
+            return change()
+        except KeyError:
+            raise HTTPException(404, "No such moment or animation")
+        except (ValueError, binascii.Error) as exc:
+            raise HTTPException(422, str(exc))
+
+    @app.get(base + "/notebook/watch")
+    def watching(client=read):
+        """Watch mode: what it listens for, how it is doing and what it caught last time."""
+        return watch.view()
+
+    @app.post(base + "/notebook/watch")
+    def watch_save(req: Watch, client=write):
+        try:
+            return watch.save(req.model_dump())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
+    @app.post(base + "/notebook/watch/{action}")
+    async def watch_do(action: Literal["start", "stop"], client=device):
+        try:
+            await (watch.start() if action == "start" else watch.stop())
+        except LiveError as exc:
+            raise HTTPException(409, str(exc))
+        return watch.view()
+
+    @app.get(base + "/notebook/screen")
+    def screen_view(client=read):
+        """The moments the pendant's screen shows, and what it has for each."""
+        return screen.view()
+
+    @app.get(base + "/notebook/screen/original")
+    def screen_original(client=read):
+        return FileResponse(Path(__file__).parent / "static/pendant_screen.json", media_type="application/json")
+
+    @app.get(base + "/notebook/screen/{slot}/frames")
+    def screen_frames(slot: str = RoutePath(pattern=r"^[a-z]{1,20}$"), client=read):
+        try:
+            return {"frames": base64.b64encode(screen.frames(slot)).decode()}
+        except KeyError:
+            raise HTTPException(404, "No such animation")
+
+    @app.post(base + "/notebook/screen/every")
+    async def screen_every(req: Every, client=device):
+        """Minutes between idle animations; 0 is never."""
+        return draw(client, lambda: screen.set_every(req.minutes))
+
+    @app.post(base + "/notebook/screen/{slot}")
+    async def screen_save(req: Animation, slot: str = RoutePath(pattern=r"^[a-z]{1,20}$"), client=device):
+        return draw(client, lambda: screen.save(slot, req.name, req.step, base64.b64decode(req.frames, validate=True)))
+
+    @app.post(base + "/notebook/screen/{slot}/original")
+    async def screen_reset(slot: str = RoutePath(pattern=r"^[a-z]{1,20}$"), client=device):
+        return draw(client, lambda: screen.original(slot))
+
+    @app.post(base + "/notebook/screen/{slot}/show")
+    async def screen_show(slot: str = RoutePath(pattern=r"^[a-z]{1,20}$"), client=device):
+        try:
+            await draw(client, lambda: screen.show(slot))
+        except KeyError:
+            raise HTTPException(404, "No such moment")
+        except NotNow as exc:
+            raise HTTPException(503, str(exc))
+        return {"ok": True}
+
     @app.post(base + "/notebook/delete")
     def delete(req: Delete, client=write):
         """Delete pages for good, with the recordings they came from."""
@@ -384,9 +502,11 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return changed
 
     @app.get(base + "/notebook/pages/{pid}/audio")
-    def recording(pid: str = RoutePath(pattern=r"^recording:[A-Za-z0-9_-]{1,80}$"), client=read):
+    def recording(pid: str = RoutePath(pattern=r"^(?:recording|capture):[A-Za-z0-9_-]{1,80}$"), client=read):
         """The original recording of something said through the pendant."""
         try:
+            if pid.startswith("capture:"):
+                return FileResponse(watch.audio(pid.split(":", 1)[1]), media_type="audio/wav", content_disposition_type="inline")
             return FileResponse(audio(pid.split(":", 1)[1]), media_type="audio/ogg", content_disposition_type="inline")
         except KeyError:
             raise HTTPException(404, "This recording is no longer kept")
@@ -434,6 +554,14 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     @app.get(base + "/commands/runs")
     def command_runs(limit: int = Query(100, ge=1, le=500), client=read):
         return {"items": center.runs(limit)}
+
+    @app.post(base + "/commands/runs/{run}/again")
+    async def command_again(run: str = RoutePath(pattern=r"^[0-9a-f]{32}$"), client=write):
+        try:
+            await center.again(run)
+        except KeyError:
+            raise HTTPException(409, "This command is already on its way or done")
+        return {"ok": True}
 
     @app.get(base + "/commands/targets/{target}/tools")
     async def target_tools(target: str = RoutePath(pattern=_COMMAND_ID), client=read):

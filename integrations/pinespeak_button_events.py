@@ -42,6 +42,7 @@ class ButtonEvents:
         self.history_gesture_supported = False
         self._last_double_tap_at = 0.0
         self._last_triple_tap_at = 0.0
+        self._last_single_tap_at = 0.0
         self.listener = None
 
     @staticmethod
@@ -72,6 +73,7 @@ class ButtonEvents:
             self.history_gesture_supported = False
             self._last_double_tap_at = 0.0
             self._last_triple_tap_at = 0.0
+            self._last_single_tap_at = 0.0
             # Never carry a recording identity or command intent across links.
             self.active = None
             self.audio_activity = None
@@ -156,6 +158,16 @@ class ButtonEvents:
                     if (now_dt - self._last_double_tap_at) >= 0.55:
                         self._last_double_tap_at = now_dt
                         self.append("button.double_tap", None, "device", state="IDLE")
+                # Firmware 1.0.5: one press, once no second one followed.
+                elif (event.get("status") == "single_click" and self.state == "IDLE"
+                        and not getattr(device, "_pinespeak_rtc_active", False)):
+                    now_st = self.clock()
+                    if (now_st - self._last_single_tap_at) >= 0.55:
+                        self._last_single_tap_at = now_st
+                        self.append("button.single_tap", None, "device", state="IDLE")
+                # Firmware 1.0.5: three presses while watch mode streams end it.
+                elif event.get("status") == "triple_click" and getattr(device, "_pinespeak_rtc_active", False):
+                    device._pinespeak_rtc_triple_press = True
                 # Firmware 1.0.4: a third press shortly after an idle double tap.
                 elif (event.get("status") == "triple_click" and self.state == "IDLE"
                         and not getattr(device, "_pinespeak_rtc_active", False)):

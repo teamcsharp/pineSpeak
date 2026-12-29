@@ -6,6 +6,10 @@ Added a permanent, editable notebook of everything said, an idea board, and voic
 
 The notebook window has a right-click menu for pages (named notebooks, cut/copy/paste, links, subpages, manual order, unread marks) and a ribbon (tags, tables, pictures, drawings, sticky notes, email, dictation). Its fonts come from the shared font folder and are kept with the pages that use them. Entries can play their original recording and open its folder, tags can have their own still or animated icons (with in and out points, looped or bounced), icons are IBM Carbon, and an open window reloads itself after an update. A status bar shows a rolling activity log, the day in view, and the state, log and controls of each device. Delete removes chosen notes and their recordings for good, after asking; deleting a recording from Clipboard History, which always failed, works too.
 
+Pendant firmware 1.0.5: one press opens the Notebook, and what one and three presses do is chosen in the Notebook. The screen's animations can be replaced with your own GIFs and videos, drawn in characters, and an idle animation plays every 15 minutes. Watch mode (three presses) keeps only what follows a watched word, then scrolls its results over the pendant.
+
+Voice commands no longer fail because a system is down or restarting: they wait and are tried again for 24 hours, also across a restart of Spark, and commands recorded out of range run when they arrive. Failed ones can be run again from their page.
+
 ## December 25, 2026 - intermittent Clip presence
 
 Added a shared-owner presence monitor and cached connection/freshness fields for clients. Offline sync/discovery jobs now wait durably and automatically resume when the Clip returns without exhausting retry limits. Recording-busy deferrals also preserve attempts. Local transcription continues during slow connection probes; presence checks continue during inference and skip active device operations. Cancellation and source-verification failures remain respected. Added focused regression coverage for these behaviors and the automatic discovery-to-transcription chain.

@@ -1585,6 +1585,8 @@ class PineLinkService:
                 if isinstance(notebook, dict):
                     # The tray opens it; Pine Box closes the History the first two taps opened.
                     self.events.publish("notebook.open", {"source": str(notebook.get("source") or "")})
+                if res.get("close_history") is True:
+                    self.events.publish("history.close", {})
 
                 next_cur = int(res.get("next_cursor") or 0)
                 if next_cur < self._ext_dictation_cursor:

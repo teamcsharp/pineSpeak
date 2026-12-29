@@ -45,7 +45,7 @@ def test_pinelink_publishes_each_step_once():
     on = {**base, "nabu_mode": "dictation"}
     replies = [{**on, "activity": step(1, "transcribing", 900)}, base, on, {**on, "activity": step(2, "listening")},
                {**on, "activity": step(2, "listening")}, {**on, "activity": None}, {**on, "activity": step(3, "transcribing")},
-               {**on, "activity": step(3, "transcribing"), "items": [word], "next_cursor": 1, "notebook": {"source": "pendant"}}]
+               {**on, "activity": step(3, "transcribing"), "items": [word], "next_cursor": 1, "notebook": {"source": "pendant"}, "close_history": True}]
     shown = []
 
     class Stop:
@@ -64,10 +64,10 @@ def test_pinelink_publishes_each_step_once():
     me = types.SimpleNamespace(
         _stop=stop, spark=types.SimpleNamespace(configured=True, post=post), effective_client_instance="x",
         capture_mute=types.SimpleNamespace(hold=lambda *a: None, release=lambda *a: None), _ext_dictation_cursor=0, _nabu_activity_seq=None, _seen_ext_ids=set(), nabu_mode="assistant", last_transcript=None,
-        events=types.SimpleNamespace(publish=lambda n, d: shown.append(d["phase"] if n == "nabu.activity" else n) if n in ("nabu.activity", "notebook.open") else None),
+        events=types.SimpleNamespace(publish=lambda n, d: shown.append(d["phase"] if n == "nabu.activity" else n) if n in ("nabu.activity", "notebook.open", "history.close") else None),
         win32=types.SimpleNamespace(idle_seconds=lambda: 0, can_insert=lambda: True, foreground_info=dict, set_clipboard=lambda t: None,
                                     probe_paste_target=lambda: {"ok": True, "editable": True, "target": "t"},
                                     _helper_request=lambda *a, **k: {"ok": True}))
     cls = next(v for v in vars(service_mod).values() if hasattr(v, "_external_dictation_loop"))
     cls._external_dictation_loop(me)
-    assert shown == ["mode_assistant", "mode_dictation", "listening", "transcribing", "notebook.open", "inserting", "inserted"]
+    assert shown == ["mode_assistant", "mode_dictation", "listening", "transcribing", "notebook.open", "history.close", "inserting", "inserted"]

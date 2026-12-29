@@ -3,6 +3,7 @@ import asyncio
 import base64
 import ctypes
 import ctypes.util
+import logging
 import math
 import time
 import uuid
@@ -158,12 +159,13 @@ class LiveLink:
         s["cursor"]+=1
         s["events"].append({"id":s["cursor"],"event":event,"payload":payload})
 
-    async def start(self,actor,mode="dictation",silence_seconds=1.5,preempt_button=False):
+    async def start(self,actor,mode="dictation",silence_seconds=1.5,preempt_button=False,listener=None):
+        """With a listener (watch mode) phrases go to it alone: no events, history or traces."""
         if not math.isfinite(silence_seconds) or not .02<=silence_seconds<=4:
             raise LiveError("Silence delay must be between 0.02 and 4 seconds")
         async with self.start_lock:
             if self.active:
-                if preempt_button and self.current:
+                if preempt_button and self.current and not listener:
                     old_live=self.current
                     await self.request_stop(old_live,"transferred")
                     if old_live.get("task") and not old_live["task"].done():
@@ -177,7 +179,7 @@ class LiveLink:
             if btn and btn.active:
                 if preempt_button and btn.current:
                     old=btn.current
-                    btn.finish(old,"transferred")
+                    btn.finish(old,"watch" if listener else "transferred")
                     if old.get("revoke_task"):
                         await old["revoke_task"]
                 else:
@@ -194,7 +196,7 @@ class LiveLink:
             s={"id":uuid.uuid4().hex,"owner":actor,"mode":mode,"silence_seconds":silence_seconds,"state":"starting","reason":None,
                "expires_at":time.time()+self.LEASE_SECONDS,"closed":False,"cursor":0,"events":deque(maxlen=1000),
                "updated_at":time.time(),"started_at":time.time(),"stop_requested":None,"stop_lock":asyncio.Lock(),
-               "queue":asyncio.Queue(maxsize=4),"failure":None,"task":None,
+               "queue":asyncio.Queue(maxsize=16 if listener else 4),"listener":listener,"busy":False,"failure":None,"task":None,
                "history_id":uuid.uuid4().hex,"history_parts":{}}
             self.sessions[s["id"]]=self.current=s
             self.emit(s,"state",{"state":"starting"})
@@ -206,6 +208,9 @@ class LiveLink:
                 s["expires_at"]=time.time()+self.LEASE_SECONDS
                 self.worker.note_status({"state":"STREAMING","recording":True})
                 self.emit(s,"state",{"state":"listening"})
+                if listener:
+                    # It may last for hours; each phrase takes the lock for itself.
+                    self.worker.whisper.inference_lock.release()
                 s["task"]=asyncio.create_task(self.run(s))
                 return self.view(s)
             except BaseException as exc:
@@ -277,6 +282,8 @@ class LiveLink:
         except asyncio.QueueFull:
             # Keep this one bounded phrase while capture stops, then let the
             # current inference free a slot. Do not discard a flushed phrase.
+            if s["listener"]:
+                return
             s["failure"]="transcription_backpressure"
             self.emit(s,"error",{"reason":"transcription_backpressure",
                 "message":"Transcription is falling behind; capture stopped and captured phrases are draining"})
@@ -300,7 +307,30 @@ class LiveLink:
             self.emit(s,"history.warning",{"reason":"history_save_failed",
                 "message":"This transcription could not be saved to History. Copy the current text to keep it."})
 
+    async def listen(self,s):
+        failures=0
+        while True:
+            phrase=await s["queue"].get()
+            if phrase is None:
+                return
+            s["busy"]=True
+            try:
+                pcm=phrase.pop("pcm")
+                async with self.worker.whisper.inference_lock:
+                    result=await self.worker.whisper.transcribe_pcm(pcm)
+                failures=0
+                await s["listener"].heard(phrase,pcm,str(result.get("text") or "").strip())
+            except Exception:
+                failures+=1
+                if failures>=5:
+                    s["failure"]="provider_error"
+                    await self.request_stop(s,"provider_error")
+            finally:
+                s["busy"]=False
+
     async def infer(self,s):
+        if s["listener"]:
+            return await self.listen(s)
         from .media import _pcm_to_wav_bytes
         while True:
             phrase=await s["queue"].get()
@@ -417,6 +447,9 @@ class LiveLink:
         try:
             while not ended:
                 now=time.time()
+                if s["listener"]:
+                    s["expires_at"]=now+self.LEASE_SECONDS
+                    await s["listener"].tick(phrase.segment_id is not None or s["busy"] or not s["queue"].empty())
                 if now>s["expires_at"] and not s["stop_requested"]:
                     s["failure"]="lease_expired"
                     await self.request_stop(s,"lease_expired")
@@ -428,7 +461,9 @@ class LiveLink:
                         self.worker.note_status({"state":"STREAMING","recording":True})
                     heartbeat_at=now+5
                 result=await self.sdk("GET","/"+s["id"]+"/frames?after="+str(cursor))
-                if result.get("sequence_gaps"):
+                if s["listener"] and result.get("triple_press"):
+                    await self.request_stop(s,"stopped")
+                if result.get("sequence_gaps") and not s["listener"]:
                     raise LiveError("RTC stream sequence changed; audio may be incomplete")
                 for row in result["items"]:
                     cursor=row["id"]
@@ -453,7 +488,7 @@ class LiveLink:
                     last=result.get("last_frame_at") or s["started_at"]
                     if now-last>8:
                         raise LiveError("Live audio stopped arriving")
-                await asyncio.sleep(.025)
+                await asyncio.sleep(.1 if s["listener"] else .025)
             await self.enqueue_phrase(s,phrase.flush("stop"))
         except asyncio.CancelledError:
             s["failure"]="service_shutdown"
@@ -480,14 +515,21 @@ class LiveLink:
             async with s["stop_lock"]:
                 pass
             s["decoder"].close()
-            await self.retain_history(s,complete=not bool(s["failure"]))
+            if s["listener"]:
+                try:
+                    await s["listener"].ended(s)
+                except Exception:
+                    logging.getLogger("pinespeak.devices").exception("Watch mode did not end cleanly")
+            else:
+                await self.retain_history(s,complete=not bool(s["failure"]))
             s["closed"]=True;s["updated_at"]=time.time()
             s["state"]="error" if s["failure"] else "closed"
             s["reason"]=s["failure"] or s["stop_requested"] or "stopped"
             if s["failure"]:
                 self.emit(s,"error",{"reason":s["failure"]})
             self.emit(s,"state",{"state":s["state"],"reason":s["reason"]})
-            self.worker.whisper.inference_lock.release()
+            if not s["listener"]:
+                self.worker.whisper.inference_lock.release()
             self.worker.next_poll=self.worker.next_presence=0
 
     async def close(self):

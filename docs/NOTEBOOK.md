@@ -1,9 +1,9 @@
 # Notebook and voice commands
 
 Everything said through the pendant, Nabu or PineSpeak is kept in one searchable notebook on Spark.
-Press the pendant's button three times, or triple-press Nabu, and it opens on the PC you used last. You can also open it from the PineLink tray icon (**Notebook...**), or at `http://10.89.1.246:8179/notebook` with a PineSpeak token.
+Press the pendant's button once, or triple-press Nabu, and it opens on the PC you used last. You can also open it from the PineLink tray icon (**Notebook...**), or at `http://10.89.1.246:8179/notebook` with a PineSpeak token.
 
-The pendant needs firmware 1.0.4 for the third press, and only reports it while idle and in Bluetooth range. Its first two presses open Clipboard History, which closes again when the notebook opens. Double-pressing Nabu switches dictation mode on and off. The PineVoice speaker cannot do this: its firmware reports only the first press.
+One press also shows the pendant's status, as always. Two presses open Clipboard History. Three presses start and end watch mode. **Pendant > Button presses** changes what one and three presses do: open the Notebook, watch mode, a voice command, Nabu dictation, fetch recordings, or nothing. The pendant needs firmware 1.0.5, and reports presses only while idle (or in watch mode) and in Bluetooth range. History, which two presses open, closes again at the third. Double-pressing Nabu switches dictation mode on and off. The PineVoice speaker cannot do this: its firmware reports only the first press.
 
 ## Using the window
 
@@ -57,6 +57,22 @@ Spark must be allowed to write to the Clip service's recordings folder (`ReadWri
 
 Deleting an entry in Clipboard History removes its recording but keeps its notebook page.
 
+## Watch mode
+
+Three presses put the pendant in watch mode; three more, or holding the button, end it. It then listens all the time, but keeps nothing until it hears one of your words: "idea", a product's name, the start of a voice command, or words of your own (**Pendant > Watch mode**). From that word on it saves what you say, with its sound, until you pause for 4 seconds, for at most 3 minutes. After a bare "idea" or product name it waits 12 seconds for the rest. The pendant buzzes and shows "Got It" when it caught a word.
+
+- **What it does not catch is forgotten at once.** The sound goes to Spark over Bluetooth, is turned into words there, and is dropped if no word matches. It is never written to disk, a log or the activity list.
+- **Range:** watch mode needs Spark within Bluetooth range. Out of range it ends by itself; what was caught until then is kept.
+- **Meanwhile** liveSpeak steps aside and comes back by itself afterwards. New recordings on the pendant are not fetched until watch mode ends.
+- **Battery:** the microphone and Bluetooth stay on, so it drains faster than waiting idle. The screen goes dark after a moment; one press shows that it is still watching.
+- **Voice commands** caught this way run, but only when a sentence starts with one. Switch that off in the same window if other voices are often around.
+
+When it ends, the results scroll over the pendant's screen: how long it watched, how many clips it caught, and each word with its count. A clock, microphone, bulb (ideas) and tag (products and your own words) mark them. If the pendant is out of range they are shown when it is back within 10 minutes. The last results are also in the Watch mode window.
+
+## The pendant's screen
+
+**Pendant > Animations** lists the moments the pendant shows something. Point at one and paste a GIF, MP4 or picture (Ctrl+V), choose the part and length (up to 7 seconds), and pick small characters, large characters or fine dots. It is turned into the pendant's 88 by 48 dots, exactly as previewed, and sent over Bluetooth; that takes up to a few minutes for a long one and waits for recordings. **Use original** brings back the pendant's own. The idle animation (Pine Link scrolling, ripples, Glyphy winking and zooming in) plays every 15 minutes while nothing happens, unless you choose another interval. Recording, paused, battery and pairing screens cannot be changed.
+
 ## Voice commands
 
 A request that starts with a command phrase is carried out by Spark and is **not** typed or copied on the PC. The pill shows "Command heard", and the answer is in the notebook. Edit the phrases, add commands and try words safely (nothing is sent) under **Help > Voice commands**.
@@ -70,7 +86,9 @@ A request that starts with a command phrase is carried out by Spark and is **not
 | "Prepare a build for the Thor ..." | Sent to gBox's agent. |
 | "Pine Box, ..." / "gBox, ..." | An order for that system. "Pine Box needs ..." is ordinary dictation. |
 
-Each request runs at most once and is never repeated after a restart. Commands that reach Spark late (over 5 minutes; 12 hours for radio topics) are kept but not run. Words spoken through Pine Box Desktop's own Live link microphone are kept, but do not run commands.
+**Commands wait until they can run.** If the system is down, restarting or busy, the command shows "on its way" and is tried again, every 30 seconds at most, for 24 hours, in the order you said them. A restart of Spark does not lose it. Commands recorded out of range run when the recording reaches Spark, up to 24 hours after you said them.
+
+A command is not repeated by itself when it was sent but the answer got lost, because it may have worked. (Radio topics are the exception: PineSpeak looks in the DJs' list first.) Such a command, one the system refused, and one that came too late say why, and have a **Run again** button. Words spoken through Pine Box Desktop's own Live link microphone are kept, but do not run commands.
 
 ## Connecting systems
 
@@ -97,11 +115,13 @@ Under `/api/v1/pinespeak`; reading needs `read`, changing needs `write`.
 - `GET /notebook/activity` (`after`, `limit`), `/notebook/devices`, `/notebook/devices/{id}/log` (`lines`); `POST /notebook/devices/{id}/{action}` (needs write and device permission)
 - `POST /notebook/delete` (`ids`): for good, with recordings; answers `deleted`, `kept` (with reasons) and `files_left`
 - `POST /notebook/arrange` (`ids`, `copy`, `day`, `parent`, `anchor`, `side`), `/notebook/books`, `/notebook/books/{id}` (`name`, `add`, `drop`, `removed`), `/notebook/dictate` (base64 16 kHz mono 16-bit PCM); `GET /notebook/tags`
-- `GET /notebook/pages/{id}/audio` (pendant recordings), `/notebook/pages/{id}/files`
+- `GET /notebook/pages/{id}/audio` (pendant recordings and watch mode clips), `/notebook/pages/{id}/files`
 - `GET /notebook/products` (`have`), `/notebook/products/{id}/original`; `POST /notebook/products` (`name`, `x`, `y`, `size`, `start`, `end`, `bounce`; the body is the picture, GIF or video), `/notebook/products/{id}/delete`
 - `GET /notebook/fonts`, `/notebook/fonts/{id}`; `POST /notebook/packed` (`ids`, `titles`; read) returns a web page with its fonts inside
-- `GET /commands`, `/commands/runs`, `/commands/targets/{id}/tools`; `POST /commands`, `/commands/preview`, `/commands/{id}`, `/commands/{id}/delete`
+- `GET /commands`, `/commands/runs`, `/commands/targets/{id}/tools`; `POST /commands`, `/commands/preview`, `/commands/{id}`, `/commands/{id}/delete`, `/commands/runs/{id}/again`
 - MCP: `pinespeak_search_notebook`, `pinespeak_list_voice_commands`, `pinespeak_list_command_runs` (all read-only)
+- `GET`/`POST /notebook/buttons`; `GET`/`POST /notebook/watch` (`ideas`, `products`, `commands`, `words`, `pause`), `POST /notebook/watch/start` and `/stop` (device permission)
+- `GET /notebook/screen`, `/notebook/screen/original`, `/notebook/screen/{moment}/frames`; `POST /notebook/screen/{moment}` (`name`, `step`, `frames`), `.../original`, `.../show`, `/notebook/screen/every`
 - `POST /nabu/notebook` (write and device) opens the notebook on the active PC
 
 Browser check: `python scripts/notebook_smoke.py`, and again with `--ribbon` (needs Playwright; uses a temporary library).

@@ -165,7 +165,7 @@ def test_only_the_start_of_a_request_makes_it_a_command(store, words, expected):
 class PineBox:
     """Pine Box's three routes."""
     def __init__(self, monkeypatch):
-        self.calls, self.down = [], False
+        self.calls, self.down, self.lost, self.topics = [], False, False, []
         real = httpx.AsyncClient
         monkeypatch.setattr(commands.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(self.answer)))
 
@@ -175,11 +175,20 @@ class PineBox:
             self.calls.append(("lifeboat", request.headers["x-lifeboat-key"]))
             return httpx.Response(200, json={})
         assert request.headers["authorization"] == "Bearer box-key"
-        if request.url.path.endswith("/try"):
-            return httpx.Response(200, json={"builtin": "parse_export_command" if "minutes" in body["text"] else ""})
+        if self.down == "starting":
+            return httpx.Response(503)
         if self.down:
             raise httpx.ConnectError("down")
+        if request.url.path.endswith("/topics") and request.method == "GET":
+            return httpx.Response(200, json={"topics": self.topics})
+        if request.url.path.endswith("/try"):
+            return httpx.Response(200, json={"builtin": "parse_export_command" if "minutes" in body["text"] else ""})
         self.calls.append((request.url.path, body.get("text") or body["messages"][0]["content"]))
+        if request.url.path.endswith("/topics"):
+            self.topics.insert(0, {"text": body["text"], "added": int(time.time())})
+        if self.lost:
+            self.lost = False
+            raise httpx.ReadError("cut off")
         return httpx.Response(200, json={"choices": [{"message": {"content": "Exporting."}}]})
 
 
@@ -218,13 +227,73 @@ def test_spoken_commands_reach_the_station_once(center):
 def test_a_station_that_is_down_is_repaired_through_its_lifeboat(center):
     center.box.down = True
     assert "lifeboat" in run(center, "Pine Box, get the station back up")[1]["reply"]
+    assert center.box.calls == [("lifeboat", "box-key")]
+
+
+def state(center, key):
+    return next(r for r in center.runs() if r["prompt_id"] == key)
+
+
+async def reaches(center, key, wanted):
+    for _ in range(300):
+        if state(center, key)["state"] == wanted:
+            return state(center, key)
+        await asyncio.sleep(.02)
+    raise AssertionError((wanted, state(center, key)))
+
+
+@pytest.mark.parametrize("down", [True, "starting"])
+def test_commands_wait_for_a_system_that_is_down_and_then_run_once_in_order(center, monkeypatch, down):
+    monkeypatch.setattr(commands, "RETRY", (.05,))
+    center.box.down = down
+
+    async def go():
+        said = {"recording:a": "To the radio, exploded.", "recording:b": "Export the last two minutes of PinePip", "recording:c": "Pine Box, play some jazz"}
+        for key, words in said.items():
+            center.start(await center.consider(key, words, time.time()))
+        for key in said:
+            assert "tried again" in (await reaches(center, key, "waiting"))["reply"]
+        assert center.box.calls == []
+        center.box.down = False
+        await asyncio.gather(*center.tasks)
+        assert {state(center, k)["state"] for k in said} == {"done"}
+    asyncio.run(go())
+    assert [text for _, text in center.box.calls] == ["exploded.", "Export the last two minutes of PinePip", "play some jazz"]
+
+
+def test_a_lost_answer_never_does_a_thing_twice(center, monkeypatch):
+    monkeypatch.setattr(commands, "RETRY", (.02,))
+    center.box.lost = True
+    assert run(center, "To the radio, exploded.")[1]["state"] == "done"  # found in the DJs' own list
+    assert len(center.box.calls) == 1
+    center.box.lost = True
     failed = run(center, "Pine Box, play some jazz", "recording:b")[1]
-    assert failed["state"] == "failed" and "not answering" in failed["reply"] and center.box.calls == [("lifeboat", "box-key")]
+    assert failed["state"] == "failed" and "run it again" in failed["reply"] and len(center.box.calls) == 2
+
+    async def again():
+        await center.again(failed["id"])
+        await asyncio.gather(*center.tasks)
+    asyncio.run(again())
+    assert state(center, "recording:b")["state"] == "done" and len(center.box.calls) == 3
+    with pytest.raises(KeyError):
+        asyncio.run(center.again(failed["id"]))
+
+
+def test_words_that_are_no_export_are_typed_even_when_the_station_is_down(center):
+    center.box.down = True
+    assert run(center, "Export the file menu to a new panel") == (None, None)
+
+
+def test_it_gives_up_after_a_day_with_a_reason(center, monkeypatch):
+    monkeypatch.setattr(commands, "KEEP_TRYING", -1)
+    center.box.down = True
+    row = run(center, "Pine Box, play jazz", age=-60)[1]
+    assert row["state"] == "failed" and "24 hours" in row["reply"]
 
 
 def test_ordinary_unclaimed_and_old_words_are_never_sent(center):
     assert run(center, "Export the file menu to a new panel") == (None, None)
-    for key, age in (("recording:old", 4000), ("recording:clockless", None)):
+    for key, age in (("recording:old", 90000), ("recording:clockless", None)):
         got, row = run(center, "Export the last two minutes of PinePip", key, age)
         assert got is None and row["state"] == "late" and center.held(key) is None
     assert run(center, "gBox, launch Metal Gear", "recording:g") == (None, None)  # no such target here
@@ -239,8 +308,39 @@ def test_ideas_are_held_and_a_restart_never_repeats_a_command(center, store):
     got, _ = run(center, "a silent kettle", "capture:y", 0)
     assert got["target"] == "ideas"
     asyncio.run(center.consider("recording:z", "Pine Box, play jazz", time.time()))
-    center.recover()
-    assert run(center, "Pine Box, play jazz", "recording:z")[1]["state"] == "failed" and center.box.calls == []
+    asyncio.run(center.consider("recording:y", "Pine Box, play blues", time.time()))
+    asyncio.run(center.consider("recording:t", "To the radio, kettles", time.time()))
+    with store.connection() as db:  # these two were cut off while being sent
+        db.execute("UPDATE command_runs SET state='running' WHERE prompt_id IN ('recording:z','recording:t')")
+
+    async def go():
+        for waiting in center.recover():
+            center.start(waiting)
+        await asyncio.gather(*center.tasks)
+    center.box.topics = [{"text": "kettles", "added": int(time.time())}]  # it had arrived
+    asyncio.run(go())
+    assert state(center, "recording:z")["state"] == "failed" and state(center, "recording:y")["state"] == state(center, "recording:t")["state"] == "done"
+    assert center.box.calls == [("/v1/chat/completions", "play blues")]
+
+
+def test_an_unreachable_mcp_server_is_tried_again(store, tmp_path, monkeypatch):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    (tmp_path / "targets.json").write_text(json.dumps({"targets": [{"id": "gbox", "name": "gBox", "kind": "mcp", "url": f"http://127.0.0.1:{port}/mcp", "tool": "ask"}]}))
+    center = commands.CommandCenter(store, tmp_path / "targets.json")
+
+    async def go():
+        center.start(await center.consider("recording:g", "gBox, launch Metal Gear", time.time()))
+        for _ in range(1500):
+            if state(center, "recording:g")["state"] not in ("queued", "running"):
+                break
+            await asyncio.sleep(.02)
+        await center.close()
+    asyncio.run(go())
+    row = state(center, "recording:g")
+    assert row["state"] == "waiting" and "gBox is not answering" in row["reply"]
+    assert [r["prompt_id"] for r in center.recover()] == ["recording:g"]  # still wanted after a restart
 
 
 def test_a_command_reaches_a_real_mcp_server(store, tmp_path):

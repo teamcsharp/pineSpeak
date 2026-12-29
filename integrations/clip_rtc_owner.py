@@ -8,6 +8,7 @@ import time
 import types
 from collections import deque
 from pathlib import Path
+from typing import Literal
 from fastapi import HTTPException,Query
 from pydantic import BaseModel,Field,ConfigDict
 
@@ -49,7 +50,8 @@ class RtcOwner:
 
     def view(self,s):
         return {k:s.get(k) for k in ("id","session_id","state","reason","last_frame_at","expires_at",
-            "frames_received","sequence_gaps","cursor")}
+            "frames_received","sequence_gaps","cursor")}|{
+            "triple_press":bool(getattr(s["device"],"_pinespeak_rtc_triple_press",False))}
 
     async def command(self,device,command):
         device._pinespeak_rtc_command_task=asyncio.current_task()
@@ -127,6 +129,7 @@ class RtcOwner:
             self.current=s
             device._pinespeak_rtc_feed=lambda raw:self.feed(s,raw)
             device._pinespeak_rtc_active=True
+            device._pinespeak_rtc_triple_press=False
             try:
                 response=await self.command(device,"AT+START=rtc")
                 sid=str((response.get("data") or {}).get("session") or response.get("session") or "")
@@ -216,6 +219,18 @@ class RtcOwner:
         async with self.lock:
             return await self._stop_locked(self.check(lease_id),reason)
 
+    async def glyphy(self,lease_id,task):
+        """Tell the Clip that this stream is watch mode, or that it caught a word. Needs firmware 1.0.5."""
+        async with self.lock:
+            s=self.check(lease_id)
+            if s["state"]!="streaming":
+                raise HTTPException(409,"Watch mode is not running")
+            try:
+                await self.command(s["device"],"AT+GLYPHY="+task)
+            except Exception as exc:
+                raise HTTPException(409,"The pendant needs firmware 1.0.5 for watch mode" if task=="watch" else "The pendant did not answer") from exc
+            return self.view(s)
+
     async def run(self):
         while True:
             try:
@@ -250,6 +265,9 @@ def install(app,get_device,sync_state):
     @app.post("/api/rtc/{lease_id}/stop")
     async def stop(lease_id:str):
         return {"ok":True,**await owner.stop(lease_id)}
+    @app.post("/api/rtc/{lease_id}/glyphy/{task}")
+    async def glyphy(lease_id:str,task:Literal["watch","heard"]):
+        return {"ok":True,**await owner.glyphy(lease_id,task)}
     @app.on_event("startup")
     async def begin_watchdog():
         owner.watchdog=asyncio.create_task(owner.run())
