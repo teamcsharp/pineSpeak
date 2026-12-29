@@ -200,6 +200,7 @@ class ExternalDictationRouter:
         asr_ms: float | None = None,
         asr_model: str = "wyoming-whisper",
         dictation_id: str | None = None,
+        command: bool = False,
     ) -> dict[str, Any]:
         cleaned = str(text or "").strip()
         if not cleaned:
@@ -250,13 +251,16 @@ class ExternalDictationRouter:
                 asr_chars=len(cleaned),
                 transcript_preview=cleaned[:140],
                 final_emitted_at=now,
-                status="delivering" if inject else "delivered",
+                status="delivering" if inject and not command else "delivered",
             )
 
         with self._lock:
             self.dictation_count += 1
             self._activity_done_turn = self._activity_turn
             self.last_dictation_at = now
+            if command:  # Spark carries it out; the bubble says so instead of "inserted"
+                inject = False
+                self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": "command", "at": now}
             item_id = None
             target_pc = self.active_pc_name
             if inject:

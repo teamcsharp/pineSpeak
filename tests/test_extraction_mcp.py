@@ -74,7 +74,7 @@ def test_extraction_real_mcp_scopes_owned_poll_and_exact_text(extraction_service
             assert denied.isError and '403' in str(denied)
         async with session_for(extraction_service,transport) as session:
             tools={item.name:item for item in (await session.list_tools()).tools}
-            assert len(tools)==54
+            assert len(tools)==57
             assert tools['pinespeak_extract_latest_words'].annotations.readOnlyHint is False
             assert tools['pinespeak_get_extraction'].annotations.readOnlyHint is True
             request=await tool(session,'pinespeak_extract_latest_words')

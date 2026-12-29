@@ -13,6 +13,8 @@ from pathlib import Path
 import httpx
 from .adapters import Clip,Whisper,session_id
 from .media import Media,atomic_json,digest_file
+from .archive import clip_time
+from .commands import CommandCenter
 from .store import StoreConflict
 
 log=logging.getLogger("pinespeak.worker")
@@ -198,6 +200,7 @@ class Worker:
         self.last_transcribed=None
         self.operation=asyncio.Lock()
         self.live_link=None
+        self.commands=CommandCenter(store,config.clients_file.parent/"targets.json")
 
     def presence(self):
         now=time.time()
@@ -435,6 +438,13 @@ class Worker:
     def wake_transcribe(self):
         try: self.transcribe_wake.set()
         except Exception: pass
+
+    def recording_ended(self,row):
+        """When the speaker stopped, or None when neither Spark nor the Clip knows."""
+        with self.store.connection() as db:
+            seen=db.execute("SELECT recording_stopped_at FROM dictation_traces WHERE session_id=?",(row["session_id"],)).fetchone()
+        started=clip_time(row["session_id"])
+        return seen[0] if seen and seen[0] else started and started+(row.get("duration") or 0)
 
     def queue_transcription(self,row,force=False,priority=0):
         if row.get("trashed"):
@@ -759,7 +769,10 @@ class Worker:
                     await asyncio.to_thread(atomic_json,artifact,result)
                 if result.get("digest")!=row["digest"]:
                     raise ValueError("Saved result belongs to another audio revision")
+                # Claimed before the words are released, so a command is never typed into a text box.
+                command=await self.commands.consider("recording:"+row["id"],result["text"],self.recording_ended(row))
                 self.store.finish_transcript(job,result["text"],result["model"],result["language"])
+                self.commands.start(command)
                 self.last_transcribed=time.time()
                 txt_clean=str(result.get("text") or "").strip()
                 self.store.trace_upsert(
@@ -989,5 +1002,6 @@ class Worker:
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task,return_exceptions=True)
+        await self.commands.close()
         await self.clip.client.aclose()
         await self.whisper.client.aclose()

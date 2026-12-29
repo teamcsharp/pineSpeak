@@ -1535,6 +1535,15 @@ test('ambiguous offline batch shows History guidance and never guesses clipboard
 });
 
 
+test('a voice command is acknowledged but never typed or copied',async()=>{
+  for(const pinned of [false,true]){
+    const f=fixture();if(!pinned)f.focus(null);await f.link.setEnabled(true);f.advance(1000);f.clipboard.push('Previous useful words');
+    f.responses.push(buttonBatch([buttonEvent(1,'recording.started','order',{started_at:10.7}),buttonEvent(2,'transcript.final','order',{text:'',command:{name:'Say on the radio',target:'pinebox'}})],{time:11,state:'armed'}));await f.link.tick();
+    assert.deepEqual(f.clipboard,['Previous useful words']);assert.deepEqual(f.insertions,[]);
+    assert.equal(f.link.progress,'Command heard');assert.match(f.link.reason,/^Say on the radio/);assert.equal(f.link.enabled,true);
+  }
+});
+
 test('automatic physical nonwords preserve clipboard, settle once and stay armed',async()=>{
   for(const pinned of [false,true])for(const text of ['',' \r\n\t ','.','\u2026','!?+-$','\uD83C\uDF99\uFE0F','\u0301']){
     const f=fixture();if(!pinned)f.focus(null);await f.link.setEnabled(true);f.advance(1000);

@@ -17,6 +17,7 @@ Tokens are not embedded in the UI, committed to source, or placed in URLs. Enter
 
 ## Implemented
 
+- [Notebook and voice commands](docs/NOTEBOOK.md): everything ever said, by day and product, an idea board, and spoken orders for Pine Box, gBox and other MCP servers.
 - Systemd startup, restart recovery, health inspection, isolated Python environment.
 - Existing Clip Control and Whisper.cpp integration; no duplicate BLE connection or inference model.
 - Single synchronization scheduler with persistent jobs, bounded retries, pagination and verified completion.
@@ -24,7 +25,7 @@ Tokens are not embedded in the UI, committed to source, or placed in URLs. Enter
 - SQLite WAL repository, original machine text, edited versions, tags, favorites, project associations and external links.
 - Voice clipboard UI, audio playback/download, text and JSON export, device controls and job management.
 - Authenticated versioned REST, HTTP Range audio, durable event replay and SSE.
-- Official MCP SDK Streamable HTTP and stdio; 49 tools including dictation, library management and addressable resources.
+- Official MCP SDK Streamable HTTP and stdio; 57 tools including dictation, library management and addressable resources.
 - Scoped credentials, audit records, safe asset resolution and loopback-only Clip/Whisper backends.
 - Pine Client section, discoverable service descriptor and a reusable Python consumer.
 
@@ -45,6 +46,7 @@ includes per-app setup, both dictation modes and a reusable client loop.
 | Interface | Address |
 |---|---|
 | Management UI | `http://10.89.1.246:8179/` |
+| Notebook | `http://10.89.1.246:8179/notebook` |
 | API | `http://10.89.1.246:8179/api/v1/pinespeak` |
 | MCP HTTP | `http://10.89.1.246:8179/mcp` |
 | Service discovery | `http://10.89.1.246:8179/.well-known/pinespeak.json` |

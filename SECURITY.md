@@ -12,7 +12,7 @@ Audio access resolves paths beneath the configured recording root, rejects trave
 
 Device operations are explicit and audited. Automatic sync and retention do not delete device originals. No automatic retention deletion is enabled. Machine transcripts and edit revisions remain available. Recording is not started merely by opening the UI or invoking a read tool.
 
-Transcript contents are untrusted data for downstream agents. Reading an instruction in speech does not authorize execution. Clipboard writes happen on the viewing computer, after a user action; no remote desktop clipboard access is claimed.
+Transcript contents are untrusted data for downstream agents. Reading an instruction in speech does not authorize execution. The one exception is a voice command: words that start with a phrase saved in the notebook are sent to a system listed in `runtime/targets.json`, once, and only when said recently. That file is server-owned; clients can edit phrases with write scope but cannot set addresses or keys. No shell command is run by PineSpeak itself, but a connected system acts with its own powers, so anyone the pendant or Nabu can hear can give it orders. Clipboard writes happen on the viewing computer, after a user action; no remote desktop clipboard access is claimed.
 
 MCP uses the official SDK rather than hand-written protocol handling. Host/origin checks are retained. Each integration should receive a distinct credential with only the permissions it needs.
 

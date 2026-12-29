@@ -98,3 +98,7 @@ supports the same search, project, Trash and session-reference filters as REST.
 IDs are namespaced `recording:<id>` or `capture:<id>`. Rows include `kind`, `source`, `title`, `text`, `saved_at`, `recording_id`/`capture_id`, `transcript_ready`, `status` and `completion`. Sources are `clip`, `live_link` and `quick_clipboard`; incomplete quick captures retain finalized words with `completion: partial`. Trashed Clip recordings are excluded. No private capture lease ID is returned. History storage events contain metadata, not speech text.
 
 MCP clients use the read-only `pinespeak_list_history` and `pinespeak_get_history_entry` tools. They return data without changing a clipboard or inserting text. New live/quick capture text is retained from this release; previously expired temporary events cannot be recovered.
+
+## Notebook and voice commands
+
+See [docs/NOTEBOOK.md](docs/NOTEBOOK.md#api). A button-link `transcript.final` whose words were a command has an empty `text` and `command: {name, target}`; clients must not insert or copy anything for it.

@@ -1,5 +1,9 @@
 # Changelog
 
+## December 29, 2026 - notebook and voice commands
+
+Added a permanent, editable notebook of everything said, an idea board, and voice commands that Spark sends to connected systems. See docs/NOTEBOOK.md.
+
 ## December 25, 2026 - intermittent Clip presence
 
 Added a shared-owner presence monitor and cached connection/freshness fields for clients. Offline sync/discovery jobs now wait durably and automatically resume when the Clip returns without exhausting retry limits. Recording-busy deferrals also preserve attempts. Local transcription continues during slow connection probes; presence checks continue during inference and skip active device operations. Cancellation and source-verification failures remain respected. Added focused regression coverage for these behaviors and the automatic discovery-to-transcription chain.

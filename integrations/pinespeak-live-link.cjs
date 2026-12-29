@@ -611,6 +611,7 @@ class LiveLink {
       this.targets.delete(sid);this.buttonActive=this.targets.size>0;
       this.buttonRecording=[...this.targets.values()].some(item=>item.recording);
       if(saved.failed){this.buttonReceipt('error','','This recording could not finish processing. Check its saved entry in PineSpeak.',4500);continue;}
+      if(saved.command){this.copied=false;this.trace('command',{start_event_id:saved.order});this.buttonReceipt('finished','Command heard',saved.command+'. The Notebook shows the answer.',4500);continue;}
       const original=saved.text,baseText=plainText(original);
       this.projects=projectsIn(original);
       const text=this.native?.universalButtonPaste===true?(formatDialogue(original)||baseText):baseText;
@@ -960,6 +961,7 @@ class LiveLink {
           if(original.length>2000000||buffered+original.length>8000000)saved.failed=true;
           else{
             saved.complete=true;saved.text=original;
+            if(typeof body.command?.name==='string')saved.command=body.command.name.slice(0,80);
             const nowMs=this.clock();
             saved.clockOffsetMs=Number.isFinite(serverTime)?(serverTime*1000-nowMs):0;
             saved.receivedAtServer=(nowMs+saved.clockOffsetMs)/1000;
@@ -1132,6 +1134,7 @@ const NABU_STEPS={
   inserting:['transcribing','Inserting text','Typing into the focused text box',10000],
   inserted:['delivered','Text inserted','Ready for the next dictation',2500],
   clipboard:['copied','Copied to clipboard','No text box was focused; press Ctrl+V',5000],
+  command:['finished','Command heard','The Notebook shows the answer',4000],
   empty:['finished','Nothing heard','Press the Nabu button to try again',2500],
   failed:['error','Could not insert yet','Your words are kept and will be in history',6000]
 };

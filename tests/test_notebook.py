@@ -1,0 +1,373 @@
+"""The permanent record, idea board, pages and voice commands. Every outside system here is a stand-in."""
+import asyncio
+import http.client
+import json
+import re
+import socket
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from pinespeak import archive, commands
+from pinespeak.api import BASE, create_app
+from pinespeak.store import Store
+from test_service import auth, config, seed  # noqa: F401 (config is a fixture)
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(tmp_path / "book.sqlite")
+
+
+def say(store, words, at=None, key=None, source="nabu"):
+    key = key or "c" + str(abs(hash((words, at))))
+    store.save_capture(key, source, [("s", words)], started_at=at or time.time())
+    return page(store, "capture:" + key)
+
+
+def page(store, pid):
+    with store.connection() as db:
+        return archive.get(db, pid)
+
+
+def listing(store, **where):
+    with store.connection() as db:
+        return [i["text"] for i in archive.listing(db, order="oldest", **where)["items"]]
+
+
+def test_everything_said_is_kept_when_the_library_forgets_it(store):
+    seed(store)
+    say(store, "remember the milk", key="milk")
+    store.delete_history("capture:milk", "user")
+    store.trash("recording1", "user")
+    assert store.list_history()["total"] == 0
+    assert set(listing(store)) == {"Original thought", "remember the milk"}
+    assert set(listing(Store(store.path))) == {"Original thought", "remember the milk"}
+
+
+def test_an_existing_library_is_copied_once_on_upgrade(store):
+    say(store, "from before the notebook", key="old", at=1_700_000_000)
+    with store.connection() as db:
+        db.execute("DELETE FROM prompts")
+    for _ in range(2):
+        store = Store(store.path)
+    assert listing(store) == ["from before the notebook"] and page(store, "capture:old")["spoken_at"] == 1_700_000_000
+
+
+def test_ideas_projects_and_requests_are_separate_lists(store):
+    at = time.time() - 90000
+    for n, words in enumerate(("I have an idea for a lamp", "I have no idea why", "fix the hops menu", "buy bread", "an idea for doc box")):
+        say(store, words, at + n * 1000)
+    assert listing(store, view="ideas") == ["I have an idea for a lamp", "an idea for doc box"]
+    assert listing(store, view="projects") == ["fix the hops menu", "an idea for doc box"]
+    assert listing(store, view="requests") == ["I have no idea why", "buy bread"]
+    assert listing(store, project="docbox") == ["an idea for doc box"]
+    assert listing(store, q="menu fix") == ["fix the hops menu"] and listing(store, q="100%") == []
+
+
+def test_idea_board_takes_the_words_after_it_or_the_next_thing_said(store):
+    at = time.time() - 90000
+    assert say(store, "Add to idea board. A lamp that follows you.", at)["text"] == "A lamp that follows you."
+    say(store, "Add to the idea board.", at + 1000)
+    say(store, "a chair with wheels", at + 1030)
+    say(store, "unrelated words", at + 1060)
+    # Recordings from away arrive in any order.
+    say(store, "a silent kettle", at + 5030)
+    say(store, "Add to idea board", at + 5000)
+    assert listing(store, view="ideas") == ["A lamp that follows you.", "a chair with wheels", "a silent kettle"]
+
+
+def test_editing_a_page_corrects_the_library_and_keeps_earlier_wording(store):
+    seed(store)
+    with store.connection() as db:
+        item = archive.update(db, "recording:recording1", {"page": "<h1>Plan</h1><p>Corrected <b>thought</b></p>", "title": "My plan"}, "me")
+    assert (item["title"], item["text"], item["original"]) == ("My plan", "Plan\n\nCorrected thought", "Original thought")
+    assert store.get("recording1")["text"] == item["text"] and store.get("recording1")["machine_text"] == "Original thought"
+    store.set_history_tags("recording:recording1", ["idea"])
+    again = page(store, "recording:recording1")
+    assert again["page"].startswith("<h1>") and again["idea"] and again["tags"] == ["idea"]
+    with store.connection() as db:
+        assert archive.revisions(db, "recording:recording1")[0]["text"] == "Original thought"
+        assert archive.update(db, "recording:recording1", {"page": None}, "me")["text"] == "Original thought"
+        assert archive.update(db, "recording:recording1", {"idea": False, "projects": ["btok"]}, "me")["projects"] == ["btok"]
+    store.edit("recording1", {"tags": ["idea", "docbox"]}, "me")
+    kept = page(store, "recording:recording1")
+    assert kept["idea"] is False and kept["projects"] == ["btok"]
+
+
+def test_pages_hold_formatting_only():
+    dirty = ('<p onclick="x()" style="color:red;background:url(http://e/x);position:fixed">a &lt;b&gt;</p><script>alert(1)</script>'
+             '<img src=x onerror=y><a href="javascript:z">l</a><a href="https://ok/?a=1&amp;b=2">k</a><ul><li>one<li>two</ul><b>open')
+    out = archive.clean(dirty)
+    assert not re.search(r"onclick|script|url\(|position|<img|onerror|javascript|alert", out)
+    assert 'style="color:red"' in out and 'href="https://ok/?a=1&amp;b=2"' in out and "a &lt;b&gt;" in out and out.endswith("</b>")
+    assert archive.clean(out) == out
+    assert archive.plain("<p>one<br>two</p><ul><li>x</li></ul>") == "one\ntwo\n\n- x"
+
+
+@pytest.mark.parametrize("words,expected", [
+    ("Export the last two minutes of PinePip.", ("export", "the last two minutes of PinePip.")),
+    ("To the radio, exploded.", ("radio", "exploded.")),
+    ("Prepare a build for the Thor and send it to the Thor.", ("thor", "and send it to the Thor.")),
+    ("Pine Box, get the station back up.", ("repair", "")),
+    ("PineBox get me the news", ("pinebox", "get me the news")),
+    ("Hey Pine Box, weather?", ("pinebox", "weather?")),
+    ("G-Box, launch Metal Gear", ("gbox", "launch Metal Gear")),
+    ("um, add to idea board: lamps", ("idea-board", "lamps")),
+    ("Pine Box needs a new menu", None), ("Pine Box, the menu is broken", None), ("gBox's menu should open", None),
+    ("I want to export the last two minutes", None), ("exported files are missing", None), ("the radio is loud", None), ("", None)])
+def test_only_the_start_of_a_request_makes_it_a_command(store, words, expected):
+    with store.connection() as db:
+        got = commands.match(commands.listing(db), words)
+    assert (got and (got[0]["id"], got[1])) == expected
+
+
+class PineBox:
+    """Pine Box's three routes."""
+    def __init__(self, monkeypatch):
+        self.calls, self.down = [], False
+        real = httpx.AsyncClient
+        monkeypatch.setattr(commands.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(self.answer)))
+
+    def answer(self, request):
+        body = json.loads(request.content or b"{}")
+        if request.url.port == 8099:
+            self.calls.append(("lifeboat", request.headers["x-lifeboat-key"]))
+            return httpx.Response(200, json={})
+        assert request.headers["authorization"] == "Bearer box-key"
+        if request.url.path.endswith("/try"):
+            return httpx.Response(200, json={"builtin": "parse_export_command" if "minutes" in body["text"] else ""})
+        if self.down:
+            raise httpx.ConnectError("down")
+        self.calls.append((request.url.path, body.get("text") or body["messages"][0]["content"]))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Exporting."}}]})
+
+
+@pytest.fixture
+def center(store, tmp_path, monkeypatch):
+    (tmp_path / "box.key").write_text("box-key\n")
+    (tmp_path / "targets.json").write_text(json.dumps({"targets": [{"id": "pinebox", "kind": "pinebox", "url": "http://127.0.0.1:8096",
+        "lifeboat_url": "http://127.0.0.1:8099", "token_file": str(tmp_path / "box.key")}]}))
+    center = commands.CommandCenter(store, tmp_path / "targets.json")
+    center.box = PineBox(monkeypatch)
+    return center
+
+
+def run(center, words, key="recording:a", age=5):
+    async def go():
+        got = await center.consider(key, words, None if age is None else time.time() - age)
+        center.start(got)
+        await asyncio.gather(*center.tasks)
+        return got
+    got = asyncio.run(go())
+    return got, next((r for r in center.runs() if r["prompt_id"] == key), None)
+
+
+def test_spoken_commands_reach_the_station_once(center):
+    got, done = run(center, "Export the last two minutes of PinePip.")
+    assert got and (done["state"], done["reply"]) == ("done", "Exporting.")
+    run(center, "Export the last two minutes of PinePip.")  # transcribed again
+    run(center, "To the radio. Exploded!", "recording:b")
+    run(center, "Pine Box, get the station back up", "recording:c")
+    assert center.box.calls == [("/v1/chat/completions", "Export the last two minutes of PinePip."), ("/api/dj/topics", "Exploded!"),
+                                ("/v1/chat/completions", "fix the show")]
+    assert center.held("recording:a") == {"name": "Export from Pine Box", "target": "pinebox"}
+    assert not any("key" in str(t) or "http" in str(t) for t in center.describe())
+
+
+def test_a_station_that_is_down_is_repaired_through_its_lifeboat(center):
+    center.box.down = True
+    assert "lifeboat" in run(center, "Pine Box, get the station back up")[1]["reply"]
+    failed = run(center, "Pine Box, play some jazz", "recording:b")[1]
+    assert failed["state"] == "failed" and "not answering" in failed["reply"] and center.box.calls == [("lifeboat", "box-key")]
+
+
+def test_ordinary_unclaimed_and_old_words_are_never_sent(center):
+    assert run(center, "Export the file menu to a new panel") == (None, None)
+    for key, age in (("recording:old", 4000), ("recording:clockless", None)):
+        got, row = run(center, "Export the last two minutes of PinePip", key, age)
+        assert got is None and row["state"] == "late" and center.held(key) is None
+    assert run(center, "gBox, launch Metal Gear", "recording:g") == (None, None)  # no such target here
+    assert run(center, "To the radio, hello from outside", "recording:r", 7200)[1]["state"] == "done"
+    assert center.box.calls == [("/api/dj/topics", "hello from outside")]
+
+
+def test_ideas_are_held_and_a_restart_never_repeats_a_command(center, store):
+    got, row = run(center, "Add to idea board", "capture:x", 5)
+    assert got and row["state"] == "done"
+    say(store, "Add to idea board", time.time() - 5, key="x")
+    got, _ = run(center, "a silent kettle", "capture:y", 0)
+    assert got["target"] == "ideas"
+    asyncio.run(center.consider("recording:z", "Pine Box, play jazz", time.time()))
+    center.recover()
+    assert run(center, "Pine Box, play jazz", "recording:z")[1]["state"] == "failed" and center.box.calls == []
+
+
+def test_a_command_reaches_a_real_mcp_server(store, tmp_path):
+    import uvicorn
+    from mcp.server.fastmcp import FastMCP
+    server, heard = FastMCP("lab", stateless_http=True, json_response=True), []
+
+    @server.tool()
+    def ask_lab(text: str) -> dict:
+        heard.append(text)
+        return {"answer": "Built.", "errors": []}
+
+    @server.tool()
+    def dim(level: int, room: str) -> str:
+        heard.append((level, room))
+        return "dimmed"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    web = uvicorn.Server(uvicorn.Config(server.streamable_http_app(), host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=web.run, daemon=True)
+    thread.start()
+    try:
+        while not web.started:
+            time.sleep(.02)
+        (tmp_path / "targets.json").write_text(json.dumps({"targets": [{"id": "gbox", "kind": "mcp", "name": "gBox", "tool": "ask_lab",
+            "url": f"http://127.0.0.1:{port}/mcp", "arguments": {"text": "{all}"}, "timeout": 20}]}))
+        center = commands.CommandCenter(store, tmp_path / "targets.json")
+        assert run(center, "Prepare a build for the Thor")[1]["reply"] == "Built."
+        with store.connection() as db:
+            commands.save(db, {"name": "Dim", "triggers": ["dim the"], "target": "gbox", "tool": "dim", "arguments": {"level": 3, "room": "{rest}"}})
+        assert run(center, "Dim the kitchen", "recording:b")[1]["reply"] == "dimmed"
+        assert heard == ["For my AYN Thor handheld: Prepare a build for the Thor", (3, "kitchen")]
+        assert {t["name"] for t in asyncio.run(center.tools("gbox"))} == {"ask_lab", "dim"}
+    finally:
+        web.should_exit = True
+        thread.join(10)
+
+
+def test_routes_scopes_pages_and_command_editing(config):
+    app = create_app(config, start_worker=False, mount_mcp=False)
+    N, writer = BASE + "/notebook", auth("write-test-token")
+    with TestClient(app) as c:
+        assert "PineSpeak Notebook" in c.get("/notebook").text and c.get(N + "/days").status_code == 401
+        assert c.post(N + "/pages", json={"page": "<p>x</p>"}, headers=auth()).status_code == 403
+        made = c.post(N + "/pages", json={"page": "<p>an idea</p><script>1</script>", "title": "Mine"}, headers=writer).json()
+        assert made["page"] == "<p>an idea</p>" and made["idea"]
+        url = N + "/pages/" + made["id"]
+        assert c.post(url, json={"projects": ["nope"]}, headers=writer).status_code == 400
+        assert c.post(url, json={"removed": True}, headers=writer).json()["removed"]
+        days = c.get(N + "/days", headers=auth()).json()
+        assert days["items"] == [] and days["counts"]["removed"] == 1
+        c.post(url, json={"removed": False}, headers=writer)
+        assert c.get(N + "/pages", params={"day": made["day"], "view": "ideas"}, headers=auth()).json()["total"] == 1
+        assert "## " in c.get(N + "/export", headers=auth()).text and c.get(N + "/pages/note:none", headers=auth()).status_code == 404
+        command = {"name": "Kettle", "triggers": ["boil the kettle"], "target": "ideas", "template": "{rest}"}
+        assert c.post(BASE + "/commands", json=command, headers=auth()).status_code == 403
+        assert c.post(BASE + "/commands", json={**command, "target": "moon"}, headers=writer).status_code == 422
+        cid = c.post(BASE + "/commands", json=command, headers=writer).json()["id"]
+        assert c.post(BASE + "/commands/preview", json={"text": "Boil the kettle now"}, headers=auth()).json() == {"command": "Kettle", "target": "ideas", "sent": "now"}
+        assert c.post(f"{BASE}/commands/{cid}", json={**command, "enabled": False}, headers=writer).json()["enabled"] is False
+        assert c.post(f"{BASE}/commands/{cid}/delete", headers=writer).status_code == 200
+        assert "Kettle" not in {i["name"] for i in c.get(BASE + "/commands", headers=auth()).json()["items"]}
+
+
+def test_nabu_commands_are_not_typed_and_assistant_words_are_not_run_twice(config, monkeypatch):
+    key = config.clients_file.parent / "box.key"
+    key.write_text("box-key")
+    (config.clients_file.parent / "targets.json").write_text(json.dumps({"targets": [{"id": "pinebox", "url": "http://127.0.0.1:8096", "token_file": str(key)}]}))
+    app = create_app(config, start_worker=False, mount_mcp=False)
+    box, headers = PineBox(monkeypatch), auth("device-test-token")
+    with TestClient(app) as c:
+        def ingest(text, key, inject=True):
+            return c.post(BASE + "/dictations/ingest", json={"text": text, "dictation_id": key, "inject": inject}, headers=headers).json()
+        for _ in range(2):  # a retry after a lost confirmation
+            assert not ingest("Pine Box, play some jazz", "aaaaaaaa").get("inject")
+        ingest("Pine Box, play some blues", "bbbbbbbb", inject=False)
+        ingest("just type this", "cccccccc")
+        got = c.post(BASE + "/dictations/poll", json={"client_instance": "p" * 20, "idle_seconds": 0}, headers=headers).json()
+        assert [i["text"] for i in got["items"]] == ["Just type this"]
+        for _ in range(100):
+            if box.calls:
+                break
+            time.sleep(.02)
+        assert box.calls == [("/v1/chat/completions", "play some jazz")]
+
+
+def test_a_pendant_command_is_released_without_its_words(tmp_path):
+    import test_button_link as link_tests
+
+    async def scenario():
+        link, live, journal, store = await link_tests.fixture(tmp_path)
+        link.worker.commands = commands.CommandCenter(store, tmp_path / "none.json")
+        try:
+            lease = await link.start("pinebox", "computer-one-instance")
+            journal.add("recording.started")
+            journal.add("recording.stopped")
+            await link.poll(link.current)
+            assert await link.worker.commands.consider("recording:r" + link_tests.SID, "Add to idea board, lamps", time.time())
+            link_tests.complete(store, text="Add to idea board, lamps")
+            await link.poll(link.current)
+            final = link_tests.finals(link, lease["id"])[0]["payload"]
+            assert final["text"] == "" and final["command"] == {"name": "Add to idea board", "target": "ideas"}
+            assert listing(store, view="ideas") == ["lamps"]
+        finally:
+            await link.close()
+            await live.close()
+    asyncio.run(scenario())
+
+
+def test_products_match_the_clipboard_history_icons():
+    source = (Path(__file__).parents[1] / "integrations/pinespeak-live-link.cjs").read_text(encoding="utf-8")
+    listed = re.findall(r"\['([a-z]+)',(null|'(?:[^'\\]|\\.)*')\]", source[source.index("const PROJECTS="):source.index("].map(([id,words])")])
+    assert [(p["id"], p["pattern"]) for p in archive.projects()] == [
+        (i, None if w == "null" else w[1:-1].replace("\\\\", "\\")) for i, w in listed]
+
+
+def test_pinelink_serves_the_notebook_to_its_own_window_only():
+    from pinelink import pinelink_service as link
+
+    class Spark:
+        is_direct_pinespeak, asked = True, []
+
+        def fetch(self, method, route, body=None, raw_path=False):
+            self.asked.append((method, route, body))
+            return 200, b'<meta name="notebook-api" content="">', "text/html"
+    service = type("S", (), {"spark": Spark()})()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), link.make_handler(service))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+
+    def ask(path, method="GET", body=None, **headers):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(method, path, body, {k.replace("_", "-"): v for k, v in headers.items()})
+        got = conn.getresponse()
+        return got.status, got.read(), got.headers
+    try:
+        status, raw, headers = ask("/notebook")
+        assert status == 200 and b'content="/notebook/api"' in raw and "Access-Control-Allow-Origin" not in headers
+        assert ask("/notebook/api/notebook/pages/capture%3Aa?x=1", "POST", b"{}", Origin=f"http://127.0.0.1:{port}")[0] == 200
+        assert service.spark.asked[-1] == ("POST", "/notebook/pages/capture%3Aa?x=1", b"{}")
+        count = len(service.spark.asked)
+        assert ask("/notebook/api/notebook/days", Host="evil.example")[0] == 403
+        assert ask("/notebook/api/notebook/days", Origin="https://evil.example")[0] == 403
+        assert ask("/notebook/api/notebook/days", Sec_Fetch_Site="cross-site")[0] == 403
+        assert ask("/notebook/api/devices")[0] == 404 and len(service.spark.asked) == count
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_connecting_targets_keeps_others_and_hides_keys(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("setup_targets", Path(__file__).parents[1] / "scripts/setup_command_targets.py")
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    gbox = tmp_path / "gbox"
+    gbox.write_text("g-key")
+    (tmp_path / "targets.json").write_text(json.dumps({"targets": [{"id": "lamps", "kind": "mcp", "url": "http://x/mcp"}]}))
+    assert setup.write(tmp_path, "p-key", gbox) == ["pinebox", "gbox", "lamps"] == setup.write(tmp_path, "p-key", gbox)
+    assert "p-key" not in (tmp_path / "targets.json").read_text()
+    center = commands.CommandCenter(None, tmp_path / "targets.json")
+    assert all(t["ready"] for t in center.describe())
+    assert center._headers(center.targets()["pinebox"]) == {"Authorization": "Bearer p-key"}

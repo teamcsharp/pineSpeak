@@ -23,7 +23,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -570,6 +572,18 @@ class SparkClient:
                 cached.close()
             except Exception:
                 pass
+
+    def fetch(self, method: str, route: str, body: bytes | None = None, raw_path: bool = False) -> tuple[int, bytes, str]:
+        """One plain request, with the answer passed on as it came."""
+        req = urllib.request.Request(self.base_url + (route if raw_path else self.prefix + route), data=body, method=method,
+                                     headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as resp:
+                return resp.status, resp.read(), resp.headers.get("Content-Type") or "application/json"
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(), exc.headers.get("Content-Type") or "application/json"
+        except OSError:
+            return 503, b'{"detail":"Spark is not answering"}', "application/json"
 
     def request(
         self,
@@ -2287,6 +2301,47 @@ def make_handler(service: PineLinkService):
                 raise ValueError("JSON object expected")
             return val
 
+        def _notebook(self, method: str, path: str, query: str = "") -> None:
+            """The notebook window, signed in with this PC's key.
+
+            It shows everything ever said, so unlike the routes below it answers only
+            its own page: other web pages and other host names are turned away."""
+            port = self.server.server_address[1]
+            own = {f"127.0.0.1:{port}", f"localhost:{port}"}
+            origin = self.headers.get("Origin")
+            if (self.headers.get("Host") not in own or (origin and origin not in {"http://" + h for h in own})
+                    or self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")):
+                self._send_raw(403, b'{"detail":"Only the notebook window may use this"}')
+                return
+            if not service.spark.is_direct_pinespeak:
+                self._send_raw(503, b'{"detail":"PineLink is not connected directly to PineSpeak yet"}')
+                return
+            if path == "/notebook":
+                status, raw, kind = service.spark.fetch("GET", "/notebook", raw_path=True)
+                raw = raw.replace(b'name="notebook-api" content=""', b'name="notebook-api" content="/notebook/api"')
+            else:
+                sub = path[len("/notebook/api"):]
+                if not re.match(r"/(?:notebook|commands)(?:/|$)", sub):
+                    self._send_raw(404, b'{"detail":"Not found"}')
+                    return
+                body = self._read_body(4 * 1024 * 1024) if method == "POST" else None
+                status, raw, kind = service.spark.fetch(method, sub + ("?" + query if query else ""), body)
+            self._send_raw(status, raw, kind)
+
+        def _send_raw(self, status: int, raw: bytes, kind: str = "application/json") -> None:
+            if status != 200:  # a turned-away body may still be unread
+                self.close_connection = True
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.end_headers()
+                self.wfile.write(raw)
+            except OSError:
+                pass
+
         def do_OPTIONS(self) -> None:
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -2365,6 +2420,10 @@ def make_handler(service: PineLinkService):
                             }
                         payload["clip"] = dev
                 self._send_json(payload)
+                return
+
+            if path == "/notebook" or path.startswith("/notebook/api/"):
+                self._notebook("GET", path, parsed.query)
                 return
 
             if path.startswith("/api/pinespeak/"):
@@ -2561,6 +2620,10 @@ def make_handler(service: PineLinkService):
                     timeout = 40.0 if sub.startswith("/live-link/") else 10.0
                     st, data = service.spark.post(target_sub, body, timeout=timeout)
                     self._send_json(data, st)
+                    return
+
+                if path.startswith("/notebook/api/"):
+                    self._notebook("POST", path, parsed.query)
                     return
 
                 if path == "/capture-mute":

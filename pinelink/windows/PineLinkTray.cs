@@ -1461,6 +1461,7 @@ namespace PineLinkTrayApp
             _historyMenu.DropDownOpening += (s, e) => RefreshHistorySubmenuAsync();
 
             _syncItem = new ToolStripMenuItem("Sync && Transcribe Clip Now", null, (s, e) => SyncNow());
+            var notebookItem = new ToolStripMenuItem("Notebook...", null, (s, e) => OpenNotebook()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
             var profilerItem = new ToolStripMenuItem("3D Latency Profiler...", null, (s, e) => OpenUrl(PineApi.BaseUrl + "/profiler"));
 
             var manageMenu = new ToolStripMenuItem("Manage PineLink Service");
@@ -1487,6 +1488,7 @@ namespace PineLinkTrayApp
             _menu.Items.Add(_liveLinkItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_historyMenu);
+            _menu.Items.Add(notebookItem);
             _menu.Items.Add(profilerItem);
             _menu.Items.Add(_syncItem);
             _menu.Items.Add(new ToolStripSeparator());
@@ -1990,6 +1992,14 @@ namespace PineLinkTrayApp
         private static void OpenUrl(string url)
         {
             try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+        }
+
+        // Its own window, without tabs or an address bar, when Edge is there.
+        private static void OpenNotebook()
+        {
+            string url = PineApi.BaseUrl + "/notebook";
+            try { Process.Start(new ProcessStartInfo("msedge.exe", "--app=" + url) { UseShellExecute = true }); }
+            catch { OpenUrl(url); }
         }
 
         private static void OpenLog()

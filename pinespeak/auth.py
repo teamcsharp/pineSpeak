@@ -17,7 +17,7 @@ class AuthMiddleware:
         if path==PAIR_PATH:
             # Checks its own credential: the Pine Box sign-in, not a PineSpeak token.
             return await self.app(scope,receive,send)
-        if path in ("/","/healthz","/docs","/openapi.json","/docs/oauth2-redirect","/.well-known/pinespeak.json"):
+        if path in ("/","/notebook","/healthz","/docs","/openapi.json","/docs/oauth2-redirect","/.well-known/pinespeak.json"):
             return await self.app(scope,receive,send)
         headers={k.decode().lower():v.decode() for k,v in scope["headers"]}
         origin=headers.get("origin")

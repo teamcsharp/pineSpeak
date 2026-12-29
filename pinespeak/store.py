@@ -7,7 +7,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from . import away as away_metadata
+from . import archive,away as away_metadata
 from .session_reference import describe as describe_reference, label_for, normalize as normalize_reference, validate_override
 
 ACTIVE = ("queued", "waiting_for_device", "awaiting_retry", "synchronizing", "preprocessing", "transcribing")
@@ -110,6 +110,11 @@ class Store:
             cap_columns={row[1] for row in db.execute("PRAGMA table_info(capture_history)")}
             if "tags" not in cap_columns:
                 db.execute("ALTER TABLE capture_history ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+            archive.initialize(db, self.history_query())
+
+    def archive(self, db, history_id=None):
+        """Keep the permanent record in step, inside the caller's transaction."""
+        archive.refresh(db, self.history_query(), history_id)
 
     @contextmanager
     def connection(self):
@@ -248,6 +253,7 @@ class Store:
                   (capture_id,source,text,json.dumps(parts),started_at,now,now,completion,json.dumps(merged_tags)))
                 self.event(db,"capture.history_saved",{"history_id":"capture:"+capture_id,
                     "source":source,"completion":completion})
+                self.archive(db,"capture:"+capture_id)
         return self.get_history("capture:"+capture_id)
 
     @staticmethod
@@ -530,6 +536,7 @@ class Store:
                     )
                     updated_count += 1
 
+            self.archive(db)
             self.event(
                 db,
                 "vocabulary.updated",
@@ -566,6 +573,7 @@ class Store:
             db.execute("INSERT INTO library_metadata(key,value) VALUES('saved_search_tags',?) "
                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(cleaned),))
             self._backfill_auto_tags(db, cleaned)
+            self.archive(db)
         return cleaned
 
     def set_history_tags(self, history_id, tags, add_to_rules=True):
@@ -593,6 +601,7 @@ class Store:
                                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(next_rules),))
                     self._backfill_auto_tags(db, next_rules)
                     saved = next_rules
+            self.archive(db)
         entry = self.get_history(history_id)
         return {"id": history_id, "tags": entry["tags"] if entry else cleaned, "saved_tags": saved}
 
@@ -698,6 +707,7 @@ class Store:
                 db.execute("UPDATE recordings SET machine_text=?,model=?,language=? WHERE id=?",
                            (transcript["text"], "legacy-whisper", transcript.get("language"), data["id"]))
                 self.event(db, "transcript.imported", {"entry_id": data["id"], "source": "legacy"})
+                self.archive(db, "recording:" + data["id"])
         return old is None or changed
 
     def verification(self, sid, error=None):
@@ -739,6 +749,7 @@ class Store:
                 vals = [json.dumps(v) if k in ("tags","projects","links") else v for k,v in updates.items()]
                 db.execute("UPDATE recordings SET " + ",".join(k+"=?" for k in updates) +
                            ",version=version+1 WHERE id=?", vals+[rid])
+            self.archive(db,"recording:"+rid)
             self.event(db,"entry.updated",{"entry_id":rid,"actor":actor})
         return self.get(rid)
 
@@ -991,6 +1002,7 @@ class Store:
             merged_tags = self.merge_auto_tags(self._parse_tags_json(row["tags"]), text, rules)
             db.execute("UPDATE recordings SET machine_text=?,model=?,language=?,tags=?,version=version+1 WHERE id=?",
                        (text,model,language,json.dumps(merged_tags),row["id"]))
+            self.archive(db,"recording:"+row["id"])
             db.execute("UPDATE jobs SET state='completed',error=NULL,updated_at=? WHERE id=?",(time.time(),job["id"]))
             updated = db.execute("SELECT * FROM recordings WHERE id=?", (row["id"],)).fetchone()
             reference = self.decode(updated, self.reference_destinations(db))["session_reference"]

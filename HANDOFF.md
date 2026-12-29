@@ -280,7 +280,7 @@ node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pine
 
 - **Never commit or print secrets:** `runtime/`, `data/`, `*.token`, `clients.json`, `clip-wifi.json`, and Windows `%LOCALAPPDATA%\PineLink\config.json` are excluded from git and hold private tokens/local config.
 - **Wi-Fi passwords:** Never stored in `pineSpeak` or `PineLink` config files or logs; stored only on the Clip's own flash via `AT+WSTA`.
-- **Untrusted speech output:** Transcripts are treated strictly as untrusted text — never executed as shell/agent commands and never auto-submitted with `Enter`.
+- **Untrusted speech output:** Transcripts are untrusted text — never run as shell commands and never auto-submitted with `Enter`. Only saved voice-command phrases are passed on, and only to systems in `runtime/targets.json` (see `docs/NOTEBOOK.md`).
 
 ---
 
@@ -316,3 +316,9 @@ node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pine
 - Button entity states are the time of the last press and are replayed after every reconnect. `_is_new_press` ignores old ones; without it each HA restart flipped the mode.
 - Nabu audio waits in `/config/.pinespeak_nabu_outbox` until PineSpeak confirms the words. Late words go to history only.
 - Deploy PineSpeak before PineLink when a poll field is added: the request model forbids unknown fields.
+
+## Notebook and voice commands (2026-12-29)
+
+- `pinespeak/archive.py` keeps every prompt, `commands.py` decides and sends commands, `notebook.py` has the routes, `static/notebook.html` is the window. Guide: `docs/NOTEBOOK.md`.
+- Words claimed by a command must never reach a text box: the worker claims them *before* the transcript is released, and the button link sends an empty final.
+- `scripts/setup_command_targets.py` connects Pine Box and gBox; without `runtime/targets.json` only idea commands act.

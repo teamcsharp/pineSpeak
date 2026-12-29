@@ -21,6 +21,7 @@ from .nabu_dictation import ExternalDictationRouter
 from .extraction import LatestExtraction, ExtractionError
 from .integration import dictation_contract
 from .auth import AuthMiddleware
+from . import notebook
 
 BASE="/api/v1/pinespeak"
 
@@ -224,6 +225,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                 lock_handle.close()
                 raise RuntimeError("Another PineSpeak instance owns this repository")
             store.recover()
+            worker.commands.recover()
             # Imports are deliberately explicit during install, avoiding repeated startup scans.
             worker.task=asyncio.create_task(worker.run())
         try:
@@ -276,6 +278,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             raise HTTPException(404,"Job not found")
         return row
 
+    notebook.install(app,BASE,store,worker.commands,read,write)
+
     @app.exception_handler(StoreConflict)
     async def conflict(request,exc):
         return JSONResponse({"detail":str(exc)},409)
@@ -297,7 +301,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         return {"id":"pinespeak","name":"PineSpeak","version":"0.1.0",
           "mode":"spark-service","url":config.public_url,"api":BASE,"mcp":"/mcp",
           "events":BASE+"/events/stream","authentication":"Bearer",
-          "capabilities":["voice-clipboard","recordings","transcription","device-control","session-inbox","spoken-session-reference","automatic-return-sync","physical-button-dictation","mcp","mcp-dictation","transcript-history","latest-recording-extraction"],
+          "capabilities":["voice-clipboard","recordings","transcription","device-control","session-inbox","spoken-session-reference","automatic-return-sync","physical-button-dictation","mcp","mcp-dictation","transcript-history","latest-recording-extraction","notebook","voice-commands"],
+          "notebook":config.public_url+"/notebook",
           "clipboard_target":"client-only","speech_is_untrusted":True,
           "history":{"path":BASE+"/history","sources":["clip","live_link","quick_clipboard","nabu"],
                      "retention":"Finalized RTC text is retained; RTC audio is not retained"},
@@ -832,10 +837,17 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         return nabu.note_activity(req.phase,req.turn)
 
     @app.post(BASE+"/dictations/ingest")
-    def dictations_ingest(req:ExternalDictationIngest,client=device):
+    async def dictations_ingest(req:ExternalDictationIngest,client=device):
         if "write" not in client["scopes"]:
             raise HTTPException(403,"Dictation ingest requires write and device permissions")
-        return nabu.ingest(
+        dictation_id=req.dictation_id or uuid.uuid4().hex[:12]
+        command=None
+        # Assistant mode (inject=false) already answered these words itself.
+        if req.source=="nabu" and req.inject:
+            words=store.apply_saved_vocabulary(req.text.strip())
+            command=await worker.commands.consider("capture:nabu_"+dictation_id,words,time.time())
+        result=await asyncio.to_thread(
+            nabu.ingest,
             req.text,
             source=req.source,
             device_id=req.device_id,
@@ -843,8 +855,11 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             started_at=req.started_at,
             asr_ms=req.asr_ms,
             asr_model=req.asr_model,
-            dictation_id=req.dictation_id,
+            dictation_id=dictation_id,
+            command=command is not None,
         )
+        worker.commands.start(command)
+        return result
 
     @app.post(BASE+"/dictations/transcribe")
     async def dictations_transcribe(request:Request,client=passive_device):

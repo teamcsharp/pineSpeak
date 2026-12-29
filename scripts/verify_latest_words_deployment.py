@@ -45,7 +45,7 @@ def main():
     report['service_control']=json.loads(subprocess.check_output(['/bin/pinespeak_status','--json']))
     (ROOT/'docs/latest-words-live-results.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report,indent=2))
-    expected=[report['service']['/devices'].get('http')==200,report['pinebox']['/status'].get('http')==200,report['mcp']['tools']==54,report['mcp']['new_tools_present'],report['recordings']['missing']==0,report['recordings']['original_audio_files_present']]
+    expected=[report['service']['/devices'].get('http')==200,report['pinebox']['/status'].get('http')==200,report['mcp']['tools']>=54,report['mcp']['new_tools_present'],report['recordings']['missing']==0,report['recordings']['original_audio_files_present']]
     for name in ['service','pinebox']:
         expected.extend([report[name]['/history?limit=1&offset=0'].get('http')==200,report[name]['/extract/deployment-check-missing'].get('actionable_missing_request') is True,report[name].get('unauthenticated_start_http') in (401,403)])
     return 0 if all(expected) else 1

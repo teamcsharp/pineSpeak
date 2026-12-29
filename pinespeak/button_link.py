@@ -868,6 +868,11 @@ class ButtonLink:
                 continue
             final = {"segment_id": sid, "session_id": sid, "recording_id": rid,
                      "text": text.strip()}
+            commands = getattr(self.worker, "commands", None)
+            command = commands.held("recording:" + rid) if commands else None
+            if command:
+                # Spark is carrying these words out; the PC must not type or copy them.
+                final["text"], final["command"] = "", command
             if item.get("basis") != "inventory_delta":
                 final["started_at"] = item["started_at"]
             if item.get("clipboard_only"):
