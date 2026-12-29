@@ -12,6 +12,8 @@ Every request gets a short written title, made in the background by a small mode
 
 Playing a recording slides a media player down over the page: pictures of what the recording is about, its title, when and on which device it was said, which computer transcribed it, previous / play / next, a sound meter and a position slider.
 
+The Notebook window reopens at the same screen, position and size as when it was closed.
+
 Voice commands no longer fail because a system is down or restarting: they wait and are tried again for 24 hours, also across a restart of Spark, and commands recorded out of range run when they arrive. Failed ones can be run again from their page.
 
 ## December 25, 2026 - intermittent Clip presence

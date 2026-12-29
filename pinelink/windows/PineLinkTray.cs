@@ -92,6 +92,148 @@ namespace PineLinkTrayApp
         public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
     }
 
+    // Remembers where the notebook window was, and puts a newly opened one back there.
+    internal static class NotebookWindow
+    {
+        internal static string Title = "PineSpeak Notebook";
+        internal static string Store = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PineLink", "notebook-window.txt");
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Box { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Placement { public int Length, Flags, ShowCmd, MinX, MinY, MaxX, MaxY; public Box Normal; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MonitorInfo { public int Size; public Box Monitor, Work; public int Flags; }
+
+        [DllImport("user32.dll")]
+        internal static extern bool GetWindowRect(IntPtr window, out Box box);
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowPlacement(IntPtr window, ref Placement placement);
+        [DllImport("user32.dll")]
+        internal static extern bool IsZoomed(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromRect(ref Box box, uint flags);
+        [DllImport("user32.dll")]
+        private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+        private static readonly object Gate = new object();
+        private static IntPtr _known = IntPtr.Zero;
+        private static string _saved;
+        private static bool _started;
+
+        internal static IntPtr Find()
+        {
+            IntPtr found = IntPtr.Zero;
+            NativeMethods.EnumWindows((hWnd, l) =>
+            {
+                var text = new StringBuilder(64);
+                if (!NativeMethods.IsWindowVisible(hWnd) || NativeMethods.GetWindowText(hWnd, text, 64) == 0
+                    || text.ToString() != Title) return true;
+                NativeMethods.GetClassName(hWnd, text, 64);
+                if (!text.ToString().StartsWith("Chrome_WidgetWin")) return true;
+                found = hWnd;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        // Called twice a second, and by whoever just opened the window.
+        internal static void Track()
+        {
+            lock (Gate)
+            {
+                RealPixels();
+                IntPtr window = Find();
+                bool first = !_started;
+                _started = true;
+                if (window == IntPtr.Zero) { _known = IntPtr.Zero; return; }
+                if (window != _known)
+                {
+                    _known = window;
+                    // One that was open before this program started stays where it is.
+                    if (!first) Restore(window);
+                }
+                Save(window);
+            }
+        }
+
+        // Screens with different scaling: work in real pixels, so nothing is rounded.
+        private static void RealPixels()
+        {
+            try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
+        }
+
+        private static void Save(IntPtr window)
+        {
+            if (NativeMethods.IsIconic(window)) return;
+            Box box;
+            bool zoomed = IsZoomed(window);
+            if (!GetWindowRect(window, out box)) return;
+            if (zoomed)
+            {
+                var placement = new Placement { Length = Marshal.SizeOf(typeof(Placement)) };
+                if (!GetWindowPlacement(window, ref placement)) return;
+                box = placement.Normal;
+            }
+            else
+            {
+                // Full screen (F11) is not a place.
+                var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+                if (GetMonitorInfo(MonitorFromRect(ref box, 2), ref info) && info.Monitor.Equals(box)) return;
+            }
+            if (box.Right - box.Left < 100 || box.Bottom - box.Top < 100) return;
+            string line = string.Join(" ", new[] { box.Left, box.Top, box.Right, box.Bottom, zoomed ? 1 : 0 });
+            if (line == _saved) return;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Store));
+                File.WriteAllText(Store, line);
+                _saved = line;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private static void Restore(IntPtr window)
+        {
+            var n = new int[5];
+            try
+            {
+                string[] parts = File.ReadAllText(Store).Split(' ');
+                if (parts.Length != 5) return;
+                for (int i = 0; i < 5; i++) if (!int.TryParse(parts[i], out n[i])) return;
+            }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
+            var want = new Box { Left = n[0], Top = n[1], Right = n[2], Bottom = n[3] };
+            // That screen is not connected now: leave the window where it can be seen.
+            if (MonitorFromRect(ref want, 0) == IntPtr.Zero) return;
+            // Edge may still be placing its new window, and a move to a screen with other
+            // scaling resizes it, so look again until it stays put.
+            for (int i = 0, right = 0; i < 12 && right < 3; i++)
+            {
+                Box now;
+                if (!GetWindowRect(window, out now)) return;
+                bool zoomed = IsZoomed(window);
+                if (n[4] == 1 ? zoomed && i > 0 : !zoomed && now.Equals(want)) right++;
+                else
+                {
+                    right = 0;
+                    if (zoomed) NativeMethods.ShowWindow(window, 9);
+                    NativeMethods.SetWindowPos(window, IntPtr.Zero, want.Left, want.Top,
+                        want.Right - want.Left, want.Bottom - want.Top, 0x0004 | 0x0010);
+                    if (n[4] == 1) NativeMethods.ShowWindow(window, 3);
+                }
+                Thread.Sleep(60);
+            }
+        }
+    }
+
     internal static class PineApi
     {
         public static readonly string BaseUrl =
@@ -1434,6 +1576,7 @@ namespace PineLinkTrayApp
         private readonly Icon _iconOffline;
         private PineLinkHistoryForm _historyForm;
         private readonly Thread _sseThread;
+        private readonly Thread _notebookThread;
         private volatile bool _exiting;
 
         private bool _running;
@@ -1535,6 +1678,16 @@ namespace PineLinkTrayApp
             _historyForm.PrewarmHandle();
 
             // Persistent SSE connection to PineLink for <5ms double-tap overlay triggers
+            _notebookThread = new Thread(() =>
+            {
+                while (!_exiting)
+                {
+                    try { NotebookWindow.Track(); } catch { }
+                    Thread.Sleep(500);
+                }
+            }) { IsBackground = true, Name = "NotebookWindow" };
+            _notebookThread.Start();
+
             _sseThread = new Thread(RunSseLoop) { IsBackground = true, Name = "PineLinkTraySSE" };
             _sseThread.Start();
 
@@ -2027,7 +2180,7 @@ namespace PineLinkTrayApp
             {
                 try
                 {
-                    IntPtr window = FindNotebook();
+                    IntPtr window = NotebookWindow.Find();
                     if (window == IntPtr.Zero)
                     {
                         string url = PineApi.BaseUrl + "/notebook";
@@ -2036,30 +2189,15 @@ namespace PineLinkTrayApp
                         for (int i = 0; i < 100 && window == IntPtr.Zero; i++)
                         {
                             Thread.Sleep(80);
-                            window = FindNotebook();
+                            window = NotebookWindow.Find();
                         }
+                        if (window != IntPtr.Zero) NotebookWindow.Track();
                     }
                     if (window != IntPtr.Zero) BringToFront(window);
                 }
                 catch { }
                 finally { Interlocked.Exchange(ref _notebookOpening, 0); }
             });
-        }
-
-        private static IntPtr FindNotebook()
-        {
-            IntPtr found = IntPtr.Zero;
-            NativeMethods.EnumWindows((hWnd, l) =>
-            {
-                var text = new StringBuilder(64);
-                if (!NativeMethods.IsWindowVisible(hWnd) || NativeMethods.GetWindowText(hWnd, text, 64) == 0
-                    || text.ToString() != "PineSpeak Notebook") return true;
-                NativeMethods.GetClassName(hWnd, text, 64);
-                if (!text.ToString().StartsWith("Chrome_WidgetWin")) return true;
-                found = hWnd;
-                return false;
-            }, IntPtr.Zero);
-            return found;
         }
 
         // Windows lets only the program that had the last input change the front window.

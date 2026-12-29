@@ -43,6 +43,8 @@ A tag with an icon becomes a product: anything said that contains its name is ma
 
 Fonts used on a page are copied into PineSpeak's own data (`data/fonts`), so the page still looks right if the folder is offline. **File > File with fonts** saves the open pages as one web page with fonts and pictures inside, for computers that have neither. Copied text and Markdown carry only the font's name. Some fonts' licences do not allow passing the font on; check before sharing such a file publicly.
 
+The window reopens where it was: same screen, position and size, or maximized. PineLink's tray program keeps the place in `%LOCALAPPDATA%\PineLink\notebook-window.txt`, separately on each PC. If that screen is not connected, Edge chooses the place.
+
 After an update, an open notebook reloads itself once your edits are saved and you have not typed for 15 seconds, and returns to the same pages. Opened directly from Spark with a token, it asks you to refresh instead.
 
 Icons are [IBM Carbon](https://github.com/carbon-design-system/carbon) (Apache-2.0), in one colour. Do not add emoji as icons.
