@@ -4,6 +4,7 @@ The library (recordings and capture_history) stays the place words arrive. Every
 calls refresh(), which copies the words here. Trashing or deleting a library entry leaves its
 page alone; only the notebook hides a page, and a hidden page can be restored.
 """
+import base64
 import html
 import json
 import re
@@ -15,6 +16,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from .commands import initialize as initialize_commands, idea_lead
+from .product_icons import product_id, words
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prompts (
@@ -31,6 +33,9 @@ CREATE TABLE IF NOT EXISTS prompt_revisions (
 CREATE INDEX IF NOT EXISTS prompt_revisions_prompt ON prompt_revisions(prompt_id,id DESC);
 CREATE TABLE IF NOT EXISTS prompt_books (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, removed_at REAL);
+CREATE TABLE IF NOT EXISTS prompt_products (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, icon BLOB NOT NULL, source TEXT NOT NULL, crop TEXT NOT NULL,
+ updated_at REAL NOT NULL, removed_at REAL);
 CREATE TABLE IF NOT EXISTS prompt_book_pages (
  book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
 """
@@ -47,18 +52,73 @@ _IDEA = re.compile(r"\bideas?\b", re.I)
 _NOT_IDEA = re.compile(r"\b(?:no|any|(?:have|has|had|having)n'?t an|not have an)\s+ideas?\b", re.I)
 
 
-@lru_cache(maxsize=1)
+_own = []  # products made from tags, kept in step with prompt_products
+
+
 def projects():
+    """The built-in products and those made from tags. A tag's own icon replaces a built-in one of the same name."""
+    own = {p["id"]: p for p in _own}
+    built_in = [{**p, "icon": own[p["id"]]["icon"], "own": True} if p["id"] in own else p for p in _built_in()]
+    return built_in + [p for i, p in own.items() if i not in {b["id"] for b in built_in}]
+
+
+def load_products(db):
+    global _own
+    _own = [{"id": r["id"], "name": r["name"], "pattern": words(r["name"]), "own": True, "source": r["source"], "crop": json.loads(r["crop"]),
+             "icon": "data:image/webp;base64," + base64.b64encode(r["icon"]).decode(), "match": _matcher(words(r["name"]))}
+            for r in db.execute("SELECT * FROM prompt_products WHERE removed_at IS NULL ORDER BY name COLLATE NOCASE")]
+
+
+def products_changed(db):
+    return db.execute("SELECT coalesce(max(updated_at),0) FROM prompt_products").fetchone()[0]
+
+
+def save_product(db, name, icon, source, crop):
+    """Give a tag its icon, and mark everything already said about it."""
+    pid = product_id(name)
+    if not pid:
+        raise ValueError("Type the tag's name first")
+    now = time.time()
+    db.execute("INSERT INTO prompt_products(id,name,icon,source,crop,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+               "name=excluded.name,icon=excluded.icon,source=excluded.source,crop=excluded.crop,updated_at=excluded.updated_at,removed_at=NULL",
+               (pid, name, icon, source, json.dumps(crop), now))
+    load_products(db)
+    _mark_again(db, now)
+    return pid
+
+
+def remove_product(db, pid):
+    now = time.time()
+    if not db.execute("UPDATE prompt_products SET removed_at=?,updated_at=? WHERE id=? AND removed_at IS NULL", (now, now, pid)).rowcount:
+        raise KeyError(pid)
+    load_products(db)
+    _mark_again(db, now)
+
+
+def _mark_again(db, now):
+    known = {p["id"] for p in projects()}
+    for row in db.execute("SELECT id,text,tags,projects,projects_set FROM prompts").fetchall():
+        old = json.loads(row["projects"])
+        new = [p for p in old if p in known] if row["projects_set"] else projects_in(row["text"], json.loads(row["tags"]))
+        if new != old:
+            db.execute("UPDATE prompts SET projects=?,updated_at=? WHERE id=?", (json.dumps(new), now, row["id"]))
+
+
+def _matcher(pattern):
+    return pattern and re.compile(r"(?<![^\W_])(?:" + pattern + r")(?![^\W_])", re.I)
+
+
+@lru_cache(maxsize=1)
+def _built_in():
     items = json.loads((Path(__file__).parent / "static/projects.json").read_text(encoding="utf-8"))
     for item in items:
-        words = item["pattern"]
-        item["match"] = words and re.compile(r"(?<![^\W_])(?:" + words + r")(?![^\W_])", re.I)
+        item["match"] = _matcher(item["pattern"])
     return items
 
 
 def projects_in(text, tags=()):
     text = "\n".join([str(text or ""), *tags])
-    plain = {re.sub(r"[\s_-]+", "", tag.lower()) for tag in tags}
+    plain = {product_id(tag) for tag in tags}
     return [p["id"] for p in projects() if p["id"] in plain or (p["match"] and p["match"].search(text))]
 
 
@@ -83,6 +143,7 @@ def initialize(db, history_query):
             db.execute(f"ALTER TABLE prompts ADD COLUMN {name} {kind}")
     db.execute("CREATE INDEX IF NOT EXISTS prompts_parent ON prompts(parent) WHERE parent IS NOT NULL")
     initialize_commands(db)
+    load_products(db)
     refresh(db, history_query)
 
 
@@ -151,7 +212,9 @@ def _where(view="all", q="", project=None, day=None, book=None):
 
 
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
-            "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,run.command_name,run.target AS command_target,run.state AS command_state,"
+            "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,"
+            "(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL) AS audio_seconds,"
+            "EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL) AS has_audio,run.command_name,run.target AS command_target,run.state AS command_state,"
             "run.reply AS command_reply")
 
 
@@ -167,6 +230,7 @@ def _view(row):
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
+            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"],
             "command": None if not item["command_name"] else {"name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
 
@@ -185,8 +249,8 @@ def days(db, **where):
     items = [dict(r) for r in rows]
     counts = {view: db.execute("SELECT count(*)" + _where(view)[0]).fetchone()[0] for view in VIEWS}
     changed = db.execute("SELECT max(coalesce((SELECT max(updated_at) FROM prompts),0),coalesce((SELECT max(updated_at) FROM command_runs),0),"
-                         "coalesce((SELECT max(updated_at) FROM prompt_books),0))").fetchone()[0]
-    return {"items": items, "counts": counts, "changed": changed, "books": books(db)}
+                         "coalesce((SELECT max(updated_at) FROM prompt_books),0),coalesce((SELECT max(updated_at) FROM prompt_products),0))").fetchone()[0]
+    return {"items": items, "counts": counts, "changed": changed, "books": books(db), "products": products_changed(db)}
 
 
 def books(db):
@@ -393,6 +457,18 @@ def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=Fals
                    (made[i], row["text"], row["text"], row["page"], row["title"], row["spoken_at"], now, now, row["tags"], row["projects"], row["idea"],
                     day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent)))
     return [get(db, i) for i in made.values()]
+
+
+def library_file(db, pid):
+    """What the library backup calls this entry's files, or None for a page made by hand."""
+    kind, raw = pid.split(":", 1)
+    if kind == "recording":
+        row = db.execute("SELECT session_id,digest,synced_at AS saved FROM recordings WHERE id=?", (raw,)).fetchone()
+        return row and {"kind": "Recordings", "saved": row["saved"], "key": (row["session_id"] or raw[:14]) + "_" + row["digest"][:8]}
+    if kind == "capture":
+        row = db.execute("SELECT saved_at AS saved FROM capture_history WHERE id=?", (raw,)).fetchone()
+        return row and {"kind": "Captures", "saved": row["saved"], "key": raw[:12]}
+    return None
 
 
 def revisions(db, pid):

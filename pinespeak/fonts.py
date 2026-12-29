@@ -233,6 +233,8 @@ def used(page):
 
 def document(title, sections, css):
     """One web page that carries its own fonts and pictures. `sections` hold cleaned pages."""
+    page_css = (Path(__file__).parent / "static/notebook.html").read_text(encoding="utf-8")
+    tags = page_css.partition("/*tags*/")[2].partition("/*end tags*/")[0]  # the same line icons as in the window
     body = "\n".join((f"<h1>{html.escape(name)}</h1>\n" if name else "") + page for name, page in sections)
     return ('<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n'
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\';style-src \'unsafe-inline\';img-src data:;font-src data:">\n'
@@ -240,6 +242,6 @@ def document(title, sections, css):
             'body{max-width:860px;margin:40px auto;padding:0 20px;background:#1b2420;color:#e9f1eb;font:15px/1.6 "Segoe UI",system-ui,sans-serif}'
             "a{color:#8fdcb0}img{max-width:100%}table{border-collapse:collapse}td,th{border:1px solid #47614f;padding:4px 9px;min-width:60px}"
             "blockquote{margin:.6em 0;padding-left:14px;border-left:3px solid #8fdcb0}pre{background:#121a16;padding:10px;white-space:pre-wrap}"
-            '[data-tag=todo]::before{content:"\\2610\\00a0"}[data-tag=todo][data-done]::before{content:"\\2611\\00a0"}[data-tag=important]::before{content:"\\2605\\00a0"}'
+            f"{tags}"
             "@media print{body{background:#fff;color:#000;margin:0}}\n"
-            f"</style></head><body>\n{body}\n</body></html>\n")
+            f"</style></head><body class=\"body\">\n{body}\n</body></html>\n")

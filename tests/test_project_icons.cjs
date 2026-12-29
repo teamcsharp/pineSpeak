@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),EventEmitter=require('node:events');
-const {PROJECTS,projectsIn,entryProjects,createWidget,LiveLink,install}=require('../integrations/pinespeak-live-link.cjs');
+const {PROJECTS,projectsIn,entryProjects,setOwnProjects,createWidget,LiveLink,install}=require('../integrations/pinespeak-live-link.cjs');
 const html=fs.readFileSync(path.join(__dirname,'../integrations/pinespeak-activity.html'),'utf8');
 
 test('spoken spellings are recognised and ordinary words are not',()=>{
@@ -62,4 +62,19 @@ test('choosing a project lists every spelling and every tagged entry, in pages',
   assert.ok(first.items.some(item=>item.id==='recording:r1')&&first.items.every(item=>item.projects.includes('docbox')));
   assert.equal(calls.filter(q=>q.includes('limit=500')).length,1);  // the second page reuses the first read
   }finally{made.destroy();}
+});
+
+test('products made from tags are recognised in dictation, and bad ones are ignored',()=>{
+  const icon='data:image/webp;base64,UklGRg==',words="robot[\\s&'./-]{0,3}fight(?:s|es)?";
+  setOwnProjects([{id:'robotfight',name:'Robot Fight',words,icon},{id:'docbox',name:'DocBox',words:'doc',icon},
+    {id:'x y',name:'bad id',words:'x',icon},{id:'remote',name:'r',words:'r',icon:'https://x.example/a.webp'},{id:'broken',name:'b',words:'(',icon}]);
+  try{
+    assert.deepEqual(projectsIn('The robot-fights need craters, and DocBox too'),['docbox','robotfight']);
+    assert.deepEqual(projectsIn('robots fighting','doc'),[]);
+    assert.deepEqual(entryProjects({text:'x',tags:['Robot  fight!']}),['robotfight']);
+    const code=html.slice(html.indexOf(' const BUILT_IN='),html.indexOf(' const activityProjects='));
+    const shown=new Function('PROJECTS',code+'setOwnProjects([{id:"robotfight",name:"Robot Fight",icon:"a"},{id:"docbox",name:"other",icon:"b"}]);const first={...PROJECTS};setOwnProjects([]);return [first,PROJECTS];')({docbox:{name:'DocBox',icon:'z'}});
+    assert.deepEqual(shown,[{docbox:{name:'DocBox',icon:'b'},robotfight:{name:'Robot Fight',icon:'a'}},{docbox:{name:'DocBox',icon:'z'}}]);
+  }finally{setOwnProjects([]);}
+  assert.deepEqual(projectsIn('robot fight'),[]);
 });

@@ -280,7 +280,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             raise HTTPException(404,"Job not found")
         return row
 
-    notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"))
+    notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
+                     lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products")
 
     @app.exception_handler(StoreConflict)
     async def conflict(request,exc):

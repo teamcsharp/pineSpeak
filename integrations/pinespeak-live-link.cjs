@@ -37,14 +37,27 @@ const PROJECTS=Object.freeze([
   // Ordinary words: only a tag selects these.
   ['chosen',null],['monk',null],['orchestra',null]
 ].map(([id,words])=>Object.freeze({id,pattern:words&&new RegExp('(?<![\\p{L}\\p{N}])(?:'+words+')(?![\\p{L}\\p{N}])','iu')})));
+// Products people made from their own tags in the Notebook. Spark keeps them; PineLink hands them over.
+let ownProjects=[];
+function setOwnProjects(items){
+  const list=[];
+  for(const item of Array.isArray(items)?items.slice(0,300):[]){
+    if(!item||typeof item.id!=='string'||!/^[\p{L}\p{N}]{1,40}$/u.test(item.id)||typeof item.name!=='string'||typeof item.words!=='string'||item.words.length>400
+      ||typeof item.icon!=='string'||!/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(item.icon))continue;
+    let pattern;try{pattern=new RegExp('(?<![\\p{L}\\p{N}])(?:'+item.words+')(?![\\p{L}\\p{N}])','iu');}catch{continue;}
+    list.push(Object.freeze({id:item.id,name:item.name.slice(0,64),icon:item.icon,pattern}));
+  }
+  ownProjects=list;
+}
+const allProjects=()=>[...PROJECTS,...ownProjects.filter(own=>!PROJECTS.some(({id})=>id===own.id))];
 function projectsIn(...texts){
   const text=texts.filter(value=>typeof value==='string').join('\n');
-  return PROJECTS.filter(project=>project.pattern?.test(text)).map(project=>project.id);
+  return allProjects().filter(project=>project.pattern?.test(text)).map(project=>project.id);
 }
 function entryProjects(item){
-  const tags=(Array.isArray(item?.tags)?item.tags:[]).filter(tag=>typeof tag==='string'),plain=tags.map(tag=>tag.toLowerCase().replace(/[\s_-]+/g,''));
+  const tags=(Array.isArray(item?.tags)?item.tags:[]).filter(tag=>typeof tag==='string'),plain=tags.map(tag=>tag.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'').slice(0,40));
   const named=projectsIn(item?.title,item?.text,...tags);
-  return PROJECTS.filter(({id})=>named.includes(id)||plain.includes(id)).map(({id})=>id);
+  return allProjects().filter(({id})=>named.includes(id)||plain.includes(id)).map(({id})=>id);
 }
 function focusFailure(probe){
   const code=typeof probe?.code==='string'&&Object.hasOwn(FOCUS_REASONS,probe.code)?probe.code:'focus_unavailable';
@@ -1526,7 +1539,7 @@ function createWidget(options){
       if(!created.isDestroyed()){created.hide();created.destroy();}
     });
     created.webContents.once('did-finish-load',()=>{
-      loaded=true;loadedWindows.add(created);
+      loaded=true;loadedWindows.add(created);teach(created);
       if(prewarm&&!created.isDestroyed())try{onWindowReady(created);}catch{}
       if(spare===created){dropRetired();notifySpare();return;}
       if(historyOpen&&historyGuard&&!historyGuard()){releaseHistory();notifyHistory();update(lastState||getStatus());return;}
@@ -1537,6 +1550,11 @@ function createWidget(options){
     created.on('closed',()=>{if(spare===created)spare=null;if(retired===created)retired=null;if(win!==created)return;releaseHistory();cancel(timer);timer=null;visible=false;windowShown=false;searchFocused=false;lastBounds=null;win=null;});
     created.loadFile(html).catch(()=>{if((win===created||spare===created)&&!created.isDestroyed())created.destroy();});
     return created;
+  }
+  // The window has no network of its own, so icons made in the Notebook are handed to it.
+  function teach(target){
+    if(!target||target.isDestroyed()||!loadedWindows.has(target))return;
+    try{Promise.resolve(target.webContents.executeJavaScript?.('setOwnProjects('+JSON.stringify(ownProjects.map(({id,name,icon})=>({id,name,icon})))+')')).catch(()=>{});}catch{}
   }
   function shown(state){
     return nabu?{...nabu,enabled:state?.enabled===true,base_mode:state?.mode,history_warning:state?.history_warning,
@@ -1618,7 +1636,7 @@ function createWidget(options){
     if(typeof app.whenReady==='function')Promise.resolve(app.whenReady()).then(activate).catch(()=>{});
     else app.once?.('ready',activate);
   }else activate();
-  return {update,target,destroy,showNabu,inUse:()=>historyOpen||menuOpen||nabu!==null,openHistory:(nativePoint,current)=>{
+  return {update,target,destroy,showNabu,refreshProjects:()=>{teach(win);teach(spare);if(historyOpen)notifyHistory();},inUse:()=>historyOpen||menuOpen||nabu!==null,openHistory:(nativePoint,current)=>{
     if(destroyed||typeof current==='function'&&!current())return {open:false};
     if(nativePoint)target(nativePoint);return setHistory(true,current);
   },toggleHistory:(nativePoint,current)=>{
@@ -1842,7 +1860,7 @@ function install(options){
         return result;
       };
       // One project can be spelled several ways, which the plain word search cannot match.
-      const wanted=/^project:([a-z]+)$/.exec(q)?.[1];let result;
+      const wanted=/^project:([\p{L}\p{N}]{1,40})$/u.exec(q)?.[1];let result;
       if(wanted){
         const newest=await page(30,0,''),key=JSON.stringify([newest.total,newest.items]);
         if(projectCache?.key!==key||clockNow()-projectCache.at>30000){
@@ -2068,12 +2086,20 @@ function install(options){
     },delay);updateTimer.unref?.();};
     next(20000);
   }
+  // Products made in the Notebook: asked for now and then, and sent only when they changed.
+  let ownVersion=0,ownTimer=null,ownStopped=false;
+  const learnProjects=async()=>{
+    try{const got=await pineLinkRequest('GET','/notebook/api/notebook/products?have='+ownVersion,undefined,20000);
+      if(Array.isArray(got?.items)){setOwnProjects(got.items);ownVersion=Number(got.version)||0;projectCache=null;widget?.refreshProjects();}}catch{}
+    if(!ownStopped){ownTimer=setTimeout(learnProjects,20000);ownTimer.unref?.();}
+  };
+  if(usePineLinkFastPath&&widget){ownTimer=setTimeout(learnProjects,2000);ownTimer.unref?.();}
   const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
     if(name==='nabu.activity')widget.showNabu(String(data?.phase||''),data?.text);
     // Three taps start with two, which opened History. The notebook replaces it.
     if(name==='notebook.open')widget.closeHistory();
   }):null;
-  const close=()=>{if(updater)updater.closed=true;clearTimeout(updateTimer);stopNabu?.();localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
+  const close=()=>{if(updater)updater.closed=true;clearTimeout(updateTimer);ownStopped=true;clearTimeout(ownTimer);stopNabu?.();localAsr?.stop?.();controller.closeHistoryWake();controller.blockers.clear();controller.uiBlocked=false;controller.stop('Pine Box closed.',{keepWanted:true}).catch(()=>{});widget?.destroy();};
   let localAsr=null;
   if(options.localAsr!==false&&app&&typeof app.isReady==='function'&&fs.existsSync(path.join(__dirname,'pinespeak-local-asr.cjs'))){
     try{
@@ -2108,4 +2134,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,projectsIn,entryProjects,install,installerProblem,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,setOwnProjects,projectsIn,entryProjects,install,installerProblem,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

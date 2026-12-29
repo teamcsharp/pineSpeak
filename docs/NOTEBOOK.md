@@ -14,6 +14,12 @@ The pendant needs firmware 1.0.4 for the third press, and only reports it while 
 
 A request is an idea when it contains the word "idea" or follows an "add to idea board" command. Products are recognised by name. Both can be changed on the page, and a correction made by hand is kept.
 
+**Play and folder buttons** are on every entry in the list and under the title of an open page. **Play** plays the original pendant recording. **Folder** opens Explorer on the note and its recording in `\\10.89.1.125\QuickSwap\PineSpeak`, where PineLink's library backup puts them within about a minute. That folder holds the plain words; formatting stays in the notebook. A page that is not there, such as one made by hand, is saved to `Downloads\PineSpeak` first and opened there. Nabu and Live Link keep only words, so their Play button is greyed out. The folder button needs the notebook opened from PineLink.
+
+**Tags** go in the box under the title, separated by commas. To give a tag its own icon, type it and press **Ctrl+V** in that box with a picture, GIF or MP4 on the clipboard (or click the tag's button beside it). A small window opens to move and zoom the square that becomes the icon. GIFs and videos stay animated, for up to 6 seconds. Copying a GIF from a web page keeps only its first frame, so save it and copy the file instead.
+
+A tag with an icon becomes a product: anything said that contains its name is marked with it, in the notebook, in Clipboard History and on the dictation pill, including what was said before. Click the tag's button to change or remove its icon later. A tag named like a built-in product replaces that product's icon. Desktops pick up changes within about 20 seconds.
+
 **Right-click a page**, or several selected pages, for everything that can be done to it:
 
 - **Add to New Notebook** makes a named notebook, listed on the left. Its pages also stay under their days. Add more with **Move or Copy...**; deleting a notebook keeps its pages.
@@ -32,6 +38,10 @@ A request is an idea when it contains the word "idea" or follows an "add to idea
 **Fonts** come from the shared folder `\\10.89.1.125\QuickSwap\Fonts`. Spark reads them and hands them to the window, so every computer sees the same list without installing anything. The list shows each name in its own font; type to find one. The first folder in `font_dirs` (`runtime/config.json`) that has files is used; by default that is `/mnt/gbox/quickswap-fonts`, where the share can be mounted, then Spark's own copy in `~/samples/Fonts`. New fonts appear within about 10 minutes. TTF, OTF and WOFF files are read; WOFF2, EOT and zips are not.
 
 Fonts used on a page are copied into PineSpeak's own data (`data/fonts`), so the page still looks right if the folder is offline. **File > File with fonts** saves the open pages as one web page with fonts and pictures inside, for computers that have neither. Copied text and Markdown carry only the font's name. Some fonts' licences do not allow passing the font on; check before sharing such a file publicly.
+
+After an update, an open notebook reloads itself once your edits are saved and you have not typed for 15 seconds, and returns to the same pages. Opened directly from Spark with a token, it asks you to refresh instead.
+
+Icons are [IBM Carbon](https://github.com/carbon-design-system/carbon) (Apache-2.0), in one colour. Do not add emoji as icons.
 
 Removing a page only hides it. Deleting a recording from the library does not delete its page.
 
@@ -73,6 +83,8 @@ Under `/api/v1/pinespeak`; reading needs `read`, changing needs `write`.
 
 - `GET /notebook/projects`, `/notebook/days`, `/notebook/pages`, `/notebook/pages/{id}`, `/notebook/export` (Markdown); `POST /notebook/pages`, `/notebook/pages/{id}`
 - `POST /notebook/arrange` (`ids`, `copy`, `day`, `parent`, `anchor`, `side`), `/notebook/books`, `/notebook/books/{id}` (`name`, `add`, `drop`, `removed`), `/notebook/dictate` (base64 16 kHz mono 16-bit PCM); `GET /notebook/tags`
+- `GET /notebook/pages/{id}/audio` (pendant recordings), `/notebook/pages/{id}/files`
+- `GET /notebook/products` (`have`), `/notebook/products/{id}/original`; `POST /notebook/products` (`name`, `x`, `y`, `size`, `start`; the body is the picture, GIF or video), `/notebook/products/{id}/delete`
 - `GET /notebook/fonts`, `/notebook/fonts/{id}`; `POST /notebook/packed` (`ids`, `titles`; read) returns a web page with its fonts inside
 - `GET /commands`, `/commands/runs`, `/commands/targets/{id}/tools`; `POST /commands`, `/commands/preview`, `/commands/{id}`, `/commands/{id}/delete`
 - MCP: `pinespeak_search_notebook`, `pinespeak_list_voice_commands`, `pinespeak_list_command_runs` (all read-only)

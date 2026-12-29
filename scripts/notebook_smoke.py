@@ -1,14 +1,17 @@
 """Drive the notebook window in a real browser against a temporary library. Usage: notebook_smoke.py [screenshot.png]"""
+import base64
 import json
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import wave
 from pathlib import Path
 
 import uvicorn
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PageGone, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pinespeak.api import create_app  # noqa: E402
@@ -18,11 +21,15 @@ SAID = ["Add to idea board. A lamp that follows you around the room.", "Fix the 
         "Then make the same change in BoxCutter.", "And add a test for both of them.", "Buy bread on the way home."]
 
 
-def until(check, what):
-    end = time.time() + 8
+def until(check, what, seconds=8):
+    end = time.time() + seconds
     while time.time() < end:
-        if check():
-            return
+        try:
+            if check():
+                return
+        except PageGone as exc:  # asked while the page was reloading
+            if "context was destroyed" not in str(exc):
+                raise
         time.sleep(.05)
     raise AssertionError("Timed out: " + what)
 
@@ -217,12 +224,131 @@ def ribbon(page, context, app):
         page.click("#ribbon >> text=File with fonts")
     alone = context.new_page()
     alone.goto(Path(saved.value.path()).rename(app.state.config.data_dir / "page.html").as_uri())
+    assert alone.locator("[data-tag=todo]").first.evaluate("n => getComputedStyle(n, \"::before\").maskImage").startswith("url(")
     assert alone.evaluate("document.fonts.ready.then(() => [...document.fonts].some(f => f.family.includes('Kitchen 45') && f.status === 'loaded'))")
     alone.close()
     for tab in ("File", "Insert", "Draw", "History", "Review", "View", "Help"):
         page.click(f'#tabs >> text="{tab}"')
         assert page.locator("#ribbon button").count() >= 3
     page.click('#tabs >> text="Home"')
+
+
+def tag_icons(page, folder, shots):
+    """Type a tag, paste a video on it, choose the crop, and see it on what was said."""
+    clips = {}
+    for name, more in (("wide.mp4", ["-pix_fmt", "yuv420p"]), ("small.gif", [])):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=2", *more, str(folder / name)], check=True)
+        clips[name] = base64.b64encode((folder / name).read_bytes()).decode()
+
+    def paste(selector, name, kind):
+        page.locator(selector).evaluate("""(n, [b, name, kind]) => {const d = new DataTransfer();
+          d.items.add(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], name, {type: kind}));
+          n.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true}));}""", [clips[name], name, kind])
+    row = page.locator("#rows .row", has_text="for both of them")
+    row.click()
+    page.locator("#doc .tags").fill("later, Robot Fight")
+    paste("#doc .tags", "wide.mp4", "video/mp4")
+    page.locator("#dialog .stage video").wait_for()
+    assert page.locator("#dialogTitle").inner_text() == "Icon for Robot Fight"
+    until(lambda: page.locator("#dialog button.primary").is_enabled(), "video shown")
+    box = page.locator("#dialog .stage").bounding_box()
+    left = lambda: page.locator("#dialog .stage video").evaluate("n => n.offsetLeft")
+    before = left()
+    page.mouse.move(box["x"] + 140, box["y"] + 140)
+    page.mouse.wheel(0, -300)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 80, box["y"] + 120, steps=4)
+    page.mouse.up()
+    assert left() != before
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-crop.png"))
+    paste("#dialog .stage", "small.gif", "image/gif")  # swap it before saving
+    page.locator("#dialog .stage img").wait_for()
+    paste("#dialog .stage", "wide.mp4", "video/mp4")
+    page.locator("#dialog .stage video").wait_for()
+    until(lambda: page.locator("#dialog button.primary").is_enabled(), "video back")
+    page.click("#dialog button.primary")
+    until(lambda: not page.locator("#dialog").is_visible(), "icon saved", 20)
+    until(lambda: page.locator("#doc .chip img").count() == 1 and page.locator("#doc .chip.none").count() == 1, "chips")
+    until(lambda: row.locator("img[title='Robot Fight']").count() == 1, "row icon")
+    assert row.locator("img").evaluate("n => n.naturalWidth") == 96
+    page.locator("#doc .chip", has_text="Robot Fight").click()  # change it later
+    page.locator("#dialog .stage video").wait_for()
+    page.keyboard.press("Escape")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-tags.png"))
+
+
+def refreshes_itself(browser, port, app):
+    """A window opened by PineLink reloads after an update, but not over someone typing."""
+    context = browser.new_context(viewport={"width": 1400, "height": 860})
+    page = context.new_page()
+    page.set_default_timeout(8000)
+
+    def as_pinelink(route):
+        if route.request.url.endswith("/notebook"):
+            answer = route.fetch()
+            return route.fulfill(response=answer, body=answer.text().replace('name="notebook-api" content=""', 'name="notebook-api" content="/api/v1/pinespeak"'))
+        route.continue_(headers={**route.request.headers, "authorization": "Bearer " + "t" * 20})
+    page.route("**/*", as_pinelink)
+    page.goto(f"http://127.0.0.1:{port}/notebook")
+    rows = page.locator("#rows .row")
+    rows.first.wait_for()
+    until(lambda: rows.count() == 5, "busy day")
+    rows.nth(0).click()
+    rows.nth(1).click(modifiers=["Shift"])
+    open_pages = page.locator("#doc .title").evaluate_all("all => all.map(n => n.value)")
+    page.evaluate("window.before = true")
+    until(lambda: page.evaluate("version") is not None, "version known", 8)
+    app.state.notebook_version = "newer"
+    page.locator("#doc .body").last.click()
+    page.keyboard.press("Control+End")
+    page.keyboard.type(" and one more thing")
+    page.wait_for_timeout(5500)
+    assert page.evaluate("window.before") is True  # still being typed in
+    page.evaluate("typed = 0")
+    until(lambda: page.evaluate("window.before") is None, "reloaded", 12)
+    until(lambda: page.locator("#doc .title").count() == 2, "same pages open")
+    assert page.locator("#doc .title").evaluate_all("all => all.map(n => n.value)")[0] == open_pages[0]
+    assert "and one more thing" in page.locator("#doc").inner_text()
+    page.evaluate("window.before = true")
+    page.wait_for_timeout(4500)
+    assert page.evaluate("window.before") is True  # once is enough
+    # Play and pause a recording, and ask PineLink for its folder.
+    tone = app.state.config.recordings_dir / "tone.wav"
+    with wave.open(str(tone), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(16000)
+        out.writeframes(b"\0\x10\0\xf0" * 24000)
+    size = tone.stat().st_size
+    app.state.store.index({"id": "tone", "device_id": "Clip", "session_id": "20261229125321", "path": str(tone), "digest": "d" * 64, "size": size,
+                           "duration": 3, "metadata": {}}, {"text": "A recorded thought"})
+    asked = []
+    page.route("**/local/folder", lambda r: (asked.append(r.request.post_data_json), r.fulfill(json={"path": "x", "shared": True})))
+    page.reload()
+    row = page.locator("#rows .row", has_text="A recorded thought")
+    page.locator("#views .row", has_text="All requests").click()
+    row.wait_for()
+    row.locator(".do.play").click()
+    until(lambda: page.evaluate("!player.paused && player.currentTime > 0.2"), "playing")
+    assert "on" in row.locator(".do.play").get_attribute("class")
+    row.locator(".do.play").click()
+    until(lambda: page.evaluate("player.paused"), "paused")
+    row.locator(".t").click()
+    row.locator(".do.place").click()
+    until(lambda: len(asked) == 1, "folder from the list")
+    asked.clear()
+    page.locator("#doc .do.play").click()
+    until(lambda: page.evaluate("playing === null"), "played to the end", 8)
+    page.locator("#doc .do.place").click()
+    until(lambda: asked == [{"id": "recording:tone"}], "folder asked for")
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-play.png"))
+    page.locator("#rows .row", has_text="lamp").click()
+    assert page.locator("#doc .do.play").is_disabled()
+    context.close()
+
+
+SHOTS = [a for a in sys.argv[1:] if a.endswith(".png")]
 
 
 def main():
@@ -264,7 +390,7 @@ def main():
             page.click("#connect button")
             rows = page.locator("#rows .row")
             rows.nth(4).wait_for()
-            assert rows.count() == 5 and page.locator("#days .day").count() == 2
+            until(lambda: rows.count() == 5 and page.locator("#days .day").count() == 2, "the newest day")
             clip = lambda: page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n")
 
             def titles():
@@ -272,7 +398,10 @@ def main():
                 page.click("#heads")
                 page.click('#tabs >> text="Home"')
             if "--ribbon" in sys.argv:
+                tag_icons(page, root, shots)
+                page.locator("#rows .row").first.click()
                 ribbon(page, context, app)
+                refreshes_itself(browser, port, app)
                 if shots:
                     page.screenshot(path=shots[0].replace(".png", "-ribbon.png"))
                 browser.close()

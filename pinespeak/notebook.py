@@ -1,17 +1,22 @@
 """Routes for the notebook window: days, pages, voice commands and what they did."""
+import asyncio
 import base64
 import binascii
+import hashlib
 import html
 import json
+import re
+import tempfile
+import uuid
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import HTTPException, Path as RoutePath, Query
-from fastapi.responses import HTMLResponse, Response
+from fastapi import HTTPException, Path as RoutePath, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, commands
+from . import archive, commands, product_icons
 from . import fonts as font_library
 
 _COMMAND_ID = r"^[A-Za-z0-9_-]{1,40}$"
@@ -96,7 +101,10 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir):
+    # Read once at start: open windows reload when Spark has restarted onto a different page.
+    app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
+
     @app.get("/notebook", response_class=HTMLResponse)
     def notebook():
         return HTMLResponse((Path(__file__).parent / "static/notebook.html").read_text(encoding="utf-8"),
@@ -104,13 +112,102 @@ def install(app, base, store, center, read, write, transcribe, fonts):
 
     @app.get(base + "/notebook/projects")
     def products(client=read):
-        return {"items": [{k: p[k] for k in ("id", "name", "icon")} for p in archive.projects()]}
+        return {"items": [{**{k: p[k] for k in ("id", "name", "icon")}, "own": bool(p.get("own")), "crop": p.get("crop")} for p in archive.projects()]}
+
+    @app.get(base + "/notebook/products")
+    def own_products(have: float = 0, client=read):
+        """Products made from tags, for the desktop's dictation pill. `items` is null when nothing changed since `have`."""
+        with store.connection() as db:
+            version = archive.products_changed(db)
+        items = [{"id": p["id"], "name": p["name"], "words": p["pattern"], "icon": p["icon"]} for p in archive.projects() if p.get("own")]
+        return {"version": version, "items": None if version == have else items}
+
+    @app.post(base + "/notebook/products")
+    async def product_save(request: Request, name: str = Query(min_length=1, max_length=64), x: float = Query(ge=0, le=1), y: float = Query(ge=0, le=1),
+                           size: float = Query(gt=0, le=1), start: float = Query(0, ge=0, le=86400), client=write):
+        """The icon for a tag. The body is the picture, GIF or video; without one, the last file is cut again."""
+        name = re.sub(r"\s+", " ", name).strip()
+        pid = product_icons.product_id(name)
+        if not pid:
+            raise HTTPException(422, "Type the tag's name first")
+        products_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=products_dir, prefix="new-", delete=False) as draft:
+            total = 0
+            path = Path(draft.name)
+            try:
+                async for part in request.stream():
+                    total += len(part)
+                    if total > product_icons.MAX_FILE:
+                        raise HTTPException(413, "That file is over 60 MB. Try a shorter clip.")
+                    draft.write(part)
+            except BaseException:
+                draft.close()
+                path.unlink(missing_ok=True)
+                raise
+        try:
+            if total:
+                with path.open("rb") as file:
+                    what = product_icons.kind(file.read(16))
+                source = f"{hashlib.sha1(pid.encode()).hexdigest()[:16]}-{uuid.uuid4().hex[:8]}.{what}"
+                from_file = path
+            else:
+                own = next((p for p in archive.projects() if p["id"] == pid and p.get("source")), None)
+                source = own and own["source"]
+                if not source:
+                    raise HTTPException(422, "Paste a picture, GIF or video first")
+                from_file = products_dir / source
+            size = min(size, 1)
+            crop = {"x": min(x, 1 - size), "y": min(y, 1 - size), "size": size, "start": start}
+            icon = await asyncio.to_thread(product_icons.make, from_file, **crop)
+            if total:
+                path.replace(products_dir / source)
+
+            def keep():
+                with store.connection() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    return archive.save_product(db, name, icon, source, crop)
+            before = next((p["source"] for p in archive._own if p["id"] == pid), None)
+            await asyncio.to_thread(keep)
+            if before and before != source:
+                (products_dir / before).unlink(missing_ok=True)  # the file the replaced icon was cut from
+        except FileNotFoundError:
+            raise HTTPException(404, "The original file is gone. Paste it again.")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc))
+        finally:
+            path.unlink(missing_ok=True)
+        return {"id": pid, "bytes": len(icon)}
+
+    def own_product(pid):
+        found = next((p for p in archive._own if p["id"] == pid), None)
+        if found is None:
+            raise HTTPException(404, "That tag has no icon of its own")
+        return found
+
+    @app.get(base + "/notebook/products/{pid}/original")
+    def product_original(pid: str = RoutePath(max_length=40), client=read):
+        """The file an icon was cut from, to cut it again."""
+        found = own_product(pid)
+        path = products_dir / found["source"]
+        if not path.is_file():
+            raise HTTPException(404, "The original file is gone. Paste it again.")
+        return FileResponse(path, media_type=product_icons.MIME[path.suffix[1:]])
+
+    @app.post(base + "/notebook/products/{pid}/delete")
+    def product_delete(pid: str = RoutePath(max_length=40), client=write):
+        own_product(pid)
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            archive.remove_product(db, pid)
+        return {"id": pid}
 
     @app.get(base + "/notebook/days")
     def days(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
              book: str | None = Query(None, pattern=_BOOK_ID), client=read):
         with store.connection() as db:
-            return archive.days(db, view=view, q=q, project=project, book=book)
+            return {**archive.days(db, view=view, q=q, project=project, book=book), "page": app.state.notebook_version}
 
     @app.get(base + "/notebook/pages")
     def pages(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
@@ -234,6 +331,25 @@ def install(app, base, store, center, read, write, transcribe, fonts):
         if req.page:
             fonts.pack(changed["page"])
         return changed
+
+    @app.get(base + "/notebook/pages/{pid}/audio")
+    def recording(pid: str = RoutePath(pattern=r"^recording:[A-Za-z0-9_-]{1,80}$"), client=read):
+        """The original recording of something said through the pendant."""
+        try:
+            return FileResponse(audio(pid.split(":", 1)[1]), media_type="audio/ogg", content_disposition_type="inline")
+        except KeyError:
+            raise HTTPException(404, "This recording is no longer kept")
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.get(base + "/notebook/pages/{pid}/files")
+    def files(pid: str = RoutePath(pattern=archive.ID), client=read):
+        """Where PineLink can find this entry's note and recording in the shared library."""
+        with store.connection() as db:
+            item = archive.get(db, pid)
+            if item is None:
+                raise HTTPException(404, "Page not found")
+            return {"folder": library_folder, "file": archive.library_file(db, pid), "title": item["title"], "day": item["day"], "audio": item["audio"]}
 
     @app.get(base + "/notebook/pages/{pid}/revisions")
     def revisions(pid: str = RoutePath(pattern=archive.ID), client=read):

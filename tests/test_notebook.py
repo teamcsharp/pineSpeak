@@ -4,10 +4,13 @@ import base64
 import http.client
 import json
 import re
+import shutil
 import socket
 import struct
+import subprocess
 import threading
 import time
+import types
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -359,6 +362,15 @@ def test_routes_scopes_pages_and_command_editing(config):
         assert days["items"] == [] and days["counts"]["removed"] == 1
         c.post(url, json={"removed": False}, headers=writer)
         assert c.get(N + "/pages", params={"day": made["day"], "view": "ideas"}, headers=auth()).json()["total"] == 1
+        seed(app.state.store)
+        heard_file = config.recordings_dir / "a.ogg"
+        heard_file.write_bytes(b"OggS")
+        app.state.worker.media.audio = lambda rid: {"recording1": heard_file}[rid]
+        spoken = N + "/pages/recording:recording1"
+        assert c.get(spoken, headers=auth()).json()["audio"] and not c.get(url, headers=auth()).json()["audio"]
+        assert c.get(spoken + "/audio").status_code == 401 and c.get(spoken + "/audio", headers=auth()).content == b"OggS"
+        assert c.get(N + "/pages/recording:gone/audio", headers=auth()).status_code == 404
+        assert c.get(spoken + "/files", headers=auth()).json()["file"]["key"] == "123_digest"
         assert "## " in c.get(N + "/export", headers=auth()).text and c.get(N + "/pages/note:none", headers=auth()).status_code == 404
         assert c.post(url, json={"unread": True}, headers=writer).json()["unread"]
         move = {"ids": [made["id"]], "day": "2026-01-02"}
@@ -483,6 +495,82 @@ def test_pinelink_serves_the_notebook_to_its_own_window_only():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_folder_button_finds_the_shared_files_or_saves_a_copy(store, tmp_path, monkeypatch):
+    from pinelink import pinelink_service as link
+    seed(store)
+    capture = say(store, "words only", key="nabu_123456789")["id"]
+    with store.connection() as db:
+        files = {pid: archive.library_file(db, pid) for pid in ("recording:recording1", capture, "note:x")}
+    assert files["recording:recording1"]["key"] == "123_digest" and files["note:x"] is None and files[capture]["kind"] == "Captures"
+    share, shown = tmp_path / "library", []
+    for pid, end in (("recording:recording1", ".ogg"), ("recording:recording1", ".txt"), (capture, ".txt")):
+        f = files[pid]
+        place = share / f["kind"] / time.strftime("%Y-%m", time.localtime(f["saved"]))
+        place.mkdir(parents=True, exist_ok=True)
+        (place / (time.strftime("%Y-%m-%d_%H%M%S_", time.localtime(f["saved"])) + f["key"] + end)).write_text("x")
+
+    class Spark:
+        def get(self, route, timeout=0):
+            pid = route.split("/")[3].replace("%3A", ":")
+            return 200, {"folder": str(share), "file": files.get(pid), "title": "My: note?", "day": "2026-12-29", "audio": pid == "recording:late"}
+
+        def fetch(self, method, route, body=None):
+            return 200, b"<p>note</p>", "text/html"
+
+        def get_bytes(self, route, timeout=0):
+            return 200, b"OggS", "audio/ogg"
+    service = types.SimpleNamespace(spark=Spark(), config={}, _show_in_explorer=shown.append, _library_file=link.PineLinkService._library_file)
+    show = lambda pid: link.PineLinkService.show_note_files(service, pid)
+    monkeypatch.setattr(link.Path, "home", lambda: tmp_path)
+    assert show("recording:recording1")[1]["shared"] and shown[-1].suffix == ".ogg"
+    assert show(capture)[1]["shared"] and shown[-1].suffix == ".txt"
+    status, answer = show("recording:late")  # not in the library yet
+    assert status == 200 and not answer["shared"] and shown[-1].name == "Note.html"
+    assert (shown[-1].parent / "Recording.ogg").read_bytes() == b"OggS" and tmp_path in shown[-1].parents
+    assert show("../../x")[0] == 422
+
+
+def clip(folder, name):
+    path = folder / name
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=1"]
+                   + (["-pix_fmt", "yuv420p"] if name.endswith("mp4") else ["-frames:v", "1"] if name.endswith(("png", "jpg")) else []) + [str(path)], check=True)
+    return path.read_bytes()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_tag_with_an_icon_becomes_a_product(config, tmp_path):
+    app = create_app(config, start_worker=False, mount_mcp=False)
+    P, writer = BASE + "/notebook/products", auth("write-test-token")
+    store = app.state.store
+    old = say(store, "They need robot fights with craters")["id"]
+    whole = {"name": "Robot Fight", "x": 0.1, "y": 0.2, "size": 0.5}
+    try:
+        with TestClient(app) as c:
+            assert c.post(P, params=whole, content=clip(tmp_path, "a.gif"), headers=auth()).status_code == 403
+            assert c.post(P, params=whole, content=b"", headers=writer).status_code == 422  # nothing pasted yet
+            for name in ("a.png", "a.jpg", "a.gif", "a.mp4"):
+                made = c.post(P, params=whole, content=clip(tmp_path, name), headers=writer)
+                assert made.status_code == 200, made.text
+                own = c.get(P, headers=auth()).json()
+                icon = base64.b64decode(own["items"][0]["icon"].split(",")[1])
+                assert icon[8:12] == b"WEBP" and (b"ANIM" in icon) == (name in ("a.gif", "a.mp4")), name
+            assert len(list((config.data_dir / "products").iterdir())) == 1  # only the newest original is kept
+            assert c.get(P, params={"have": own["version"]}, headers=auth()).json()["items"] is None
+            assert page(store, old)["projects"] == ["robotfight"]  # what was already said is marked too
+            assert page(store, say(store, "Make the Robot-Fight faster", key="n")["id"])["projects"] == ["robotfight"]
+            assert c.post(P, params={**whole, "size": 0.2}, headers=writer).status_code == 200  # cut again from the kept file
+            shown = [p for p in c.get(BASE + "/notebook/projects", headers=auth()).json()["items"] if p["own"]]
+            assert shown[0]["crop"]["size"] == 0.2 and c.get(P + "/robotfight/original", headers=auth()).headers["content-type"] == "video/mp4"
+            for bad in (b"#EXTM3U\nhttp://x.example/a.ts", b"GIF89a broken", b"\0\0\0\x18ftypmp42" + bytes(50)):
+                assert c.post(P, params=whole, content=bad, headers=writer).status_code == 422
+            assert c.post(P, params={**whole, "name": "!!"}, content=b"x", headers=writer).status_code == 422
+            assert len(list((config.data_dir / "products").iterdir())) == 1
+            assert c.post(P + "/robotfight/delete", headers=writer).status_code == 200
+            assert page(store, old)["projects"] == [] and c.post(P + "/robotfight/delete", headers=writer).status_code == 404
+    finally:
+        archive._own = []
 
 
 def test_connecting_targets_keeps_others_and_hides_keys(tmp_path):

@@ -24,6 +24,8 @@ class Config:
     model: str = "large-v3-turbo"
     language: str = "en"
     max_attempts: int = 4
+    # Where PineLink's library backup keeps each note beside its recording. The folder buttons open it.
+    library_folder: str = r"\\10.89.1.125\QuickSwap\PineSpeak"
     # Fonts for the notebook: the first of these folders that is there is used. The first is
     # \\10.89.1.125\QuickSwap\Fonts mounted read-only; the second is Spark's own copy of it.
     font_dirs: tuple = ("/mnt/gbox/quickswap-fonts", "~/samples/Fonts")

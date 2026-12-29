@@ -573,12 +573,13 @@ class SparkClient:
             except Exception:
                 pass
 
-    def fetch(self, method: str, route: str, body: bytes | None = None, raw_path: bool = False) -> tuple[int, bytes, str]:
+    def fetch(self, method: str, route: str, body: bytes | None = None, raw_path: bool = False,
+              timeout: float = 30) -> tuple[int, bytes, str]:
         """One plain request, with the answer passed on as it came."""
         req = urllib.request.Request(self.base_url + (route if raw_path else self.prefix + route), data=body, method=method,
                                      headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"})
         try:
-            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as resp:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as resp:
                 return resp.status, resp.read(), resp.headers.get("Content-Type") or "application/json"
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read(), exc.headers.get("Content-Type") or "application/json"
@@ -1466,6 +1467,58 @@ class PineLinkService:
         log.info("PineLink now talks to PineSpeak directly")
         return True
 
+    def show_note_files(self, page_id: Any) -> tuple[int, dict[str, Any]]:
+        """Open Explorer on a page's note and recording in the shared library.
+
+        A page that is not there yet, or was made by hand, is first saved to Downloads."""
+        if not re.fullmatch(r"(?:recording|capture|note):[A-Za-z0-9_-]{1,80}", str(page_id or "")):
+            return 422, {"detail": "Unknown page"}
+        route = "/notebook/pages/" + urllib.parse.quote(page_id)
+        st, info = self.spark.get(route + "/files", timeout=8.0)
+        if st != 200:
+            return 502, {"detail": "Spark did not say where this page is kept"}
+        found = self._library_file(self.config.get("backup_dir") or info.get("folder"), info.get("file"))
+        if found:
+            self._show_in_explorer(found)
+            return 200, {"path": str(found), "shared": True}
+        name = re.sub(r"[^\w -]", "", str(info.get("title") or "Page")).strip()[:50] or "Page"
+        folder = Path.home() / "Downloads" / "PineSpeak" / f"{info.get('day')} {name} {page_id.split(':')[1][-6:]}"
+        body = json.dumps({"ids": [page_id]}).encode("utf-8")
+        st, raw, _ = self.spark.fetch("POST", "/notebook/packed", body)
+        if st != 200:
+            return 502, {"detail": "Spark could not hand over this page"}
+        folder.mkdir(parents=True, exist_ok=True)
+        note = folder / "Note.html"
+        note.write_bytes(raw)
+        if info.get("audio"):
+            st, raw, _ = self.spark.get_bytes(route + "/audio", timeout=30.0)
+            if st == 200 and raw:
+                (folder / "Recording.ogg").write_bytes(raw)
+        self._show_in_explorer(note)
+        return 200, {"path": str(note), "shared": False}
+
+    @staticmethod
+    def _library_file(folder: Any, file: Any) -> Path | None:
+        """The entry's files in the shared library: the recording if there is one, else the note."""
+        if not folder or not isinstance(file, dict) or file.get("kind") not in ("Recordings", "Captures"):
+            return None
+        key = re.sub(r"[^A-Za-z0-9_-]", "_", str(file.get("key") or ""))
+        stamp = time.localtime(float(file.get("saved") or 0))
+        base = Path(str(folder)) / file["kind"] / time.strftime("%Y-%m", stamp)
+        name = time.strftime("%Y-%m-%d_%H%M%S_", stamp) + key
+        try:
+            for end in (".ogg", ".txt"):
+                if (base / (name + end)).is_file():
+                    return base / (name + end)
+        except OSError:
+            pass
+        return None
+
+    @staticmethod
+    def _show_in_explorer(path: Path) -> None:
+        if os.name == "nt":
+            subprocess.Popen(f'explorer.exe /select,"{path}"')
+
     def _start_library_backup(self) -> None:
         if self.library_backup is not None:
             t = threading.Thread(target=self.library_backup.run, args=(self._stop,), name="pinelink-library-backup", daemon=True)
@@ -2326,11 +2379,21 @@ def make_handler(service: PineLinkService):
                 raw = raw.replace(b'name="notebook-api" content=""', b'name="notebook-api" content="/notebook/api"')
             else:
                 sub = path[len("/notebook/api"):]
+                if sub == "/local/folder" and method == "POST":
+                    status, answer = service.show_note_files(self._read_json().get("id"))
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
+                    return
                 if not re.match(r"/(?:notebook|commands)(?:/|$)", sub):
                     self._send_raw(404, b'{"detail":"Not found"}')
                     return
-                body = self._read_body(4 * 1024 * 1024) if method == "POST" else None
-                status, raw, kind = service.spark.fetch(method, sub + ("?" + query if query else ""), body)
+                media = sub == "/notebook/products"  # a picture or clip on its way to becoming an icon
+                try:
+                    body = self._read_body((64 if media else 4) * 1024 * 1024) if method == "POST" else None
+                except ValueError:
+                    self._send_raw(413, b'{"detail":"That is too large to send"}')
+                    return
+                more = {"timeout": 200.0} if media else {}
+                status, raw, kind = service.spark.fetch(method, sub + ("?" + query if query else ""), body, **more)
             self._send_raw(status, raw, kind)
 
         def _send_raw(self, status: int, raw: bytes, kind: str = "application/json") -> None:
