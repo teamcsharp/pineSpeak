@@ -32,7 +32,7 @@ The user wears a **ReSpeaker Clip pendant** (`Clip B1FB`) day-to-day across mult
 ```mermaid
 flowchart TB
     subgraph Hardware["Wearable Hardware"]
-        Clip["ReSpeaker Clip B1FB (nRF5340, fw v1.0.3)<br/>BLE MAC F9:6B:1C:0B:81:12<br/>5 GHz Wi-Fi: TacoNet (saved in flash, OFF in IDLE)"]
+        Clip["ReSpeaker Clip B1FB (nRF5340, fw v1.0.4)<br/>BLE MAC F9:6B:1C:0B:81:12<br/>5 GHz Wi-Fi: TacoNet (saved in flash, OFF in IDLE)"]
     end
 
     subgraph Spark["Spark Server — lilspark (ARM64 Linux, 10.89.1.246)"]
@@ -125,7 +125,7 @@ Everything needed to run or reproduce the Spark + Windows + ReSpeaker Clip stack
 
 ## 4. Hardware Realities & Hard-Won Constraints (Do Not Violate!)
 
-### A. ReSpeaker Clip (`Clip B1FB`, MAC `F9:6B:1C:0B:81:12`, Firmware `v1.0.3`)
+### A. ReSpeaker Clip (`Clip B1FB`, MAC `F9:6B:1C:0B:81:12`, Firmware `v1.0.4`)
 1. **Single BLE Bond Only (`CONFIG_BT_MAX_PAIRED=1`, `CONFIG_BT_MAX_CONN=1`):** The Clip can only bond and connect to **one** Bluetooth host at a time. Spark (`lilspark`) is the sole BLE owner via `respeaker.service`. Never open a second BLE connection from another daemon or PC while Spark holds the bond.
    **Two adapters on Spark (2026-12-28):** `hci0` built-in, `hci1` TP-Link UB500. The bond belongs to one adapter address, and bleak's default adapter is random between them, so `client.py` asks BlueZ which adapter holds the bond (`_pinespeak_adapter`). `AT+PAIR=reset` erases every recording on the Clip: never use it to move the bond.
    **Empty last segment (2026-12-28):** a recording stopped on a 3 s boundary lists a zero-byte last file that the Clip never sends. `transfer.py` accepts it when the byte totals match. A sync that makes no progress gets `QUICK_RETRIES` fast tries, then the normal backoff; it once retried every 2.6 s without end and kept the link busy.
@@ -324,5 +324,5 @@ node --test tests/test_live_link.cjs tests/pinespeak-library.test.cjs tests/pine
 - Words claimed by a command must never reach a text box: the worker claims them *before* the transcript is released, and the button link sends an empty final.
 - `scripts/setup_command_targets.py` connects Pine Box and gBox; without `runtime/targets.json` only idea commands act.
 - **Triple press opens the Notebook.** Pendant firmware 1.0.4 reports a double press at once and `triple_click` if a third follows, so double-tap History is as fast as before. Path: `button.triple_tap` in the Clip journal, or Home Assistant `POST /nabu/notebook` → `ExternalDictationRouter.request_notebook` → `/dictations/poll` (active PC only, 5 s) → PineLink `/events` (`notebook.open`) → the tray opens or raises the window, and Pine Box closes History.
-- Firmware 1.0.4 is built in `runtime/firmware-build/triple-press` (package `clip-triple-press-1.0.4-ota.zip`). The Clip still runs 1.0.3 until it is flashed; flash steps are in section 4A.
+- Firmware 1.0.4 is built in `runtime/firmware-build/triple-press` (package `clip-triple-press-1.0.4-ota.zip`). Flashed to the Clip on 2026-12-29; `clip-glyphy-1.0.3-ota.zip` is the version before it.
 - PineVoice (BL606P, Wyoming) cannot do this: its firmware ignores presses after the first until the turn ends.
