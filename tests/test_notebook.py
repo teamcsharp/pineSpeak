@@ -601,6 +601,12 @@ def test_pinelink_serves_the_notebook_to_its_own_window_only():
         assert ask("/notebook/api/notebook/days", Host="evil.example")[0] == 403
         assert ask("/notebook/api/notebook/days", Origin="https://evil.example")[0] == 403
         assert ask("/notebook/api/notebook/days", Sec_Fetch_Site="cross-site")[0] == 403
+        # Going from 127.0.0.1 to localhost is allowed for the empty page, never for what was said.
+        assert ask("/notebook/api/notebook/days", Sec_Fetch_Site="cross-site", Sec_Fetch_Dest="document")[0] == 403
+        assert ask("/notebook", Sec_Fetch_Site="cross-site", Sec_Fetch_Dest="iframe")[0] == 403
+        assert len(service.spark.asked) == count
+        assert ask("/notebook", Sec_Fetch_Site="cross-site", Sec_Fetch_Dest="document")[0] == 200
+        count += 1
         assert ask("/notebook/api/devices")[0] == 404 and len(service.spark.asked) == count
     finally:
         server.shutdown()

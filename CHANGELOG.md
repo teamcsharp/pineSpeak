@@ -14,6 +14,8 @@ Playing a recording slides a media player down over the page: pictures of what t
 
 The Notebook window reopens at the same screen, position and size as when it was closed.
 
+Right-click a word to correct it everywhere and from now on, with the product it stands for and what it means. Tailscale is a product. Dictate takes what the pendant, Nabu and PineVoice hear. Every entry has a trash can, and deleting for good now reaches the QuickSwap backup. The Notebook window opens directly in its place.
+
 Voice commands no longer fail because a system is down or restarting: they wait and are tried again for 24 hours, also across a restart of Spark, and commands recorded out of range run when they arrive. Failed ones can be run again from their page.
 
 ## December 25, 2026 - intermittent Clip presence

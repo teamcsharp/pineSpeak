@@ -90,6 +90,23 @@ class SparkAgentConversationEntity(
         )
         await super().async_will_remove_from_hass()
 
+    @staticmethod
+    def _quiet_result(user_input, chat_log) -> conversation.ConversationResult:
+        """The words were taken as dictation: say nothing."""
+        chat_log.async_add_assistant_content_without_tools(
+            conversation.AssistantContent(
+                agent_id=user_input.agent_id,
+                content="",
+            )
+        )
+        response = intent.IntentResponse(language=user_input.language)
+        response.async_set_speech("")
+        return conversation.ConversationResult(
+            conversation_id=user_input.conversation_id,
+            response=response,
+            continue_conversation=False,
+        )
+
     async def _async_handle_message(
         self,
         user_input: conversation.ConversationInput,
@@ -110,19 +127,10 @@ class SparkAgentConversationEntity(
                         user_input,
                         "Dictation could not reach PineLink.",
                     )
-            chat_log.async_add_assistant_content_without_tools(
-                conversation.AssistantContent(
-                    agent_id=user_input.agent_id,
-                    content="",
-                )
-            )
-            response = intent.IntentResponse(language=user_input.language)
-            response.async_set_speech("")
-            return conversation.ConversationResult(
-                conversation_id=user_input.conversation_id,
-                response=response,
-                continue_conversation=False,
-            )
+            return self._quiet_result(user_input, chat_log)
+        # stt.py has already sent the words; the open Notebook page has them.
+        if nabu is not None and await nabu.async_page_listens():
+            return self._quiet_result(user_input, chat_log)
 
         base_url = self.entry.data[CONF_BASE_URL].rstrip("/")
         api_key = self.entry.data[CONF_API_KEY]

@@ -705,6 +705,19 @@ class NabuDictationController:
                 _LOGGER.debug("Nabu outbox will retry: %s", err)
             await asyncio.sleep(OUTBOX_RETRY_SECONDS)
 
+    async def async_page_listens(self) -> bool:
+        """True while someone dictates into the PineSpeak Notebook. Any doubt means no."""
+        try:
+            token = await self._async_read_token()
+            async with async_get_clientsession(self.hass).get(
+                f"{PINESPEAK_URL}/api/v1/pinespeak/nabu/page",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=1,
+            ) as resp:
+                return resp.status == 200 and (await resp.json()).get("listening") is True
+        except (ClientError, TimeoutError, ValueError):
+            return False
+
     async def async_send_dictation(
         self, text: str, *, dictation_id: str | None = None, inject: bool = True
     ) -> tuple[bool, str | None]:

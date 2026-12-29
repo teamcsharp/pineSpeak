@@ -402,8 +402,14 @@ class Store:
         pattern = re.compile(left_b + re.escape(wrong) + right_b, re.IGNORECASE)
         explicit_case = any(ch.isupper() for ch in right)
 
+        inside = right.lower().find(wrong.lower())
+
         def repl(match):
             matched = match.group(0)
+            if inside >= 0 and len(right) > len(wrong):  # "Box" to "Pine Box": right already, not to be done twice
+                at = match.start() - inside
+                if at >= 0 and text[at:at + len(right)].lower() == right.lower():
+                    return matched
             if explicit_case:
                 return right
             if matched.isupper() and len(matched) > 1:
@@ -644,6 +650,7 @@ class Store:
         result = {"deleted": True, "id": history_id, "kind": kind}
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            file = archive.library_file(db, history_id) if page else None
             row = None
             if kind == "capture":
                 row = db.execute("DELETE FROM capture_history WHERE id=? RETURNING id", (item_id,)).fetchone()
@@ -672,6 +679,8 @@ class Store:
             gone = page and archive.delete(db, history_id)
             if not row and not gone:
                 raise KeyError(history_id)
+            if page and kind != "note":
+                db.execute("INSERT INTO prompt_erased(id,file,erased_at) VALUES(?,?,?)", (history_id, json.dumps(file) if file else None, now))
         if row and kind == "recording":
             result["files_left"] = item_id in self.clean_deleted(data_dir, recordings_dir, item_id)
         return result

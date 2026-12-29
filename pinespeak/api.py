@@ -299,7 +299,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
                      lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
-                     gadgets,device,buttons,screen,watch)
+                     gadgets,device,buttons,screen,watch,nabu.dictate_to_page)
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 
@@ -865,6 +865,11 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         if "write" not in client["scopes"]:
             raise HTTPException(403,"Opening the notebook requires write and device permissions")
         return nabu.request_notebook("nabu")
+
+    @app.get(BASE+"/nabu/page")
+    def nabu_page(client=passive_device):
+        """Is the Notebook taking dictation? Then the speakers do not answer what they hear."""
+        return {"listening":nabu.page_listens}
 
     @app.post(BASE+"/dictations/ingest")
     async def dictations_ingest(req:ExternalDictationIngest,client=device):

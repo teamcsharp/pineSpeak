@@ -36,14 +36,16 @@ A tag with an icon becomes a product: anything said that contains its name is ma
 
 - **Tags** mark a line: Ctrl+1 To Do, Ctrl+2 Important, up to Ctrl+6. Click a To Do box to tick it. **Find Tags** lists every tagged line.
 - **Send Page** opens your email program with the page in it; nothing is sent until you send it.
-- **Dictate** uses this PC's microphone and Spark's speech recognition, and types at the cursor. The audio is not kept. It needs the notebook opened from PineLink.
+- **Dictate** types what you say at the cursor. It takes what the pendant, Nabu and PineVoice hear, whichever is connected: press the pendant's button and speak, or talk to a speaker. The arrow beside it limits it to the pendant, to the speakers, or to this PC's microphone, which is also used when no device is connected. Everything said to a device is still kept as its own request. A voice command is carried out, not typed. While it is on, the speakers do not answer what they hear. PineVoice's words are listed as Nabu's: Home Assistant does not say which speaker heard them.
 - **Sticky Notes** opens a page in a small window. **Draw** opens a drawing pad and adds the drawing as a picture; you cannot draw directly over text.
+
+**Correcting a word:** right-click it on a page and choose **Correct**. Type what it should be, choose the product it stands for (its logo then marks every page that says it), and say in a few words what it is. The word is corrected in everything said before, or only on this page, and in everything said from now on. The speech engine is told to expect it, and the model that writes titles is told what it means. **Review > Correct a word** lists the corrections and can stop one. Shift+right-click opens Edge's own menu with spelling suggestions.
 
 **Fonts** come from the shared folder `\\10.89.1.125\QuickSwap\Fonts`. Spark reads them and hands them to the window, so every computer sees the same list without installing anything. The list shows each name in its own font; type to find one. The first folder in `font_dirs` (`runtime/config.json`) that has files is used; by default that is `/mnt/gbox/quickswap-fonts`, where the share can be mounted, then Spark's own copy in `~/samples/Fonts`. New fonts appear within about 10 minutes. TTF, OTF and WOFF files are read; WOFF2, EOT and zips are not.
 
 Fonts used on a page are copied into PineSpeak's own data (`data/fonts`), so the page still looks right if the folder is offline. **File > File with fonts** saves the open pages as one web page with fonts and pictures inside, for computers that have neither. Copied text and Markdown carry only the font's name. Some fonts' licences do not allow passing the font on; check before sharing such a file publicly.
 
-The window reopens where it was: same screen, position and size, or maximized. PineLink's tray program keeps the place in `%LOCALAPPDATA%\PineLink\notebook-window.txt`, separately on each PC. If that screen is not connected, Edge chooses the place.
+The window reopens where it was: same screen, position and size, or maximized. Edge puts it there itself, because PineLink opens it as `http://localhost:8189/notebook` (Edge loses the place of an app window whose address has dots, such as `127.0.0.1`). As a fallback, PineLink's tray program keeps the place in `%LOCALAPPDATA%\PineLink\notebook-window.txt`, separately on each PC. If that screen is not connected, Edge chooses the place.
 
 After an update, an open notebook reloads itself once your edits are saved and you have not typed for 15 seconds, and returns to the same pages. Opened directly from Spark with a token, it asks you to refresh instead.
 
@@ -57,7 +59,7 @@ Clicking the title of Clipboard History opens the Notebook too.
 - **Middle:** the day or page you are looking at.
 - **Right:** an icon for the pendant, Nabu, PineVoice, Pine Box, PineCam, gBox, speech recognition and PineLink on this PC. Green is connected, yellow is partly working or still looking, a red dot is not connected, grey is not known. Click one for its details, its own log and what can be done: look for the pendant or fetch its recordings, switch Nabu's dictation mode, restart Home Assistant (which holds Nabu's and PineVoice's connections) or restart the Pine Box station. Restarts ask first. PineCam reconnects by itself.
 
-**Deleting:** choose one or more entries (Shift-click for several), keep the mouse over the list and press **Delete**. After you confirm, the notes and their recordings are gone from PineSpeak for good. Spark keeps only an empty marker, so the pendant cannot sync them back. The QuickSwap backup never deletes, so copies already there stay, and so does a recording still on the pendant itself. **Move to Removed instead**, like the page's **Remove** button, only hides a page.
+**Deleting:** click the trash can on an entry or under a page's title, or choose one or more entries (Shift-click for several), keep the mouse over the list and press **Delete**. After you confirm, the notes and their recordings are gone from PineSpeak for good. Spark keeps only an empty marker, so the pendant cannot sync them back. The files in the QuickSwap backup and its database entry go too, as soon as a PC with PineLink can reach that folder.
 
 Spark must be allowed to write to the Clip service's recordings folder (`ReadWritePaths` in `pinespeak.service`) to remove the audio. Until then it says the files are still there, and tries again each time it starts.
 

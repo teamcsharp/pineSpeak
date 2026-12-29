@@ -70,7 +70,8 @@ test('products made from tags are recognised in dictation, and bad ones are igno
     {id:'x y',name:'bad id',words:'x',icon},{id:'remote',name:'r',words:'r',icon:'https://x.example/a.webp'},{id:'broken',name:'b',words:'(',icon}]);
   try{
     assert.deepEqual(projectsIn('The robot-fights need craters, and DocBox too'),['docbox','robotfight']);
-    assert.deepEqual(projectsIn('robots fighting','doc'),[]);
+    assert.deepEqual(projectsIn('robots fighting','doc'),['docbox']);  // a built-in product may be given more words
+    assert.deepEqual(projectsIn('robots fighting'),[]);
     assert.deepEqual(entryProjects({text:'x',tags:['Robot  fight!']}),['robotfight']);
     const code=html.slice(html.indexOf(' const BUILT_IN='),html.indexOf(' const activityProjects='));
     const shown=new Function('PROJECTS',code+'setOwnProjects([{id:"robotfight",name:"Robot Fight",icon:"a"},{id:"docbox",name:"other",icon:"b"}]);const first={...PROJECTS};setOwnProjects([]);return [first,PROJECTS];')({docbox:{name:'DocBox',icon:'z'}});

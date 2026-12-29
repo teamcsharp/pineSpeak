@@ -1,7 +1,8 @@
 """Back up every recording, transcript and capture from Spark to a shared folder.
 
 Spark keeps the working library. This copies it one way: nothing here ever
-deletes from Spark, the Clip or the backup. If the folder is unreachable, new
+deletes from Spark or the Clip, and the backup loses only what someone deleted
+for good in the Notebook, which Spark lists. If the folder is unreachable, new
 items are kept on this PC and moved across when it returns.
 """
 from __future__ import annotations
@@ -31,6 +32,8 @@ CREATE TABLE IF NOT EXISTS versions (
   entry_id TEXT NOT NULL, replaced_at REAL NOT NULL, digest TEXT, text TEXT, audio_file TEXT);
 CREATE TABLE IF NOT EXISTS files (
   path TEXT PRIMARY KEY, entry_id TEXT NOT NULL, sha256 TEXT NOT NULL, on_share INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS erased (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS erase_files (path TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -74,7 +77,9 @@ class LibraryBackup:
         db.row_factory = sqlite3.Row
         try:
             db.executescript(SCHEMA)
+            db.execute("PRAGMA secure_delete=ON")
             try:
+                self._forget_erased(db)
                 complete = True
                 for row in self._fetch(full):
                     complete = self._save(db, row) and complete
@@ -122,6 +127,35 @@ class LibraryBackup:
             if row.get("kind") == "capture":
                 yield row
 
+    def _forget_erased(self, db: sqlite3.Connection) -> None:
+        """Drop what was deleted for good. Its files on the share go when the share can be reached."""
+        while True:
+            last = db.execute("SELECT value FROM state WHERE key='erased'").fetchone()
+            st, got = self.spark.get("/notebook/erased?after=" + (last[0] if last else "0"), timeout=20.0)
+            if st == 404:  # an older Spark
+                return
+            if st != 200 or not isinstance(got.get("items"), list):
+                raise RuntimeError(f"Spark's deleted list is unavailable (HTTP {st})")
+            for item in got["items"]:
+                entry_id, file = str(item["id"]), item.get("file") or {}
+                paths = {r[0] for r in db.execute("SELECT path FROM files WHERE entry_id=? UNION SELECT audio_file FROM versions WHERE entry_id=? "
+                                                  "UNION SELECT audio_file FROM entries WHERE id=? UNION SELECT text_file FROM entries WHERE id=?", (entry_id,) * 4)}
+                if file.get("kind") in ("Recordings", "Captures") and file.get("key"):
+                    stamp = time.localtime(float(file["saved"]))
+                    name = file["kind"] + time.strftime("/%Y-%m/%Y-%m-%d_%H%M%S_", stamp) + re.sub(r"[^A-Za-z0-9_-]", "_", str(file["key"]))
+                    paths |= {name + ".ogg", name + ".txt"}
+                for path in filter(None, paths):
+                    (self.local / path).unlink(missing_ok=True)
+                    db.execute("INSERT OR IGNORE INTO erase_files VALUES(?)", (path,))
+                for table, column in (("files", "entry_id"), ("versions", "entry_id"), ("entries", "id")):
+                    db.execute(f"DELETE FROM {table} WHERE {column}=?", (entry_id,))
+                db.execute("INSERT OR IGNORE INTO erased VALUES(?)", (entry_id,))
+                db.execute("INSERT OR REPLACE INTO state VALUES('erased',?)", (str(int(item["seq"])),))
+                db.execute("INSERT OR REPLACE INTO state VALUES('dirty','1')")
+            db.commit()
+            if len(got["items"]) < 500:
+                return
+
     def _save(self, db: sqlite3.Connection, row: dict[str, Any]) -> bool:
         """Store one entry locally. False means its audio still has to be fetched."""
         recording = row["kind"] == "recording"
@@ -129,6 +163,8 @@ class LibraryBackup:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", raw_id):
             return True
         entry_id = ("recording:" if recording else "capture:") + raw_id
+        if db.execute("SELECT 1 FROM erased WHERE id=?", (entry_id,)).fetchone():
+            return True
         saved = float(row.get("synced_at" if recording else "saved_at") or 0)
         digest = str(row.get("digest") or "") if recording else ""
         text = str(row.get("text") or "")
@@ -186,6 +222,10 @@ class LibraryBackup:
     def _publish(self, db: sqlite3.Connection) -> None:
         # Creates only the last folder, so a missing share is an error, not a new tree.
         self.share.mkdir(exist_ok=True)
+        for (path,) in db.execute("SELECT path FROM erase_files").fetchall():
+            (self.share / path).unlink(missing_ok=True)
+            db.execute("DELETE FROM erase_files WHERE path=?", (path,))
+            db.commit()
         for item in db.execute("SELECT * FROM files WHERE on_share=0").fetchall():
             staged = self.local / item["path"]
             target = self.share / item["path"]
@@ -205,6 +245,7 @@ class LibraryBackup:
                 db.backup(copy)
                 copy.execute("DELETE FROM state")
                 copy.commit()
+                copy.execute("VACUUM")  # leaves nothing of deleted entries in unused space
             finally:
                 copy.close()
             tmp = self.share / (DB_NAME + ".partial")

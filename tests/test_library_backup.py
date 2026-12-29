@@ -14,7 +14,7 @@ spec.loader.exec_module(mod)
 
 class Spark:
     def __init__(self):
-        self.up, self.audio, self.entries, self.captures = True, {}, [], []
+        self.up, self.audio, self.entries, self.captures, self.erased = True, {}, [], [], []
 
     def add(self, rid, text="hello", audio=b"ogg"):
         self.audio[rid] = audio
@@ -24,6 +24,8 @@ class Spark:
 
     def get(self, route, timeout=8):
         if not self.up: return 503, {}
+        if "/erased" in route:
+            return 200, {"items": [e for e in self.erased if e["seq"] > int(route.rsplit("=", 1)[1])]}
         rows = [] if "trash=only" in route else self.captures if route.startswith("/history") else self.entries
         offset = int(route.rsplit("offset=", 1)[1])
         return 200, {"items": rows[offset:offset + 100], "total": len(rows)}
@@ -97,3 +99,24 @@ def test_damaged_audio_is_retried_not_stored(setup):
     spark.audio["r1"] = b"ogg"
     backup.run_once()
     assert len(list((tmp / "share").rglob("*.ogg"))) == 1
+
+
+def test_what_was_deleted_for_good_leaves_the_folder_too(setup):
+    spark, backup, tmp = setup
+    share = tmp / "share/PineSpeak"
+    spark.add("r1", "nuke me", b"one"), spark.add("r2", "keep me", b"two")
+    backup.run_once()
+    assert len(list(share.rglob("*.ogg"))) == 2
+    # Spark keeps an empty marker for the recording, and lists it as deleted.
+    spark.entries[0].update(text="", machine_text=None, audio_available=False, trashed=True)
+    spark.erased = [{"seq": 4, "id": "recording:r1", "file": None}]
+    away = tmp / "away"
+    share.rename(away), (tmp / "share").rmdir()
+    assert backup.run_once()["state"] == "saved_locally"  # the folder is not there yet
+    (tmp / "share").mkdir(), away.rename(share)
+    backup.run_once()
+    assert len(list(share.rglob("*.ogg"))) == 1 and len(list(share.rglob("*.txt"))) == 1
+    assert rows(share / "pinespeak.sqlite3", "SELECT id FROM entries") == [("recording:r2",)]
+    assert b"nuke me" not in (share / "pinespeak.sqlite3").read_bytes()
+    backup._next_full = 0
+    assert backup.run_once()["entries"] == 1  # it does not come back

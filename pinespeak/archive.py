@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS prompt_books (
 CREATE TABLE IF NOT EXISTS prompt_products (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, icon BLOB NOT NULL, source TEXT NOT NULL, crop TEXT NOT NULL,
  updated_at REAL NOT NULL, removed_at REAL);
+CREATE TABLE IF NOT EXISTS prompt_erased (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, file TEXT, erased_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS prompt_book_pages (
  book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
 """
@@ -53,6 +55,7 @@ _IDEA = re.compile(r"\bideas?\b", re.I)
 _NOT_IDEA = re.compile(r"\b(?:no|any|(?:have|has|had|having)n'?t an|not have an)\s+ideas?\b", re.I)
 
 
+_known = []  # words people explained: {word, product, meaning}
 _own = []  # products made from tags, kept in step with prompt_products
 
 
@@ -60,18 +63,51 @@ def projects():
     """The built-in products and those made from tags. A tag's own icon replaces a built-in one of the same name."""
     own = {p["id"]: p for p in _own}
     built_in = [{**p, "icon": own[p["id"]]["icon"], "own": True} if p["id"] in own else p for p in _built_in()]
-    return built_in + [p for i, p in own.items() if i not in {b["id"] for b in built_in}]
+    every = built_in + [p for i, p in own.items() if i not in {b["id"] for b in built_in}]
+    if not any(k["product"] for k in _known):
+        return every
+    out = []
+    for p in every:
+        more = [words(k["word"]) for k in _known if k["product"] == p["id"]]
+        if more:
+            pattern = "|".join([p["pattern"], *more] if p["pattern"] else more)
+            p = {**p, "pattern": pattern, "match": _matcher(pattern), "taught": True}
+        out.append(p)
+    return out
+
+
+def known_words(db):
+    row = db.execute("SELECT value FROM library_metadata WHERE key='known_words'").fetchone()
+    return json.loads(row["value"])["items"] if row else []
+
+
+def know_word(db, word, product, meaning, now):
+    """Keep what a word stands for, or forget it when neither is given, and mark every page again."""
+    items = [k for k in known_words(db) if k["word"].lower() != word.lower()]
+    if product or meaning:
+        items.insert(0, {"word": word, "product": product or None, "meaning": meaning})
+    db.execute("INSERT INTO library_metadata(key,value) VALUES('known_words',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+               (json.dumps({"at": now, "items": items[:200]}),))
+    load_products(db)
+    _mark_again(db, now)
+
+
+def meanings(text):
+    """What the words in this text mean, for the model that writes titles."""
+    return [k["word"] + ": " + k["meaning"] for k in _known if k["meaning"] and k["word"].lower() in text.lower()]
 
 
 def load_products(db):
-    global _own
+    global _own, _known
+    _known = known_words(db)
     _own = [{"id": r["id"], "name": r["name"], "pattern": words(r["name"]), "own": True, "source": r["source"], "crop": json.loads(r["crop"]),
              "icon": "data:image/webp;base64," + base64.b64encode(r["icon"]).decode(), "match": _matcher(words(r["name"]))}
             for r in db.execute("SELECT * FROM prompt_products WHERE removed_at IS NULL ORDER BY name COLLATE NOCASE")]
 
 
 def products_changed(db):
-    return db.execute("SELECT coalesce(max(updated_at),0) FROM prompt_products").fetchone()[0]
+    taught = db.execute("SELECT value FROM library_metadata WHERE key='known_words'").fetchone()
+    return max(db.execute("SELECT coalesce(max(updated_at),0) FROM prompt_products").fetchone()[0], json.loads(taught["value"])["at"] if taught else 0)
 
 
 def save_product(db, name, icon, source, crop):
@@ -471,6 +507,12 @@ def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=Fals
                    (made[i], row["text"], row["text"], row["page"], row["title"], row["spoken_at"], now, now, row["tags"], row["projects"], row["idea"],
                     day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent)))
     return [get(db, i) for i in made.values()]
+
+
+def erased(db, after=0):
+    """Entries deleted for good, so that each PC can take them out of the shared backup too."""
+    return [{"seq": r["seq"], "id": r["id"], "file": json.loads(r["file"]) if r["file"] else None}
+            for r in db.execute("SELECT * FROM prompt_erased WHERE seq>? ORDER BY seq LIMIT 500", (after,))]
 
 
 def clip(db, pid):

@@ -2371,7 +2371,9 @@ def make_handler(service: PineLinkService):
             own = {f"127.0.0.1:{port}", f"localhost:{port}"}
             origin = self.headers.get("Origin")
             if (self.headers.get("Host") not in own or (origin and origin not in {"http://" + h for h in own})
-                    or self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")):
+                    or (self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+                        # The empty page itself may be gone to from its other address.
+                        and not (method == "GET" and path == "/notebook" and self.headers.get("Sec-Fetch-Dest") == "document"))):
                 self._send_raw(403, b'{"detail":"Only the notebook window may use this"}')
                 return
             if not service.spark.is_direct_pinespeak:

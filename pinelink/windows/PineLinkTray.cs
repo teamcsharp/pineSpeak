@@ -117,6 +117,8 @@ namespace PineLinkTrayApp
         [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromRect(ref Box box, uint flags);
         [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+        [DllImport("user32.dll")]
         private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
         [DllImport("user32.dll")]
         private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -212,7 +214,9 @@ namespace PineLinkTrayApp
             catch (UnauthorizedAccessException) { return; }
             var want = new Box { Left = n[0], Top = n[1], Right = n[2], Bottom = n[3] };
             // That screen is not connected now: leave the window where it can be seen.
-            if (MonitorFromRect(ref want, 0) == IntPtr.Zero) return;
+            IntPtr screen = MonitorFromRect(ref want, 0);
+            if (screen == IntPtr.Zero) return;
+            // Edge normally puts it there by itself; this is for when it did not.
             // Edge may still be placing its new window, and a move to a screen with other
             // scaling resizes it, so look again until it stays put.
             for (int i = 0, right = 0; i < 12 && right < 3; i++)
@@ -220,7 +224,7 @@ namespace PineLinkTrayApp
                 Box now;
                 if (!GetWindowRect(window, out now)) return;
                 bool zoomed = IsZoomed(window);
-                if (n[4] == 1 ? zoomed && i > 0 : !zoomed && now.Equals(want)) right++;
+                if (n[4] == 1 ? zoomed && MonitorFromWindow(window, 2) == screen : !zoomed && now.Equals(want)) right++;
                 else
                 {
                     right = 0;
@@ -2183,7 +2187,9 @@ namespace PineLinkTrayApp
                     IntPtr window = NotebookWindow.Find();
                     if (window == IntPtr.Zero)
                     {
-                        string url = PineApi.BaseUrl + "/notebook";
+                        // Edge reopens an app window where it was, but loses the place when the address
+                        // has dots in it, as 127.0.0.1 does.
+                        string url = PineApi.BaseUrl.Replace("//127.0.0.1", "//localhost") + "/notebook";
                         try { Process.Start(new ProcessStartInfo("msedge.exe", "--app=" + url) { UseShellExecute = true }); }
                         catch { OpenUrl(url); return; }
                         for (int i = 0; i < 100 && window == IntPtr.Zero; i++)

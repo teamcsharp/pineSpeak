@@ -52,7 +52,16 @@ class ExternalDictationRouter:
         self._notebook: dict[str, Any] | None = None
         self._notebook_seen: deque[str] = deque(maxlen=64)
         self._close_history_at = 0.0
+        self._page_until = 0.0  # the Notebook is taking dictation until then
         self._load_persisted_mode()
+
+    def dictate_to_page(self, on: bool) -> None:
+        """The Notebook takes what the speakers hear. It says so again every few seconds."""
+        self._page_until = time.monotonic() + 12 if on else 0.0
+
+    @property
+    def page_listens(self) -> bool:
+        return time.monotonic() < self._page_until
 
     def note_activity(self, phase: str, turn: int = 0) -> dict[str, Any]:
         """Record a step of a dictation. A late step of a finished turn is ignored."""
@@ -308,6 +317,9 @@ class ExternalDictationRouter:
             if command:  # Spark carries it out; the bubble says so instead of "inserted"
                 inject = False
                 self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": "command", "at": now}
+            elif inject and self.page_listens:  # the page puts the words in; typing them too would double them
+                inject = False
+                self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": "inserted", "at": now}
             item_id = None
             target_pc = self.active_pc_name
             if inject:

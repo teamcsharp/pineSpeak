@@ -34,6 +34,7 @@ const PROJECTS=Object.freeze([
   ['btok','(?:b|be|bee)[\\s-]?(?:tok|tock|talk)|box[\\s-]?talk'],['mangakit','mang[ao][\\s-]?kit'],['fbox','(?:f|eff)[\\s-]?box'],
   ['powersave','powersave'],['powerlink','powerlink'],['powerbackup','powerbackup'],['hypercursor','hyper[\\s-]?cursor'],
   ['vsnip','v[\\s-]?snip'],['bandcart','band[\\s-]?cart'],
+  ['tailscale','tail[\\s-]?scales?|tell?e?[\\s-]?s(?:cale|kel)'],
   // Ordinary words: only a tag selects these.
   ['chosen',null],['monk',null],['orchestra',null]
 ].map(([id,words])=>Object.freeze({id,pattern:words&&new RegExp('(?<![\\p{L}\\p{N}])(?:'+words+')(?![\\p{L}\\p{N}])','iu')})));
@@ -42,8 +43,8 @@ let ownProjects=[];
 function setOwnProjects(items){
   const list=[];
   for(const item of Array.isArray(items)?items.slice(0,300):[]){
-    if(!item||typeof item.id!=='string'||!/^[\p{L}\p{N}]{1,40}$/u.test(item.id)||typeof item.name!=='string'||typeof item.words!=='string'||item.words.length>400
-      ||typeof item.icon!=='string'||!/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(item.icon))continue;
+    if(!item||typeof item.id!=='string'||!/^[\p{L}\p{N}]{1,40}$/u.test(item.id)||typeof item.name!=='string'||typeof item.words!=='string'||item.words.length>4000
+      ||typeof item.icon!=='string'||!/^data:image\/(?:webp|png);base64,[A-Za-z0-9+/]+=*$/.test(item.icon))continue;
     let pattern;try{pattern=new RegExp('(?<![\\p{L}\\p{N}])(?:'+item.words+')(?![\\p{L}\\p{N}])','iu');}catch{continue;}
     list.push(Object.freeze({id:item.id,name:item.name.slice(0,64),icon:item.icon,pattern}));
   }
@@ -52,7 +53,8 @@ function setOwnProjects(items){
 const allProjects=()=>[...PROJECTS,...ownProjects.filter(own=>!PROJECTS.some(({id})=>id===own.id))];
 function projectsIn(...texts){
   const text=texts.filter(value=>typeof value==='string').join('\n');
-  return allProjects().filter(project=>project.pattern?.test(text)).map(project=>project.id);
+  // A built-in product may have been given more words in the Notebook.
+  return allProjects().filter(project=>project.pattern?.test(text)||ownProjects.some(own=>own.id===project.id&&own.pattern.test(text))).map(project=>project.id);
 }
 function entryProjects(item){
   const tags=(Array.isArray(item?.tags)?item.tags:[]).filter(tag=>typeof tag==='string'),plain=tags.map(tag=>tag.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'').slice(0,40));

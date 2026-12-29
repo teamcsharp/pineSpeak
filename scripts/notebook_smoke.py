@@ -325,7 +325,7 @@ def deleting(page):
         page.screenshot(path=SHOTS[0].replace(".png", "-delete.png"))
     page.keyboard.press("Enter")
     until(lambda: not dialog.is_visible() and names() == keep, "deleted for good")
-    assert "Deleted 3 notes" in page.locator("#say").inner_text()
+    until(lambda: "Deleted 3 notes" in page.locator("#say").inner_text(), "said so")
     assert page.evaluate("async () => (await api('/notebook/pages?q=Gone')).items.length + (await api('/notebook/pages?view=removed&q=Gone')).items.length") == 0
 
 
@@ -454,6 +454,67 @@ def pendant_screen(page, folder, shots):
     page.click('#tabs >> text="Home"')
 
 
+def words_and_devices(page, app):
+    """Correct a word with the right mouse button, dictate through the devices, and delete with the trash can."""
+    store, say, rows = app.state.store, page.locator("#say"), page.locator("#rows .row")
+
+    def heard(key, text):
+        store.save_capture(key, "nabu", [(key, text)], complete=True, started_at=time.time())
+    heard("nabu_w1", "So the TelSkel page shows errors")
+    heard("nabu_w2", "And telskel needs a new button")
+    page.evaluate("load()")
+    rows.filter(has_text="So the TelSkel").click()
+    spot = page.evaluate("""() => {const n = document.createTreeWalker($('doc').querySelector('.body'), 4).nextNode(), r = document.createRange();
+        r.setStart(n, 9); r.setEnd(n, 11); const b = r.getBoundingClientRect(); return [b.x, b.y + b.height / 2];}""")
+    page.mouse.click(*spot, button="right")
+    until(lambda: page.locator("#menu").is_visible(), "the page's menu")
+    first = page.locator("#menu button").first
+    assert "TelSkel" in first.inner_text(), first.inner_text()
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-wordmenu.png"))
+    first.click()
+    box = page.locator("#dialog")
+    until(lambda: "2 pages" in box.inner_text(), "counted")
+    box.locator("input").nth(1).fill("Tailscale")
+    assert box.locator("select").input_value() == "tailscale"
+    box.locator("input").nth(2).fill("Private network that links my computers")
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-correct.png"))
+    box.locator("button.primary").click()
+    until(lambda: "corrected" in say.inner_text(), "corrected")
+    assert "Tailscale" in page.locator("#doc .body").inner_text() and page.locator("#doc .meta img[alt=Tailscale]").count() == 1
+    assert rows.filter(has_text="And Tailscale needs").count() == 1
+    # Dictate: what a connected device hears lands at the cursor, once.
+    page.route("**/notebook/devices", lambda r: r.fulfill(json={"items": [
+        {"id": d, "name": n, "state": s, "summary": "", "facts": [], "actions": []} for d, n, s in
+        (("pendant", "Pendant", "on"), ("nabu", "Nabu", "on"), ("pinevoice", "PineVoice", "off"))]}))
+    page.locator("#dictate").click()
+    until(lambda: page.locator(".hearing").is_visible(), "listening")
+    assert "Nabu" in page.locator(".hearing").inner_text() and "PineVoice" not in page.locator(".hearing").inner_text()
+    heard("nabu_w3", "This came from the speaker.")
+    body = page.locator("#doc .body")
+    until(lambda: "errors This came from the speaker." in body.inner_text(), "the speaker's words")
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-hearing.png"))
+    page.wait_for_timeout(2500)
+    assert body.inner_text().count("This came from the speaker.") == 1
+    page.locator(".hearing button").click()
+    assert page.locator(".hearing").count() == 0 and page.locator("#dictate").get_attribute("aria-pressed") == "false"
+    until(lambda: page.evaluate("!drafts.size"), "saved")
+    # The trash can on a row deletes just that entry, after asking.
+    page.evaluate("load()")
+    row = rows.filter(has_text="And Tailscale needs")
+    row.hover()
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-trash.png"))
+    row.locator(".do.trash").click()
+    until(box.is_visible, "asked first")
+    assert "And Tailscale needs" in box.inner_text() and "So the" not in box.inner_text()
+    page.keyboard.press("Enter")
+    until(lambda: row.count() == 0, "deleted")
+    assert rows.filter(has_text="So the Tailscale").count() == 1
+
+
 def refreshes_itself(browser, port, app):
     """A window opened by PineLink reloads after an update, but not over someone typing."""
     context = browser.new_context(viewport={"width": 1400, "height": 860})
@@ -553,6 +614,7 @@ def refreshes_itself(browser, port, app):
         page.screenshot(path=SHOTS[0].replace(".png", "-play.png"))
     page.locator("#rows .row", has_text="lamp").click()
     assert page.locator("#doc .do.play").is_disabled()
+    words_and_devices(page, app)
     context.close()
 
 

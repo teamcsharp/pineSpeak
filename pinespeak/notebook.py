@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import archive, commands, devices, product_icons
+from . import words as spoken
 from . import fonts as font_library
 from .live_link import LiveError
 from .pendant_screen import FRAME, MAX_FRAMES, NotNow
@@ -138,12 +139,32 @@ class VoiceCommand(BaseModel):
     enabled: bool = True
 
 
+class Correction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    wrong: str = Field(min_length=1, max_length=80)
+    right: str = Field(min_length=1, max_length=80)
+    everywhere: bool = True
+    page: str | None = Field(default=None, pattern=archive.ID)
+    product: str | None = Field(default=None, max_length=40)
+    meaning: str = Field(default="", max_length=80)
+
+
+class Dictating(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    on: bool
+
+
+class Forget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    wrong: str = Field(min_length=1, max_length=80)
+
+
 class Words(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -161,7 +182,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         """Products made from tags, for the desktop's dictation pill. `items` is null when nothing changed since `have`."""
         with store.connection() as db:
             version = archive.products_changed(db)
-        items = [{"id": p["id"], "name": p["name"], "words": p["pattern"], "icon": p["icon"]} for p in archive.projects() if p.get("own")]
+        items = [{"id": p["id"], "name": p["name"], "words": p["pattern"], "icon": p["icon"]} for p in archive.projects() if p.get("own") or p.get("taught")]
         return {"version": version, "items": None if version == have else items}
 
     @app.post(base + "/notebook/products")
@@ -466,6 +487,39 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             done["deleted"].append(pid)
             done["files_left"] += bool(gone.get("files_left"))
         return done
+
+    @app.get(base + "/notebook/erased")
+    def erased(after: int = Query(0, ge=0), client=read):
+        with store.connection() as db:
+            return {"items": archive.erased(db, after)}
+
+    @app.post(base + "/notebook/dictating")
+    def dictating(req: Dictating, client=write):
+        dictate_to_page(req.on)
+        return {"on": req.on}
+
+    @app.get(base + "/notebook/words")
+    def corrections(client=read):
+        return {"items": spoken.listing(store)}
+
+    @app.get(base + "/notebook/words/count")
+    def word_count(word: str = Query(max_length=80), client=read):
+        return {"pages": spoken.count(store, word)}
+
+    @app.post(base + "/notebook/words")
+    def correct_word(req: Correction, client=write):
+        """Correct a word heard wrong: in what was said, and from now on."""
+        if not req.everywhere and not req.page:
+            raise HTTPException(422, "Choose a page first")
+        try:
+            return {"changed": spoken.correct(store, req.wrong, req.right, req.everywhere, req.page, req.product, req.meaning, client["name"])}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
+    @app.post(base + "/notebook/words/forget")
+    def forget_word(req: Forget, client=write):
+        spoken.forget(store, req.wrong)
+        return {"items": spoken.listing(store)}
 
     @app.post(base + "/notebook/arrange")
     def arrange(req: Arrange, client=write):
