@@ -96,7 +96,7 @@ const filter=()=>({view,q,project:$('product').value,book});
 function keep(list){for(const i of list)items.set(i.id,i);return list.map(i=>i.id);}
 async function loadKids(d){kids.set(d,keep((await api('/notebook/pages'+query({...filter(),day:d,limit:2000,order:$('sort').value==='oldest'?'oldest':'newest'}))).items));}
 async function loadList(){const my=++epoch,sort=$('sort').value,r=await api('/notebook/pages'+query({...filter(),day,order:sort==='oldest'?'oldest':'newest',limit:day?2000:500}));if(my!==epoch)return;fetched=keep(r.items);drawList();}
-async function load(){const r=await api('/notebook/days'+query(filter()));changed=r.changed;dayRows=r.items;books=r.books;if(book&&!books.some(b=>b.id===book)){book=null;return load();}for(const d of [...open])if(!dayRows.some(x=>x.day===d))open.delete(d);if(day&&!dayRows.some(x=>x.day===day))day=null;await Promise.all([loadList(),...[...open].map(loadKids)]);drawViews(r.counts);drawDays();}
+async function load(){const r=await api('/notebook/days'+query(filter()));changed=r.changed;dayRows=r.items;books=r.books||[];if(book&&!books.some(b=>b.id===book)){book=null;return load();}for(const d of [...open])if(!dayRows.some(x=>x.day===d))open.delete(d);if(day&&!dayRows.some(x=>x.day===day))day=null;await Promise.all([loadList(),...[...open].map(loadKids)]);drawViews(r.counts);drawDays();}
 
 // ---- choosing pages: click, Ctrl+click, Shift+click, arrows
 function visible(where){return where==='days'?[...$('days').querySelectorAll('.row[data-id]')].map(n=>n.dataset.id):listed;}
@@ -150,7 +150,7 @@ async function copy(text,html){
  say('Copied '+order.length+(order.length===1?' request':' requests'));}
 // ---- what can be done to entries, from the right-click menu, the keyboard and the ribbon
 let held=null;
-const byPlace=(a,b)=>a.day<b.day?-1:a.day>b.day?1:a.place-b.place;
+const byPlace=(a,b)=>a.day<b.day?-1:a.day>b.day?1:(a.place??a.spoken_at)-(b.place??b.spoken_at);
 const chosen=()=>[...selected].map(id=>items.get(id)).filter(Boolean).sort(byPlace);
 const pageBelow=()=>$('sort').value==='oldest'?'later':'earlier',above=()=>$('sort').value==='oldest'?'earlier':'later';
 const below=i=>({day:i.day,parent:i.parent,anchor:i.id,side:pageBelow()});
