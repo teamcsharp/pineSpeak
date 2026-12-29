@@ -12,6 +12,8 @@ One press also shows the pendant's status, as always. Two presses open Clipboard
 - **Right:** the page. Click and type to edit; it saves by itself. Earlier wording is under **Versions**.
 - **Shift-click** selects a run of requests and **Ctrl-click** adds one. They open together, oldest first. **Copy text**, **Copy formatted** and **Copy Markdown** take all of them; **View > Titles** hides the headings; **File > Save as page** makes one new page and leaves the originals alone.
 
+**Titles** are written for you, a few seconds after a request arrives, by a small model on Spark's own Ollama (`title_model` in `runtime/config.json`; empty turns it off). Nothing leaves Spark. Type your own title and it stays; clear it to get the written one back. When you change a page's words, its title follows once you stop editing. Notes of under four words keep their own words as title.
+
 A request is an idea when it contains the word "idea" or follows an "add to idea board" command. Products are recognised by name. Both can be changed on the page, and a correction made by hand is kept.
 
 **Play and folder buttons** are on every entry in the list and under the title of an open page. **Play** plays the original pendant recording. **Folder** opens Explorer on the note and its recording in `\\10.89.1.125\QuickSwap\PineSpeak`, where PineLink's library backup puts them within about a minute. That folder holds the plain words; formatting stays in the notebook. A page that is not there, such as one made by hand, is saved to `Downloads\PineSpeak` first and opened there. Nabu and Live Link keep only words, so their Play button is greyed out. The folder button needs the notebook opened from PineLink.

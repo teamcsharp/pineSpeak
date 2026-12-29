@@ -47,7 +47,8 @@ REVISION_SECONDS = 600
 DAY = "coalesce(filed_day,date(spoken_at,'unixepoch','localtime'))"
 PLACE = "coalesce(place,spoken_at)"
 LEVELS = 2  # subpages, and subpages of those
-_ADDED = {"filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0"}
+_ADDED = {"filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
+          "auto_title": "TEXT", "titled_for": "TEXT"}  # a written title, and the words it was written for
 _IDEA = re.compile(r"\bideas?\b", re.I)
 _NOT_IDEA = re.compile(r"\b(?:no|any|(?:have|has|had|having)n'?t an|not have an)\s+ideas?\b", re.I)
 
@@ -197,7 +198,7 @@ def _where(view="all", q="", project=None, day=None, book=None):
                 "requests": ["idea=0", "projects='[]'", "run.id IS NULL"]}.get(view, [])
     for word in q.split():
         term = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
-        clauses.append("(text LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR original LIKE ? ESCAPE '\\')")
+        clauses.append("(text LIKE ? ESCAPE '\\' OR coalesce(title,auto_title) LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR original LIKE ? ESCAPE '\\')")
         args += [term] * 4
     if project:
         clauses.append("EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?)")
@@ -225,7 +226,7 @@ def _view(row):
     from .store import Store
     title = Store.recording_title(item["text"], "x", "x").rsplit(" \u00b7 ", 1)[0]
     names = json.loads(item["projects"])
-    return {"id": item["id"], "source": item["source"], "title": item["title"] or title, "own_title": item["title"],
+    return {"id": item["id"], "source": item["source"], "title": item["title"] or item["auto_title"] or title, "own_title": item["title"],
             "text": item["text"], "page": item["page"], "original": item["original"], "spoken_at": item["spoken_at"],
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,

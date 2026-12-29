@@ -8,6 +8,8 @@ The notebook window has a right-click menu for pages (named notebooks, cut/copy/
 
 Pendant firmware 1.0.5: one press opens the Notebook, and what one and three presses do is chosen in the Notebook. The screen's animations can be replaced with your own GIFs and videos, drawn in characters, and an idle animation plays every 15 minutes. Watch mode (three presses) keeps only what follows a watched word, then scrolls its results over the pendant.
 
+Every request gets a short written title, made in the background by a small model on Spark.
+
 Voice commands no longer fail because a system is down or restarting: they wait and are tried again for 24 hours, also across a restart of Spark, and commands recorded out of range run when they arrive. Failed ones can be run again from their page.
 
 ## December 25, 2026 - intermittent Clip presence

@@ -12,6 +12,9 @@ class Config:
     clients_file: Path
     clip_url: str = "http://127.0.0.1:5000"
     whisper_url: str = "http://127.0.0.1:8178"
+    # Writes the notebook's titles. An empty model turns that off.
+    ollama_url: str = "http://127.0.0.1:11434"
+    title_model: str = "gemma4:e2b"
     # Decides whether a computer asking for its PineLink key is signed in to Pine Box.
     pinebox_url: str = "http://127.0.0.1:8096"
     public_url: str = "http://10.89.1.246:8179"

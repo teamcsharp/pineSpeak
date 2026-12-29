@@ -17,6 +17,7 @@ from .session_reference import validate_override
 from .worker import Worker,DeviceUnavailable,DeviceDeleteError
 from .live_link import LiveLink,LiveError
 from .watch import WatchMode
+from .titles import Titles
 from .button_link import ButtonLink
 from .nabu_dictation import ExternalDictationRouter
 from .extraction import LatestExtraction, ExtractionError
@@ -235,6 +236,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             # Imports are deliberately explicit during install, avoiding repeated startup scans.
             worker.task=asyncio.create_task(worker.run())
             screen.kick()
+            titles.start()
         try:
             if mcp:
                 async with mcp.session_manager.run():
@@ -242,6 +244,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             else:
                 yield
         finally:
+            await titles.close()
             await screen.close()
             await extraction.close()
             await button.close()
@@ -289,6 +292,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
 
     gadgets=Devices(store,worker,nabu,worker.commands,config)
     screen=PendantScreen(store,config.data_dir/"pendant_screen",config.clip_url)
+    titles=Titles(store,config.ollama_url,config.title_model)
     watch=WatchMode(store,live,worker,screen,config.data_dir/"watch")
     buttons=PendantButtons(store,nabu,worker.commands,gadgets,watch)
     button.on_press=buttons.pressed
