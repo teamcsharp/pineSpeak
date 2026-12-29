@@ -473,6 +473,18 @@ def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=Fals
     return [get(db, i) for i in made.values()]
 
 
+def clip(db, pid):
+    """{near: the PC in use, by: the computer that transcribed it, model}. Unknown ones are None."""
+    kind, raw = pid.split(":", 1)
+    session = db.execute("SELECT session_id,model FROM recordings WHERE id=?", (raw,)).fetchone() if kind == "recording" else None
+    trace = db.execute("SELECT client_name,asr_winner FROM dictation_traces WHERE session_id=?", (session["session_id"] if session else raw,)).fetchone()
+    near = (trace["client_name"] or "").rsplit("@", 1)[-1].strip() or None if trace else None
+    model = (trace and trace["asr_winner"]) or (session and session["model"]) or None
+    # PCs race Spark with their own model; the one in use is asked first.
+    local = bool(model) and model.startswith("handy/")
+    return {"near": near, "by": (near or "a PC") if local else "Spark" if model or kind == "capture" else None, "model": model}
+
+
 def library_file(db, pid):
     """What the library backup calls this entry's files, or None for a page made by hand."""
     kind, raw = pid.split(":", 1)

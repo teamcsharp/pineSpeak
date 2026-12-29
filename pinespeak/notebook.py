@@ -513,6 +513,12 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 
+    @app.get(base + "/notebook/pages/{pid}/clip")
+    def clip(pid: str = RoutePath(pattern=r"^(?:recording|capture):[A-Za-z0-9_-]{1,80}$"), client=read):
+        """Which computer the person was at, and which one turned the recording into words."""
+        with store.connection() as db:
+            return archive.clip(db, pid)
+
     @app.get(base + "/notebook/pages/{pid}/files")
     def files(pid: str = RoutePath(pattern=archive.ID), client=read):
         """Where PineLink can find this entry's note and recording in the shared library."""

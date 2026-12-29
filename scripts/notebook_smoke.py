@@ -1,4 +1,5 @@
 """Drive the notebook window in a real browser against a temporary library. Usage: notebook_smoke.py [screenshot.png]"""
+import math
 import base64
 import json
 import re
@@ -492,10 +493,14 @@ def refreshes_itself(browser, port, app):
     tone = app.state.config.recordings_dir / "tone.wav"
     with wave.open(str(tone), "wb") as out:
         out.setnchannels(1), out.setsampwidth(2), out.setframerate(16000)
-        out.writeframes(b"\0\x10\0\xf0" * 24000)
+        # Harmonics that swell and fade, about where a voice is.
+        out.writeframes(b"".join(int(2600 * (1 + math.sin(n / 1600)) * sum(math.sin(n * k * .0589) / k for k in range(1, 22))).to_bytes(2, "little", signed=True)
+                                 for n in range(48000)))
     size = tone.stat().st_size
     app.state.store.index({"id": "tone", "device_id": "Clip", "session_id": "20261229125321", "path": str(tone), "digest": "d" * 64, "size": size,
                            "duration": 3, "metadata": {}}, {"text": "A recorded thought"})
+    app.state.store.index({"id": "tone2", "device_id": "Clip", "session_id": "20261229125200", "path": str(tone), "digest": "e" * 64, "size": size,
+                           "duration": 3, "metadata": {}}, {"text": "Idea for DocBox, a recorded shelf that is long enough to need more room than the player has for one title"})
     asked = []
     page.route("**/local/folder", lambda r: (asked.append(r.request.post_data_json), r.fulfill(json={"path": "x", "shared": True})))
     page.reload()
@@ -511,8 +516,37 @@ def refreshes_itself(browser, port, app):
     row.locator(".do.place").click()
     until(lambda: len(asked) == 1, "folder from the list")
     asked.clear()
+    # The player slides down over the page, and closing it slides it away.
+    deck = page.locator("#deck")
+    assert deck.is_visible() and "A recorded thought" in deck.locator(".name").inner_text()
+    until(lambda: "Pendant" in deck.locator(".facts").inner_text(), "where it was said")
     page.locator("#doc .do.play").click()
-    until(lambda: page.evaluate("playing === null"), "played to the end", 8)
+    until(lambda: page.evaluate("!player.paused && meter.level() > 0.05"), "the meter moves")
+    assert deck.locator(".main").get_attribute("aria-label") == "Pause"
+    page.wait_for_timeout(500)
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-deck.png"))
+    until(lambda: page.evaluate("player.paused && player.currentTime === 0"), "played to the end", 8)
+    assert deck.is_visible() and deck.locator(".main").get_attribute("aria-label") == "Play"
+    deck.locator(".main").click()
+    until(lambda: page.evaluate("!player.paused"), "played again")
+    # Next goes to the recording below, with a picture for each thing it is about.
+    ahead = "next" if deck.locator("[aria-label='Next recording']").is_enabled() else "prev"
+    deck.locator(f"[aria-label='{'Next' if ahead == 'next' else 'Previous'} recording']").click()
+    until(lambda: page.evaluate("playing === 'recording:tone2' && !player.paused"), "the next recording")
+    assert "Idea" in deck.locator(".kind").text_content() and "DocBox" in deck.locator(".kind").text_content()
+    assert deck.locator(".reel > span").count() == 3
+    until(lambda: "translateX" in (deck.locator(".reel").get_attribute("style") or ""), "the pictures take turns")
+    page.wait_for_timeout(250)
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-deck2.png"))
+    page.set_viewport_size({"width": 900, "height": 700})
+    page.wait_for_timeout(200)
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-deck3.png"))
+    page.set_viewport_size({"width": 1400, "height": 860})
+    deck.locator(".shut").click()
+    until(lambda: page.evaluate("playing === null") and not deck.is_visible(), "player closed")
     page.locator("#doc .do.place").click()
     until(lambda: asked == [{"id": "recording:tone"}], "folder asked for")
     if SHOTS:

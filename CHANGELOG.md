@@ -10,6 +10,8 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 Every request gets a short written title, made in the background by a small model on Spark.
 
+Playing a recording slides a media player down over the page: pictures of what the recording is about, its title, when and on which device it was said, which computer transcribed it, previous / play / next, a sound meter and a position slider.
+
 Voice commands no longer fail because a system is down or restarting: they wait and are tried again for 24 hours, also across a restart of Spark, and commands recorded out of range run when they arrive. Failed ones can be run again from their page.
 
 ## December 25, 2026 - intermittent Clip presence

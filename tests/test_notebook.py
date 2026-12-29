@@ -835,3 +835,21 @@ def test_status_bar_reports_devices_activity_and_controls(config, tmp_path, monk
         assert c.get(BASE + "/notebook/activity", params={"after": new["cursor"]}, headers=auth()).json()["items"] == []
         assert c.get(BASE + "/notebook/activity", headers={}).status_code == 401
         assert c.get(D + "/pendant/log", headers=auth()).status_code == 200 and c.get(D + "/nothing/log", headers=auth()).status_code == 404
+
+
+def test_the_player_is_told_which_computers_heard_and_transcribed_a_clip(tmp_path, store):
+    from pinespeak import archive
+    for rid, session in (("clip1", "s1"), ("clip2", "s2"), ("clip3", "s3")):
+        store.index({"id": rid, "device_id": "Clip", "session_id": session, "path": str(tmp_path / rid), "digest": rid, "size": 1,
+                     "duration": 1, "metadata": {}}, {"text": "words " + rid})
+    with store.connection() as db:
+        for session, winner in (("s1", "handy/parakeet-tdt-0.6b-v3-int8"), ("s2", "gpu-large-v3-turbo")):
+            db.execute("DELETE FROM dictation_traces WHERE session_id=?", (session,))
+            need = {r["name"]: 0 if "INT" in r["type"].upper() or "REAL" in r["type"].upper() else "x"
+                    for r in db.execute("PRAGMA table_info(dictation_traces)") if r["notnull"] and r["dflt_value"] is None and not r["pk"]}
+            row = {**need, "session_id": session, "client_name": "PineBox@DESK", "asr_winner": winner}
+            db.execute(f"INSERT INTO dictation_traces({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+        assert archive.clip(db, "recording:clip1") == {"near": "DESK", "by": "DESK", "model": "handy/parakeet-tdt-0.6b-v3-int8"}
+        assert archive.clip(db, "recording:clip2")["by"] == "Spark"
+        assert archive.clip(db, "recording:clip3")["near"] is None
+        assert archive.clip(db, "capture:none")["by"] == "Spark"
