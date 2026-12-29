@@ -154,6 +154,7 @@ def test_button_pause_requests_one_guarded_stop_and_remains_armed(tmp_path):
             data.update(silence_stop_supported=True,audio_activity=audio or None,session_id=SID)
             return httpx.Response(200,json=data)
         await link.client.aclose();link.client=httpx.AsyncClient(base_url='http://fixture',transport=httpx.MockTransport(transport))
+        link.EARLY_SILENCE=0
         try:
             start=await link.start('pinebox','computer-one-instance',.02)
             assert not stops
@@ -252,6 +253,7 @@ def test_disable_revokes_inflight_silence_stop_and_suppresses_late_event(tmp_pat
             data.update(silence_stop_supported=True,audio_activity=audio or None,session_id=SID)
             return httpx.Response(200,json=data)
         await link.client.aclose();link.client=httpx.AsyncClient(base_url='http://fixture',transport=httpx.MockTransport(transport))
+        link.EARLY_SILENCE=0
         try:
             start=await link.start('pinebox','computer-one-instance',.02)
             journal.state='RECORDING';journal.add('recording.started');await link.poll(link.current)
@@ -280,5 +282,56 @@ def test_start_consumed_stop_unconsumed_reset_retains_stop_proof(tmp_path):
             kinds=[e['event'] for e in page['items']]
             assert kinds.index('recording.stopped')<kinds.index('watch.reset')<kinds.index('transcript.final')
             assert 'recording.started' not in kinds and page['retained_segments']==[SID]
+        finally:await link.close();await live.close()
+    asyncio.run(run())
+
+
+def test_a_first_word_gets_longer_before_silence_ends_it(tmp_path):
+    async def run():
+        link,live,journal,store=await fixture(tmp_path)
+        original=journal.__call__;stops=[];audio={}
+        async def transport(request):
+            if request.method=='POST':
+                if request.url.path.endswith('/revoke'):return httpx.Response(200,json={'ok':True})
+                stops.append(json.loads(request.content));return httpx.Response(200,json={'ok':True,'session_id':SID})
+            data=(await original(request)).json()
+            data.update(silence_stop_supported=True,audio_activity=audio or None,session_id=SID)
+            return httpx.Response(200,json=data)
+        await link.client.aclose();link.client=httpx.AsyncClient(base_url='http://fixture',transport=httpx.MockTransport(transport))
+        try:
+            await link.start('pinebox','computer-one-instance',1.5)
+            journal.state='RECORDING';journal.add('recording.started');await link.poll(link.current)
+            item=link.current['pending'][SID];now=time.time()
+            def heard(began,quiet):
+                item['started_at']=time.time()-began
+                audio.update(session_id=SID,connection_epoch=1,voice_seen=True,observed_at=time.time(),quiet_since=time.time()-quiet)
+            heard(3,2);await link.poll(link.current);assert not stops      # one second of sound, two of quiet
+            heard(10,2);await link.poll(link.current);assert len(stops)==1 # a real dictation ends as before
+        finally:await link.close();await live.close()
+    asyncio.run(run())
+
+
+def test_a_lost_stop_does_not_leave_a_recording_open(tmp_path):
+    async def run():
+        link,live,journal,store=await fixture(tmp_path)
+        try:
+            await link.start('pinebox','computer-one-instance')
+            journal.state='RECORDING';journal.add('recording.started');await link.poll(link.current)
+            journal.add('recording.started',SID2);await link.poll(link.current)
+            pending=link.current['pending'];assert pending[SID]['stopped'] and not pending[SID2]['stopped']
+            journal.state='IDLE';await link.poll(link.current);assert not pending[SID2]['stopped']
+            pending[SID2]['idle_since']-=3;await link.poll(link.current);assert pending[SID2]['stopped']
+        finally:await link.close();await live.close()
+    asyncio.run(run())
+
+
+def test_a_noise_is_never_typed(tmp_path):
+    async def run():
+        link,live,journal,store=await fixture(tmp_path)
+        try:
+            start=await link.start('pinebox','computer-one-instance')
+            journal.add('recording.started');journal.add('recording.stopped');await link.poll(link.current)
+            complete(store,text='*clap*');await link.poll(link.current)
+            assert [e['payload']['text'] for e in finals(link,start['id'])]==['']
         finally:await link.close();await live.close()
     asyncio.run(run())

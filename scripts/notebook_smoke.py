@@ -690,6 +690,43 @@ def coming_home(page, store, shots):
         db.execute("DELETE FROM jobs")
 
 
+def failed_captures(page, store, shots):
+    """The dot lists stray captures by kind, to look over, keep or delete at once."""
+    rows, dot, bar, now = page.locator("#rows .row"), page.locator("#failed"), page.locator("#failbar"), time.time()
+    for n, words in enumerate(["Thank you.", "Okay.", "*clap*", ".", "Hmm.", "Thank you.", "So in the..."]):
+        store.save_capture(f"f{n}", "nabu", [("s", words)], started_at=now - 5 * 86400 + n)
+    until(lambda: dot.is_visible() and "Show 7 probably" in dot.get_attribute("title"), "counted")
+    title, had = page.locator("#listTitle").inner_text(), rows.count()
+    dot.click()
+    until(lambda: rows.count() == 7 and page.locator("#listTitle").inner_text() == "Failed captures", "listed")
+    assert [t for t in page.locator("#rows .group .t").all_inner_texts()] == ["Silence (1)", "Noises (1)", "One word (2)", "Two words (2)", "Cut off (1)"]
+    if shots:
+        rows.first.hover()
+        page.screenshot(path=shots[0].replace(".png", "-failed.png"))
+    # One is meant; it is kept, and one kind is left out.
+    rows.filter(has_text="Hmm.").hover()
+    rows.filter(has_text="Hmm.").get_by_label("Keep this one").click()
+    until(lambda: rows.count() == 6, "kept")
+    bar.get_by_text("Two words 2").click()
+    until(lambda: rows.count() == 4 and "Delete all 4" in bar.inner_text(), "left out")
+    page.get_by_label("Delete these 1: Noises").click()
+    page.click("#dialog .danger")
+    until(lambda: rows.count() == 3, "noises gone")
+    bar.locator(".danger").click()
+    assert "Delete 3 notes?" in page.locator("#dialog").inner_text() and "So in the..." in page.locator("#dialog").inner_text()
+    page.click("#dialog .danger")
+    until(lambda: rows.count() == 0 and "Deleted 3 notes" in page.locator("#say").inner_text(), "gone at once")
+    bar.get_by_text("Two words 2").click()
+    until(lambda: rows.count() == 2, "listed again")
+    dot.click()
+    until(lambda: page.locator("#listTitle").inner_text() == title and rows.count() == had and not bar.is_visible(), "back to the list")
+    with store.connection() as db:
+        assert db.execute("SELECT count(*) FROM prompts WHERE id LIKE 'capture:f%'").fetchone()[0] == 3
+    page.evaluate("api('/notebook/delete',{ids:['capture:f0','capture:f4','capture:f5']}).then(load)")
+    until(lambda: "No failed" in (dot.get_attribute("title") or ""), "none left")
+    page.evaluate("done.length=0;turns()")
+
+
 def turns_back(page, shots):
     """Undo and redo, by button and key, across pages and for more than words."""
     undo, redo, rows, body = page.locator("#undo"), page.locator("#redo"), page.locator("#rows .row"), page.locator("#doc .body")
@@ -924,6 +961,7 @@ def main():
             if "--ribbon" in sys.argv:
                 coming_home(page, store, shots)
                 if "--undo" in sys.argv:
+                    failed_captures(page, store, shots)
                     turns_back(page, shots)
                     browser.close()
                     server.should_exit = True
@@ -1047,7 +1085,7 @@ def main():
             page.set_viewport_size({"width": 1400, "height": 860})
             until(lambda: arrows.count() == 0, "everything fits again")
             tops = page.locator(".listhead > :visible").evaluate_all("all => all.map(n => n.getBoundingClientRect()).map(r => (r.top + r.bottom) / 2)")
-            assert len(tops) == 4 and max(tops) - min(tops) < 3, tops  # one row
+            assert len(tops) == 5 and max(tops) - min(tops) < 3, tops  # one row
             page.click("#productBy")
             tiles = page.locator("#pop.tiles button")
             assert tiles.count() == page.locator("#product option").count() and tiles.locator("img").count() == tiles.count() - 1

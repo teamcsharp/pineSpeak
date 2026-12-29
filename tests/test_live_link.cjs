@@ -2429,3 +2429,17 @@ test('the Clipboard History title opens the Notebook and closes History',async()
     await assert.rejects(handlers['pinespeak:activity-notebook']({sender:{},senderFrame:{}}));
   }finally{widget.destroy?.();}
 });
+
+test('closing the bar over a recording keeps liveSpeak wanted, turning it off when armed does not',async()=>{
+  for(const [state,wanted]of [['listening',true],['transcribing',true],['armed',false]]){
+    const f=installedHistoryHarness(),stops=[];
+    try{
+      await f.controller.start('live');
+      f.controller.post=async(route,body)=>{if(/\/stop$/.test(route))stops.push(body);return {};};
+      Object.assign(f.controller,{enabled:true,mode:'button',state,lease:'a'.repeat(32)});
+      f.controller.emit();f.handlers['pinespeak:activity-stop'](f.event());
+      await new Promise(done=>setImmediate(done));
+      assert.deepEqual(stops,[wanted?{keep_wanted:true}:{}],state);
+    }finally{f.controller.destroy();}
+  }
+});

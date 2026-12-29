@@ -1851,7 +1851,8 @@ function install(options){
     getScreen:()=>typeof options.getScreen==='function'?options.getScreen():options.screen,
     ipcMain,getStatus:()=>controller.status(),
     onStop:()=>controller.finish(),
-    onDismiss:()=>controller.stop('PineSpeak operation stopped.'),
+    // Closing the bar over a recording puts only that one away; liveSpeak arms again by itself.
+    onDismiss:()=>controller.stop('PineSpeak operation stopped.',{keepWanted:controller.mode==='button'&&!['armed','waiting','ready','starting'].includes(controller.state)}),
     onHistoryOpen:value=>controller.setUiBlocked(value,'activity-history'),
     onEnableLiveLink:async(current,signal)=>{
       current();

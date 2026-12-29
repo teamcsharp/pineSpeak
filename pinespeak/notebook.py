@@ -28,7 +28,7 @@ from .store import StoreConflict
 _COMMAND_ID = r"^[A-Za-z0-9_-]{1,40}$"
 _BOOK_ID = r"^[0-9a-f]{32}$"
 _PAGE_LIMIT = 3_000_000  # pictures are kept inside the page; PineLink passes on up to 4 MB
-View = Literal["all", "ideas", "projects", "requests", "commands", "removed", "board"]
+View = Literal["all", "ideas", "projects", "requests", "commands", "removed", "board", "failed"]
 
 
 class NewPage(BaseModel):
@@ -71,6 +71,7 @@ class PageChange(BaseModel):
     idea: bool = False
     removed: bool = False
     unread: bool = False
+    whole: bool = False  # short, but not a failed capture
 
 
 class Arrange(BaseModel):
@@ -309,7 +310,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     def export(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
                format: Literal["md", "json"] = "md", client=read):
         with store.connection() as db:
-            items = archive.listing(db, -1, 0, "oldest", view=view, q=q, project=project)["items"]
+            items = archive.listing(db, -1, 0, "oldest", view=view, q=q, project=project, failures=True)["items"]
         body = archive.markdown(items) if format == "md" else json.dumps(items, ensure_ascii=False, indent=1)
         return Response(body, media_type="text/markdown" if format == "md" else "application/json",
                         headers={"Content-Disposition": f'attachment; filename="pinespeak-{view}.{format}"'})

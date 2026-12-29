@@ -1,0 +1,48 @@
+"""Captures that are probably not anything someone meant to say: silence, noises, a stray word."""
+import re
+from functools import lru_cache
+
+KINDS = ("silence", "sound", "one", "two", "cut", "repeat")
+LONGEST = 400  # letters; anything longer was said on purpose
+_MARKED = re.compile(r"\*[^*]{1,60}\*|\[[^\]]{1,60}\]|\([^)]{1,60}\)")
+_WORD = re.compile(r"[^\W_]+(?:['\u2019-][^\W_]+)*")
+_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]")  # words are not set apart in these
+
+
+@lru_cache(maxsize=20000)
+def kind(text):
+    """Which kind of failed capture this is, or None for something that was said."""
+    text = (text or "").strip()
+    if len(text) > LONGEST or _NO_SPACES.search(text) or "://" in text:
+        return None
+    said = [w.lower() for w in _WORD.findall(_MARKED.sub(" ", text))]
+    if not said:
+        return "sound" if _WORD.search(text) else "silence"
+    if len(said) <= 2:
+        return "one" if len(set(said)) == 1 and len(said) == 1 else "two"
+    if len(set(said)) == 1 or len(set(said)) == 2 and len(said) >= 6:
+        return "repeat"
+    if len(said) <= 6 and re.search(r"(?:\.\.+|\u2026|-|\u2014)$", text):
+        return "cut"
+    return None
+
+
+# What the transcriber writes when nobody spoke.
+_NOBODY = {"you", "thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching", "thank you for watching", "bye", "bye bye"}
+
+
+def sure(text):
+    """Clearly nothing anyone meant to say: these leave the other lists without being asked.
+    Two words or a cut-off line can be meant ("buy bread"), so they stay until reviewed."""
+    return kind(text) in ("silence", "sound", "repeat") or " ".join(_WORD.findall((text or "").lower())) in _NOBODY
+
+
+def use(db):
+    db.create_function("failed_sure", 1, lambda text: int(sure(text)), deterministic=True)
+    db.create_function("failed_kind", 1, kind, deterministic=True)
+
+
+# Never what someone wrote, changed, tagged, filed or kept, nor an idea or a command.
+WHERE = ["length(text)<=%d" % LONGEST, "failed_kind(text) IS NOT NULL", "whole=0", "board=0", "source!='note'", "page IS NULL", "title IS NULL", "tags='[]'",
+         "idea=0", "awaiting_idea=0", "projects_set=0", "parent IS NULL", "filed_day IS NULL", "place IS NULL", "run.id IS NULL", "NOT EXISTS(SELECT 1 FROM prompt_files f WHERE f.page=prompts.id)",
+         "NOT EXISTS(SELECT 1 FROM prompt_book_pages b WHERE b.prompt_id=prompts.id)", "NOT EXISTS(SELECT 1 FROM prompts c WHERE c.parent=prompts.id AND c.removed_at IS NULL)"]

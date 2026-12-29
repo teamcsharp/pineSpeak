@@ -15,6 +15,7 @@ import time
 import uuid
 from collections import deque
 import httpx
+from . import failed
 from .live_link import LiveError
 
 
@@ -31,6 +32,10 @@ class ButtonLink:
     MAX_EVENT_WAIT_SECONDS = 5
     ROUTING_EVENTS = {"recording.started", "recording.stopped", "recording.paused", "recording.resumed",
                       "processing", "capture.pending", "recording.failed", "recording.silence", "transcript.final", "history.requested"}
+
+    IDLE_SECONDS = 2.0  # idle this long without a stop: the stop was lost
+    EARLY_SECONDS = 3.0  # less said than this may only be a noise or a first word
+    EARLY_SILENCE = 3.0
 
     def __init__(self, worker, live):
         self.worker = worker
@@ -688,7 +693,11 @@ class ButtonLink:
                 or any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
                        for value in (observed, quiet))
                 or observed < item["started_at"] or not 0 <= now - observed <= .8
-                or quiet < item["started_at"] or now - quiet < s["silence_seconds"]):
+                or quiet < item["started_at"]):
+            return
+        # A click or a first word is not yet a dictation: give it longer before ending it.
+        needed = s["silence_seconds"] if quiet - item["started_at"] >= self.EARLY_SECONDS else max(s["silence_seconds"], self.EARLY_SILENCE)
+        if now - quiet < needed:
             return
         if self.worker.operation.locked():
             return
@@ -702,7 +711,7 @@ class ButtonLink:
                 s["last_stop_not_after"] = not_after
                 response = await self.client.post("/api/button-events/stop-on-silence", json={
                     "boot_id": s["boot_id"], "connection_epoch": s["connection_epoch"],
-                    "session_id": sid, "silence_seconds": s["silence_seconds"],
+                    "session_id": sid, "silence_seconds": needed,
                     "lease_id": s["id"], "not_after": not_after}, timeout=7)
                 data = response.json()
                 if response.is_error or data.get("ok") is not True or data.get("session_id") != sid:
@@ -717,6 +726,34 @@ class ButtonLink:
                 # on the next poll; do not invent a completed transcript here.
             except Exception:
                 item["stop_retry_at"] = time.time() + 1
+
+    def stopped(self, s, sid, item, at):
+        item["stopped"] = True
+        item["stopped_at"] = at
+        self.emit(s, "recording.stopped", {"segment_id": sid, "session_id": sid, "stopped_at": at})
+        self.emit(s, "processing", {"segment_id": sid, "session_id": sid})
+        if hasattr(self.worker.store, "trace_upsert"):
+            self.worker.store.trace_upsert(sid, recording_stopped_at=at, sync_queued_at=time.time(), status="syncing")
+        # Fast path: sync this exact session_id directly at top priority
+        # instead of paginating all 100+ sessions over BLE first.
+        if hasattr(self.worker, "queue_sync"):
+            self.worker.queue_sync(sid, priority=10)
+        else:
+            self.worker.next_poll = 0
+            self.worker.store.enqueue("discover", "discover:physical-stop:" + sid, priority=10)
+
+    def missed_stops(self, s, snapshot):
+        """A stop can get lost on the way. The pendant records one thing at a time, so a
+        recording is over once it has been idle for a moment, or has begun another."""
+        open_ones = [(sid, item) for sid, item in s["pending"].items() if not item["stopped"] and not item.get("continuity")]
+        idle, now = snapshot.get("state") in ("IDLE", "WIFI_SYNC"), time.time()
+        for n, (sid, item) in enumerate(open_ones):
+            if idle:
+                item.setdefault("idle_since", now)
+            else:
+                item.pop("idle_since", None)
+            if n < len(open_ones) - 1 or idle and now - item["idle_since"] >= self.IDLE_SECONDS:
+                self.stopped(s, sid, item, now)
 
     async def poll(self, s):
         self.expire()
@@ -802,19 +839,7 @@ class ButtonLink:
             elif sid in s["pending"]:
                 item = s["pending"][sid]
                 if kind == "recording.stopped" and not item["stopped"]:
-                    item["stopped"] = True
-                    item["stopped_at"] = at
-                    self.emit(s, "recording.stopped", {"segment_id": sid, "session_id": sid, "stopped_at": at})
-                    self.emit(s, "processing", {"segment_id": sid, "session_id": sid})
-                    if hasattr(self.worker.store, "trace_upsert"):
-                        self.worker.store.trace_upsert(sid, recording_stopped_at=at, sync_queued_at=time.time(), status="syncing")
-                    # Fast path: sync this exact session_id directly at top priority
-                    # instead of paginating all 100+ sessions over BLE first.
-                    if hasattr(self.worker, "queue_sync"):
-                        self.worker.queue_sync(sid, priority=10)
-                    else:
-                        self.worker.next_poll = 0
-                        self.worker.store.enqueue("discover", "discover:physical-stop:" + sid, priority=10)
+                    self.stopped(s, sid, item, at)
                 elif kind in ("recording.paused", "recording.resumed"):
                     self.emit(s, kind, {"segment_id": sid, "session_id": sid})
         # Consume the contiguous owned-epoch prefix before a reconnect reset.
@@ -827,6 +852,8 @@ class ButtonLink:
                 self.wait(s, "observation_gap")
             self.refresh_state(s)
             return
+        if not connection_lost:
+            self.missed_stops(s, snapshot)
         await self.stop_on_silence(s, snapshot)
         self.expire()
         if s["closed"]:
@@ -888,6 +915,8 @@ class ButtonLink:
                      "text": text.strip()}
             commands = getattr(self.worker, "commands", None)
             command = commands.held("recording:" + rid) if commands else None
+            if failed.kind(text) in ("silence", "sound"):
+                final["text"] = ""  # a noise is never typed
             if command:
                 # Spark is carrying these words out; the PC must not type or copy them.
                 final["text"], final["command"] = "", command

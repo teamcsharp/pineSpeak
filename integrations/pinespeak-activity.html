@@ -1219,14 +1219,16 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    host.setAttribute('aria-label',mode.textContent+': '+message[0]+'. '+message[1]+(historyWarning?' '+historyWarningText:'')+(snapshot.queued_chars?' Earlier words are held; use Copy held words in the microphone menu.':''));
    const listening=!physical&&!nabu&&snapshot.enabled&&['listening','delivered'].includes(snapshot.state)&&!snapshot.finishing;
    const canCancelFinish=stopPending&&stopWasRecording&&Boolean(snapshot.finishing||snapshot.state==='transcribing');
-   const stopLabel=historyOpen?'Close PineSpeak window':nabu?'Hide this message':notice?'Dismiss notice':physical?'Turn off Live Link':snapshot.finishing||snapshot.state==='transcribing'?'Stop processing':
+   const busy=physical&&!['armed','waiting','ready','starting','disabled'].includes(String(snapshot.state));
+   const stopLabel=historyOpen?'Close PineSpeak window':nabu?'Hide this message':notice?'Dismiss notice':busy?'Close this. Live Link stays on':physical?'Turn off Live Link':snapshot.finishing||snapshot.state==='transcribing'?'Stop processing':
      stopPending&&stopWasRecording?'Finishing transcription':listening?'Stop recording and transcribe':
      Number(snapshot.queued_chars)>0?'Stop operation and clear held words':'Stop operation';
    stop.setAttribute('aria-label',stopLabel);
-   stop.title=historyOpen?'Close PineSpeak window. Live Link and recording stay unchanged.':nabu?'Hide this message. Your dictation continues.':notice?'Dismiss notice. Live Link stays on.':physical?'Turn off Live Link. This does not stop a recording on the Clip.':stopLabel;
+   stop.title=historyOpen?'Close PineSpeak window. Live Link and recording stay unchanged.':nabu?'Hide this message. Your dictation continues.':notice?'Dismiss notice. Live Link stays on.':busy?'Close this. Live Link stays on, and the recording is kept.':physical?'Turn off Live Link. This does not stop a recording on the Clip.':stopLabel;
    historyClose.title='Close PineSpeak window. Live Link and recording stay unchanged.';
    if(historyOpen)stop.setAttribute('aria-description','Dismiss history and the activity bar. Live Link stays armed; recording is not stopped.');
    else if(notice)stop.setAttribute('aria-description','Hides this message. Live Link stays armed.');
+   else if(busy)stop.setAttribute('aria-description','Puts this recording away. Live Link stays armed.');
    else if(physical)stop.setAttribute('aria-description','Press the Clip button to stop a recording; this only turns off the computer link.');
    else if(Number(snapshot.queued_chars)>0)stop.setAttribute('aria-description','Clear pending words and close activity. Saved history is kept.');
    else stop.removeAttribute('aria-description');

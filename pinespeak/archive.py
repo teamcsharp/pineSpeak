@@ -15,7 +15,7 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import board, references
+from . import board, failed, references
 from .commands import initialize as initialize_commands, idea_lead
 from .product_icons import product_id, words
 
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS prompt_book_pages (
  book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
 """
 ID = r"^(?:recording|capture|note):[A-Za-z0-9_-]{1,80}$"
-VIEWS = ("all", "ideas", "projects", "requests", "commands", "removed", "board")
+VIEWS = ("all", "ideas", "projects", "requests", "commands", "removed", "board", "failed")
 FOLLOW_UP_SECONDS = 300
 REVISION_SECONDS = 600
 # Where a page is filed: the day and time it was said, unless it was moved by hand.
@@ -51,6 +51,7 @@ DAY = "coalesce(filed_day,date(spoken_at,'unixepoch','localtime'))"
 PLACE = "coalesce(place,spoken_at)"
 LEVELS = 2  # subpages, and subpages of those
 _ADDED = {"filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
+          "whole": "INTEGER NOT NULL DEFAULT 0",  # short, but meant: never a failed capture
           "board": "INTEGER NOT NULL DEFAULT 0",  # put on the Quick Board
           "auto_title": "TEXT", "titled_for": "TEXT"}  # a written title, and the words it was written for
 _IDEA = re.compile(r"\bideas?\b", re.I)
@@ -230,10 +231,13 @@ def follows_idea(db, spoken_at):
     return bool(row and row["awaiting_idea"])
 
 
-def _where(view="all", q="", project=None, day=None, book=None):
+def _where(view="all", q="", project=None, day=None, book=None, failures=False):
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
     clauses += {"ideas": ["idea=1"], "projects": ["projects!='[]'"], "commands": ["run.id IS NOT NULL"],
-                "requests": ["idea=0", "projects='[]'", "run.id IS NULL", "board=0"], "board": ["board=1"]}.get(view, [])
+                "requests": ["idea=0", "projects='[]'", "run.id IS NULL", "board=0"], "board": ["board=1"], "failed": failed.WHERE}.get(view, [])
+    # Clear noises have a list of their own. Searching still finds them everywhere.
+    if not failures and not q.strip() and view not in ("failed", "removed", "board"):
+        clauses.append("NOT (" + " AND ".join(["failed_sure(text)", *failed.WHERE]) + ")")
     for word in q.split():
         term = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
         clauses.append("(text LIKE ? ESCAPE '\\' OR coalesce(title,auto_title) LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR original LIKE ? ESCAPE '\\')")
@@ -272,13 +276,14 @@ def _view(row):
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
-            "board": bool(item["board"]), "files": json.loads(item["files"]),
+            "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]),
             "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"],
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
 
 
 def listing(db, limit=500, offset=0, order="newest", **where):
+    failed.use(db)
     sql, args = _where(**where)
     way = "ASC" if order == "oldest" else "DESC"
     total = db.execute("SELECT count(*)" + sql, args).fetchone()[0]
@@ -287,6 +292,7 @@ def listing(db, limit=500, offset=0, order="newest", **where):
 
 
 def days(db, **where):
+    failed.use(db)
     sql, args = _where(**where)
     rows = db.execute("SELECT " + DAY + " AS day,count(*) AS count,sum(idea) AS ideas" + sql + " GROUP BY day ORDER BY day DESC", args)
     items = [dict(r) for r in rows]
@@ -328,7 +334,7 @@ def save_book(db, bid=None, name=None, add=(), drop=(), removed=None):
 def marked_lines(db):
     """Every line carrying a To Do, Important or other tag, newest first."""
     found = []
-    for row in db.execute(_COLUMNS + _where()[0] + f" AND page LIKE '%data-tag=%' ORDER BY {DAY} DESC,{PLACE} DESC", ()):
+    for row in db.execute(_COLUMNS + _where(failures=True)[0] + f" AND page LIKE '%data-tag=%' ORDER BY {DAY} DESC,{PLACE} DESC", ()):
         item = _view(row)
         for m in _MARKED.finditer(item["page"]):
             text = plain(m[4])
@@ -338,7 +344,7 @@ def marked_lines(db):
 
 
 def get(db, pid):
-    return _view(db.execute(_COLUMNS + _where("all")[0].replace("removed_at IS NULL", "prompts.id=?"), (pid,)).fetchone())
+    return _view(db.execute(_COLUMNS + _where("all", failures=True)[0].replace("removed_at IS NULL", "prompts.id=?"), (pid,)).fetchone())
 
 
 def create(db, page, title=None, tags=(), idea=False, board=False, empty=False):
@@ -394,6 +400,8 @@ def update(db, pid, changes, actor):
         sets["idea"] = 1
     if "unread" in changes:
         sets["unread"] = int(bool(changes["unread"]))
+    if "whole" in changes:
+        sets["whole"] = int(bool(changes["whole"]))
     if "removed" in changes:
         sets["removed_at"] = now if changes["removed"] else None
     table = {"recording": "recordings", "capture": "capture_history"}.get(kind)

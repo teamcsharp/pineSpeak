@@ -183,6 +183,10 @@ class ButtonEvents:
                 self.error("invalid_state_event")
                 return
             sid = self.session(event.get("session"))
+            if state in ("RECORDING", "PAUSED") and not sid and self.active:
+                # Just after a start the pendant says it records, but not yet what.
+                # Forgetting the recording here would lose its stop.
+                return
             old_state, old_sid = self.state, self.session_id
             self.state, self.session_id = state, sid
             if state == "STREAMING":
@@ -378,6 +382,8 @@ class ButtonEvents:
                 data = result.get("data")
                 if isinstance(data, dict) and data.get("state") in self.STATES:
                     state, sid = data["state"], self.session(data.get("session"))
+                    if state in ("RECORDING", "PAUSED") and not sid and self.active:
+                        return  # as in receive(): not named yet, but still that recording
                     self.state, self.session_id = state, sid
                     if self.active and (sid != self.active["session_id"] or state not in ("RECORDING", "PAUSED")):
                         # A missing stop event is not reconstructed from polling.

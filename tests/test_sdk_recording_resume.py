@@ -108,3 +108,12 @@ def test_http_gap_cannot_adopt_unowned_same_connection_baseline(change):
     elif change=="command_source":o.active["source"]="command"
     else:o.active["continuity_lease_id"]="b"*32
     with pytest.raises(ValueError):o.resume_observation(**args)
+
+
+def test_a_status_without_a_session_right_after_a_start_does_not_lose_the_stop():
+    o,d,clock,_=setup(reconnect=False)
+    ticket=o.command_started(d,"AT+GSTAT")
+    o.command_finished(d,ticket,{"ok":True,"data":{"state":"RECORDING","session":None,"recording":False}})
+    d.event_callback({"event":"state","state":"RECORDING","session":None})
+    d.event_callback({"event":"state","state":"IDLE","session":SID,"duration":18})
+    assert [e["type"] for e in o.snapshot()["events"]][-2:]==["recording.started","recording.stopped"]
