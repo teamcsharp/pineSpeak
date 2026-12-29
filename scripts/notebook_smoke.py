@@ -686,11 +686,36 @@ def main():
             rows.nth(1).click()
             rows.nth(3).click(modifiers=["Shift"])
             assert page.locator("#doc .sec").count() == 3
-            titles()
+            # They run on, single-spaced and without headings, and are copied that way.
+            run = "\n".join(SAID[1:4])
+            assert page.locator("#doc .head:visible").count() == 0
+            boxes = page.locator("#doc .body").evaluate_all("all => all.map(n => n.getBoundingClientRect()).map(r => [r.top, r.bottom])")
+            assert all(abs(a[1] - b[0]) < 1 for a, b in zip(boxes, boxes[1:])), boxes
+            if shots:
+                page.screenshot(path=shots[0].replace(".png", "-run.png"))
             page.click("#copyText")
             until(lambda: "Copied 3" in page.locator("#say").inner_text(), "Copied 3")
-            assert clip() == "\n\n".join(SAID[1:4]), clip()
+            assert clip() == run, clip()
+            page.evaluate("navigator.clipboard.writeText('')")
+            page.locator("#doc .body").nth(1).click()
+            page.keyboard.press("Control+A")
+            page.keyboard.press("Control+C")
+            until(lambda: clip() == run, "all copied with the keyboard")
+            page.evaluate("navigator.clipboard.writeText('')")
+            rows.nth(3).focus()
+            page.keyboard.press("Control+C")
+            until(lambda: clip() == run, "all copied from the list")
+            page.click("#copyRich")
+            rich = "navigator.clipboard.read().then(i => i[0].getType('text/html')).then(b => b.text())"
+            until(lambda: page.evaluate(rich).count("margin-bottom") >= 3, "formatted copy is single-spaced")
+            assert "<h2" not in page.evaluate(rich)
             titles()
+            assert page.locator("#doc .head:visible").count() == 3
+            page.click("#copyText")
+            until(lambda: "\n\n" in clip(), "with titles")
+            titles()
+            rows.nth(3).click()
+            assert page.locator("#doc .head:visible").count() == 1  # one page keeps its heading
             # Edit with formatting; it is saved without pressing anything.
             body = page.locator("#doc .body").first
             body.click()

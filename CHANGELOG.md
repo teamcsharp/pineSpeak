@@ -12,6 +12,8 @@ Every request gets a short written title, made in the background by a small mode
 
 Playing a recording slides a media player down over the page: pictures of what the recording is about, its title, when and on which device it was said, which computer transcribed it, previous / play / next, a sound meter and a position slider.
 
+Several selected requests open as one run of single-spaced text without headings, ready to copy.
+
 The Notebook window reopens at the same screen, position and size as when it was closed.
 
 Right-click a word to correct it everywhere and from now on, with the product it stands for and what it means. Tailscale is a product. Dictate takes what the pendant, Nabu and PineVoice hear. Every entry has a trash can, and deleting for good now reaches the QuickSwap backup. The Notebook window opens directly in its place.
