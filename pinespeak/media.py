@@ -257,7 +257,12 @@ class Media:
             chunks=[contained(self.config.recordings_dir,p) for p in sorted(path.parent.glob("*.opus"))
                     if re.fullmatch(r"[0-9]{4}",p.stem)]
             sizes=[p.stat().st_size for p in chunks]
-            if len(chunks)!=expected_count or sum(sizes)!=expected_size or any(n<=0 for n in sizes):
+            # A recording stopped on a segment boundary has an empty last file on
+            # the Clip, which is never sent. Every byte being here proves it empty.
+            empty_tail=(len(chunks)==expected_count-1
+                        and [p.stem for p in chunks]==[f"{n:04d}" for n in range(1,expected_count)])
+            if (not (len(chunks)==expected_count or empty_tail)
+                    or sum(sizes)!=expected_size or any(n<=0 for n in sizes)):
                 raise ValueError(f"Local raw audio does not match device inventory: expected {expected_count} chunks/{expected_size} bytes, found {len(chunks)}/{sum(sizes)}. Legacy text retained; source unverified.")
             verify_ogg_chunks(path,chunks)
             info=self.inspect(path)

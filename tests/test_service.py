@@ -282,6 +282,25 @@ def test_clip_verified_existing_manifest_and_explicit_incomplete():
     asyncio.run(scenario())
 
 
+def test_an_empty_last_segment_on_the_clip_does_not_block_the_import(config):
+    audio,_=audio_fixture(config)
+    store=Store(config.data_dir/"test.sqlite")
+    media=Media(config,store)
+    from pinespeak.media import ogg_opus_packets
+    raw=b"".join(len(packet).to_bytes(2,"little")+packet for packet in ogg_opus_packets(audio))
+    chunk=audio.parent/"0001.opus"
+    chunk.write_bytes(raw)
+    for files,size in ((3,len(raw)),(2,len(raw)+1)):
+        store.session("123",{"id":"123","files":files,"size":size})
+        with pytest.raises(ValueError,match="device inventory"):
+            media.import_synced("123")
+    store.session("123",{"id":"123","files":2,"size":len(raw)})
+    assert media.import_synced("123")["audio_available"]
+    chunk.rename(audio.parent/"0002.opus")
+    with pytest.raises(ValueError,match="device inventory"):
+        media.import_synced("123")
+
+
 def test_sync_inventory_mismatch_preserves_and_flags_legacy(config):
     audio,legacy=audio_fixture(config)
     store=Store(config.data_dir/"test.sqlite")
