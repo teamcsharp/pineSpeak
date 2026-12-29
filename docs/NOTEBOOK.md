@@ -59,6 +59,8 @@ Clicking the title of Clipboard History opens the Notebook too.
 - **Middle:** the day or page you are looking at.
 - **Right:** an icon for the pendant, Nabu, PineVoice, Pine Box, PineCam, gBox, speech recognition and PineLink on this PC. Green is connected, yellow is partly working or still looking, a red dot is not connected, grey is not known. Click one for its details, its own log and what can be done: look for the pendant or fetch its recordings, switch Nabu's dictation mode, restart Home Assistant (which holds Nabu's and PineVoice's connections) or restart the Pine Box station. Restarts ask first. PineCam reconnects by itself.
 
+**When you come home** with recordings on the pendant, a turning sync sign appears at the top centre of the window: "Checking the pendant", "Copying from the pendant, 2 of 5", then "Writing down what you said". The window's title bar says the same, so it can be read from the taskbar. When all is in, it says how many new recordings are ready; click it to open them together. It goes away by itself after 10 minutes (20 seconds for a single recording). If something did not come through, it says so. If you leave again halfway, the rest continues when you are back.
+
 **Quick Board** (bottom left) moves things between computers. Point at it, or click it, and press **Ctrl+V**; or drop things on it. It takes links, text, copied pictures, folders and any files up to 8 GB each: films, music, playlists, 3D files, archives, programs. Files pasted together become one entry, and a folder stays one item with everything inside it in place.
 - **On another computer**, open the Quick Board, choose the entry and press **Ctrl+C**, then **Ctrl+V** in a folder or program. Each file also has buttons to copy it, save it to Downloads or delete it, and can be dragged out. Pictures can be copied as a picture, and films and recordings can have their speech written down on the page.
 - **An entry is a page:** give it a title, headings, text, tags and products, or move it. Drop more files on an open page, or use **Add files**.
@@ -138,6 +140,7 @@ This writes `runtime/targets.json` and `runtime/pinebox.key` (mode 0600, never c
 Under `/api/v1/pinespeak`; reading needs `read`, changing needs `write`.
 
 - `GET /notebook/projects`, `/notebook/days`, `/notebook/pages`, `/notebook/pages/{id}`, `/notebook/export` (Markdown); `POST /notebook/pages`, `/notebook/pages/{id}`
+- `GET /notebook/syncing`: what is being fetched from the pendant and written down (`stage`, `done`, `total`, `failed`, `waiting`, `pages`)
 - `GET /notebook/activity` (`after`, `limit`), `/notebook/devices`, `/notebook/devices/{id}/log` (`lines`); `POST /notebook/devices/{id}/{action}` (needs write and device permission)
 - `POST /notebook/delete` (`ids`): for good, with recordings; answers `deleted`, `kept` (with reasons) and `files_left`
 - `POST /notebook/board?name=&page=&folder=` (the body is the file; `page` adds it to a page, `folder` is its place inside a dropped folder), `GET /notebook/files/{id}` (ranges work), `POST /notebook/files/{id}/delete` and `/words`, `GET /notebook/board/shared`. A page with `board: true` is on the Quick Board.

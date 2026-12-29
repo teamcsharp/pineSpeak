@@ -540,6 +540,11 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         """Everything PineSpeak is doing, for the rolling log in the status bar."""
         return devices.activity(store, after, limit)
 
+    @app.get(base + "/notebook/syncing")
+    def syncing(client=read):
+        """What is being fetched from the pendant and written down, for the sign at the top of the window."""
+        return devices.syncing(store)
+
     @app.get(base + "/notebook/devices")
     async def device_list(client=read):
         return {"items": await gadgets.list()}

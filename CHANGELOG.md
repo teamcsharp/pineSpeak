@@ -14,6 +14,8 @@ Playing a recording slides a media player down over the page: pictures of what t
 
 Quick Board, at the bottom left of the Notebook, keeps anything pasted or dropped on it (links, text, pictures, films, folders, programs, any file up to 8 GB) as an entry that every computer can copy from. The files are also sorted by kind into the shared folder.
 
+A turning sync sign at the top of the Notebook shows recordings being copied from the pendant and written down when you come home, and then opens them.
+
 Pages list the Quick Board entries they mention, with the words that matched, which can be corrected.
 
 "Send to Pine" in the Windows right-click menu puts files, folders and the clipboard on the Quick Board while PineLink runs; a small extension does the same for text, links and media in Edge and Chrome.

@@ -119,6 +119,51 @@ def activity(store, cursor="", limit=300, device=None):
     return {"items": out[-limit:], "cursor": f"{max(last, event)}.{ring.boot}.{count}"}
 
 
+RUNNING = ("synchronizing", "preprocessing", "transcribing")
+
+
+def syncing(store, now=None):
+    """The recordings now being fetched and written down, or the latest ones that were, as one batch.
+
+    Coming home with several recordings makes a copy job for each and then a transcription for each.
+    Jobs that wait for the pendant to come back in range are not going on.
+    """
+    now = now or time.time()
+    with store.connection() as db:
+        jobs = db.execute("""SELECT j.kind,j.state,j.created_at,j.updated_at,j.available_at,j.recording_id,coalesce(j.session_id,r.session_id,j.id) AS one
+            FROM jobs j LEFT JOIN recordings r ON r.id=j.recording_id
+            WHERE j.updated_at>? OR j.state NOT IN ('completed','failed','cancelled') ORDER BY j.created_at""", (now - 43200,)).fetchall()
+        looking, waiting, each = False, 0, {}
+        for j in jobs:
+            going = j["state"] in RUNNING or j["state"] in ("queued", "awaiting_retry") and j["available_at"] <= now + 60
+            if j["kind"] == "discover":
+                looking = looking or going
+                continue
+            if j["state"] == "waiting_for_device":
+                waiting += 1
+            if j["state"] == "cancelled" or not going and j["state"] not in ("completed", "failed"):
+                continue
+            end = now if going else j["updated_at"]
+            one = each.setdefault(j["one"], {"start": j["created_at"], "end": end, "stage": "", "recording": None})
+            one["end"] = max(one["end"], end)
+            one["start"] = max(min(one["start"], j["created_at"]), one["end"] - 1800)  # it may have waited all day
+            one["recording"] = j["recording_id"] or one["recording"]
+            one["stage"] = ("writing" if j["kind"] == "transcribe" else "copying") if going else "failed" if j["state"] == "failed" else "done"
+        batch = []
+        for one in sorted(each.values(), key=lambda o: -o["end"]):
+            if batch and one["end"] < min(o["start"] for o in batch) - 20:
+                break
+            batch.append(one)
+        count = lambda stage: sum(o["stage"] == stage for o in batch)
+        going = count("copying") + count("writing")
+        found = [o["recording"] for o in batch if o["stage"] == "done" and o["recording"]]
+        pages = [r["id"] for r in db.execute("SELECT id FROM prompts WHERE removed_at IS NULL AND id IN (" + ",".join("?" * len(found)) + ") ORDER BY spoken_at,seq",
+                                             ["recording:" + r for r in found])]
+    return {"stage": "copying" if count("copying") else "writing" if going else "looking" if looking else "done" if batch else "", "total": len(batch), "done": count("done"),
+            "failed": count("failed"), "waiting": waiting, "pages": pages, "batch": str(min((o["start"] for o in batch), default="")),
+            "ago": round(now - max(o["end"] for o in batch), 1) if batch else None}
+
+
 def held_open(host, port, table=Path("/proc/net/tcp")):
     """Whether a program on this computer has an open connection to host:port. None when that cannot be read."""
     want = "".join(f"{int(p):02X}" for p in reversed(host.split("."))) + f":{port:04X}"

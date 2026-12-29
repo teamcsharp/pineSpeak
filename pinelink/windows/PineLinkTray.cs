@@ -106,6 +106,14 @@ namespace PineLinkTrayApp
     internal static class NotebookWindow
     {
         internal static string Title = "PineSpeak Notebook";
+
+        // While the pendant is being copied the title also says how far it is. A tab in an ordinary
+        // browser window ends with the browser's name, and is not this window.
+        internal static bool IsTitle(string text)
+        {
+            return text == Title || text.StartsWith(Title + ": ") && !text.EndsWith("Edge") && !text.EndsWith("Google Chrome");
+        }
+
         internal static string Store = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PineLink", "notebook-window.txt");
 
@@ -143,9 +151,9 @@ namespace PineLinkTrayApp
             IntPtr found = IntPtr.Zero;
             NativeMethods.EnumWindows((hWnd, l) =>
             {
-                var text = new StringBuilder(64);
-                if (!NativeMethods.IsWindowVisible(hWnd) || NativeMethods.GetWindowText(hWnd, text, 64) == 0
-                    || text.ToString() != Title) return true;
+                var text = new StringBuilder(256);
+                if (!NativeMethods.IsWindowVisible(hWnd) || NativeMethods.GetWindowText(hWnd, text, 256) == 0
+                    || !IsTitle(text.ToString())) return true;
                 NativeMethods.GetClassName(hWnd, text, 64);
                 if (!text.ToString().StartsWith("Chrome_WidgetWin")) return true;
                 found = hWnd;

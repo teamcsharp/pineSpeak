@@ -644,6 +644,40 @@ def quick_board(browser, port, root, shots, problems):
     front.shutdown()
 
 
+def coming_home(page, store, shots):
+    """The sign at the top turns while recordings come off the pendant, then offers them."""
+    sign, now = page.locator("#sync"), time.time()
+
+    def job(n, kind, state, **more):
+        with store.connection() as db:
+            db.execute("INSERT OR REPLACE INTO jobs(id,kind,session_id,dedupe,state,created_at,updated_at,available_at) VALUES(?,?,?,?,?,?,?,?)", (f"{kind}{n}", kind, f"s{n}", f"{kind}{n}", state, now, time.time(), now))
+    assert not sign.is_visible() and page.title() == "PineSpeak Notebook"
+    for n in range(3):
+        job(n, "sync", "synchronizing" if n == 0 else "queued")
+    until(lambda: "Copying from the pendant, 1 of 3" in sign.inner_text(), "copying", 8)
+    assert page.title() == "PineSpeak Notebook: Copying from the pendant, 1 of 3"
+    assert page.evaluate("getComputedStyle(document.querySelector('#sync svg')).animationName") == "turn"
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-sync.png"))
+    box = sign.bounding_box()
+    assert abs(box["x"] + box["width"] / 2 - 700) < 2, box
+    page.set_viewport_size({"width": 1000, "height": 860})
+    assert page.evaluate("[...document.querySelectorAll('#tabs>*')].map(n=>n.getBoundingClientRect()).every((r,i,a)=>!i||r.left>=a[i-1].right-1)"), "nothing covers anything"
+    page.set_viewport_size({"width": 1400, "height": 860})
+    for n in range(3):
+        job(n, "sync", "completed")
+    job(2, "transcribe", "transcribing")
+    until(lambda: "Writing down what you said, 3 of 3" in sign.inner_text(), "writing")
+    job(2, "transcribe", "completed")
+    until(lambda: "3 new recordings ready" in sign.inner_text() and "going" not in sign.get_attribute("class"), "ready")
+    sign.click()
+    until(lambda: not sign.is_visible() and page.title() == "PineSpeak Notebook", "put away")
+    if page.locator("#logPanel").is_visible():
+        page.click("#logLast")
+    with store.connection() as db:
+        db.execute("DELETE FROM jobs")
+
+
 def refreshes_itself(browser, port, app):
     """A window opened by PineLink reloads after an update, but not over someone typing."""
     context = browser.new_context(viewport={"width": 1400, "height": 860})
@@ -806,6 +840,7 @@ def main():
                 print("notebook quick board passed")
                 return
             if "--ribbon" in sys.argv:
+                coming_home(page, store, shots)
                 tag_icons(page, root, shots)
                 pendant_screen(page, root, shots)
                 page.locator("#rows .row").first.click()
