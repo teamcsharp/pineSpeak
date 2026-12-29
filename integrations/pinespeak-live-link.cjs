@@ -1181,7 +1181,7 @@ function listenToPineLink(url,onEvent,{retryMs=2000,setTimer=setTimeout}={}){
 function createWidget(options){
   // Electron's screen export may be a lazy native-module getter. Do not even
   // read it, subscribe to it, or construct BrowserWindow until app is ready.
-  const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,onSyncHistory,getTags,saveTags,tagHistory,correctWord,copyText,copyHistory,deleteHistory,getHistoryAudio,openHistoryFolder,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
+  const {BrowserWindow,app,ipcMain,getStatus,onStop,onDismiss=()=>{},getHistory,onSyncHistory,getTags,saveTags,tagHistory,correctWord,copyText,copyHistory,deleteHistory,getHistoryAudio,openHistoryFolder,openNotebook,insertHistory,onEnableLiveLink,onHistoryOpen=()=>{},
     schedule=setTimeout,cancel=clearTimeout,prewarm=false,onWindowReady=()=>{},onDismissNotice=()=>{},captureMute=null,
     html=path.join(__dirname,'pinespeak-activity.html'),
     preload=path.join(__dirname,'pinespeak-activity-preload.cjs')}=options;
@@ -1449,6 +1449,14 @@ function createWidget(options){
     if(typeof recordingId!=='string'||!/^[A-Za-z0-9_-]{1,80}$/.test(recordingId))throw Error('Choose a saved recording.');
     if(typeof openHistoryFolder!=='function')throw Error('Opening the recording folder is unavailable.');
     return await openHistoryFolder(recordingId);
+  });
+  ipcMain.handle('pinespeak:activity-notebook',async event=>{
+    own(event);
+    if(!historyOpen)throw Error('Open transcript history first.');
+    if(typeof openNotebook!=='function')throw Error('The Notebook needs PineLink on this PC.');
+    await openNotebook();
+    if(historyOpen)setHistory(false);
+    return {opened:true};
   });
   ipcMain.handle('pinespeak:activity-history-insert',async(event,id)=>{
     own(event);
@@ -1942,6 +1950,8 @@ function install(options){
       return {data:result.data,mime:typeof result.mime==='string'?result.mime:'audio/ogg',
         filename:typeof result.filename==='string'?result.filename:'pinespeak-'+recordingId+'.ogg'};
     },
+    // PineLink's tray opens the one Notebook window, or brings it to the front.
+    openNotebook:usePineLinkFastPath?()=>pineLinkRequest('POST','/notebook/api/local/open',{},4000):null,
     openHistoryFolder:async recordingId=>{
       const result=await get('/api/pinespeak/recordings/'+encodeURIComponent(recordingId)+'/content');
       if(!result||typeof result.data!=='string'||!result.data)throw Error('Recording audio is unavailable.');

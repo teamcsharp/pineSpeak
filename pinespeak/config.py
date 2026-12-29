@@ -1,7 +1,7 @@
 """Configuration is server-owned; clients cannot supply filesystem roots or provider URLs."""
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 @dataclass
@@ -26,6 +26,10 @@ class Config:
     max_attempts: int = 4
     # Where PineLink's library backup keeps each note beside its recording. The folder buttons open it.
     library_folder: str = r"\\10.89.1.125\QuickSwap\PineSpeak"
+    # The notebook's status bar. Home Assistant on Spark holds a connection to each of these speakers.
+    voice_devices: dict = field(default_factory=lambda: {"nabu": ["10.89.1.161", 6053], "pinevoice": ["10.89.1.205", 10700]})
+    pinecam_url: str = "http://127.0.0.1:8100"
+    pinecam_status_dir: str = "/home/ehm_eckx/pinevoice-stack/spark-agent/data"
     # Fonts for the notebook: the first of these folders that is there is used. The first is
     # \\10.89.1.125\QuickSwap\Fonts mounted read-only; the second is Spark's own copy of it.
     font_dirs: tuple = ("/mnt/gbox/quickswap-fonts", "~/samples/Fonts")

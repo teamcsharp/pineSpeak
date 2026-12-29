@@ -9,6 +9,7 @@ reload lag across PineBox restarts).
 from __future__ import annotations
 
 import base64
+import collections
 import ctypes
 import ctypes.wintypes
 import hashlib
@@ -2383,6 +2384,14 @@ def make_handler(service: PineLinkService):
                     status, answer = service.show_note_files(self._read_json().get("id"))
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
+                if sub == "/local/open" and method == "POST":  # clicking the title of Clipboard History
+                    self._read_body(1024)
+                    service.events.publish("notebook.open", {"source": "history"})
+                    self._send_raw(200, b'{"ok":true}')
+                    return
+                if sub == "/local/log" and method == "GET":
+                    self._send_raw(200, json.dumps(recent_log.after(urllib.parse.parse_qs(query).get("after", [""])[0])).encode("utf-8"))
+                    return
                 if not re.match(r"/(?:notebook|commands)(?:/|$)", sub):
                     self._send_raw(404, b'{"detail":"Not found"}')
                     return
@@ -2949,11 +2958,37 @@ def raise_process_priority() -> bool:
         return False
 
 
+class RecentLog(logging.Handler):
+    """The last log lines, for the rolling log in the notebook's status bar."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.lines: collections.deque[tuple[int, float, bool, str]] = collections.deque(maxlen=1000)
+        self.count, self.boot = 0, uuid.uuid4().hex[:8]
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.count += 1
+            self.lines.append((self.count, record.created, record.levelno >= logging.WARNING, record.getMessage()[:600]))
+        except Exception:
+            self.handleError(record)
+
+    def after(self, cursor: str) -> dict[str, Any]:
+        boot, _, seen = cursor.partition(".")
+        start = int(seen) if boot == self.boot and seen.isdigit() else 0
+        count = self.count
+        return {"items": [{"at": at, "from": "pinelink", "text": text, "bad": bad} for n, at, bad, text in list(self.lines) if start < n <= count],
+                "cursor": f"{self.boot}.{count}"}
+
+
+recent_log = RecentLog()
+
+
 def main() -> int:
     raise_process_priority()
     log_dir = pinelink_data_dir()
     log_file = log_dir / "pinelink.log"
-    handlers: list[logging.Handler] = [logging.FileHandler(log_file, encoding="utf-8")]
+    handlers: list[logging.Handler] = [logging.FileHandler(log_file, encoding="utf-8"), recent_log]
     if "--foreground" in sys.argv or sys.stdout is not None:
         try:
             handlers.append(logging.StreamHandler(sys.stdout))

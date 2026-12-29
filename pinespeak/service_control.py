@@ -45,7 +45,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/home/ehm_eckx/pineSpeak/data
+ReadWritePaths=/home/ehm_eckx/pineSpeak/data -/home/ehm_eckx/services/reSpeaker_Clip/applications/clip/tests/recordings
 
 [Install]
 WantedBy=multi-user.target

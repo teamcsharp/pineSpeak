@@ -2405,3 +2405,27 @@ test('connection notice shows after an earlier dismissal and its X only hides it
     f.handlers['pinespeak:activity-stop'](f.event);assert.equal(dismissed,1);assert.equal(cancelled,0);assert.equal(f.stops(),0);
   }finally{f.widget.destroy();}
 });
+
+test('the Clipboard History title opens the Notebook and closes History',async()=>{
+  const handlers={},asked=[],{EventEmitter}=require('node:events');
+  class Window extends EventEmitter{
+    constructor(){super();this.webContents=Object.assign(new EventEmitter(),{mainFrame:{},send(){},setWindowOpenHandler(){}});Window.last=this;}
+    setBounds(){}setAlwaysOnTop(){}setVisibleOnAllWorkspaces(){}setFocusable(){}setContentProtection(){}setIgnoreMouseEvents(){}
+    loadFile(){return Promise.resolve();}showInactive(){this.hidden=false;}hide(){this.hidden=true;}isDestroyed(){return false;}isVisible(){return !this.hidden;}destroy(){}close(){}blur(){}moveTop(){}getBounds(){return {x:0,y:0,width:370,height:420};}
+  }
+  let broken=false;
+  const widget=createWidget({BrowserWindow:Window,screen:{getCursorScreenPoint:()=>({x:0,y:0}),getDisplayNearestPoint:()=>({workArea:{x:0,y:0,width:1920,height:1000}})},
+    ipcMain:{handle:(name,fn)=>{handlers[name]=fn;}},getStatus:()=>({state:'idle',enabled:true}),onStop:()=>{},getHistory:async()=>({items:[],total:0}),
+    openNotebook:async()=>{if(broken)throw Error('PineLink is not running');asked.push('open');}});
+  try{
+    widget.openHistory?.();
+    const ev={sender:Window.last.webContents,senderFrame:Window.last.webContents.mainFrame};
+    if(!widget.openHistory)handlers['pinespeak:activity-history-open'](ev);
+    broken=true;await assert.rejects(handlers['pinespeak:activity-notebook'](ev));
+    assert.notEqual(Window.last.hidden,true);
+    broken=false;assert.deepEqual(await handlers['pinespeak:activity-notebook'](ev),{opened:true});
+    assert.deepEqual(asked,['open']);
+    await assert.rejects(handlers['pinespeak:activity-notebook'](ev),/history first/);
+    await assert.rejects(handlers['pinespeak:activity-notebook']({sender:{},senderFrame:{}}));
+  }finally{widget.destroy?.();}
+});

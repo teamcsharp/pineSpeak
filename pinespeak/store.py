@@ -2,6 +2,7 @@
 import json
 import math
 import re
+import shutil
 import sqlite3
 import time
 import uuid
@@ -181,7 +182,7 @@ class Store:
             return self.decode(row, self.reference_destinations(db))
 
     def list_entries(self, limit=100, offset=0, q="", project=None, transcripts_only=False, trash="exclude", session_reference=None, away=False):
-        clauses, args = ["trashed_at IS NOT NULL" if trash=="only" else "trashed_at IS NULL"], []
+        clauses, args = ["trashed_at IS NOT NULL AND json_extract(metadata,'$.deleted') IS NULL" if trash=="only" else "trashed_at IS NULL"], []
         if away:
             clauses.append(away_metadata.MATCH)
         if q:
@@ -630,55 +631,75 @@ class Store:
                              (history_id,)).fetchone()
         return self.history_row(row, rules)
 
-    def delete_history(self, history_id, actor, data_dir=None, recordings_dir=None):
-        import shutil
-        if not re.fullmatch(r"(?:recording|capture):[A-Za-z0-9_-]{1,80}", history_id):
+    def delete_history(self, history_id, actor, data_dir=None, recordings_dir=None, page=False):
+        """Delete one entry for good: its words, its recording and, with page=True, its notebook page.
+
+        A recording leaves an empty marker behind, so that the pendant cannot sync it back.
+        "files_left" is true when the audio files are still on disk; clean_deleted() tries them again."""
+        if not re.fullmatch(r"(?:recording|capture):[A-Za-z0-9_-]{1,80}" + (r"|note:[A-Za-z0-9_-]{1,80}" if page else ""), history_id):
             raise ValueError("Invalid history identifier")
         kind, item_id = history_id.split(":", 1)
         now = time.time()
-        if kind == "capture":
-            with self.connection() as db:
-                db.execute("BEGIN IMMEDIATE")
-                old = db.execute("SELECT id FROM capture_history WHERE id=?", (item_id,)).fetchone()
-                if old is None:
-                    raise KeyError(history_id)
-                db.execute("DELETE FROM capture_history WHERE id=?", (item_id,))
-                self.event(db, "capture.deleted", {"capture_id": item_id, "actor": actor})
-            return {"deleted": True, "id": history_id, "kind": "capture"}
-        file_path = None
-        session_id = None
+        result = {"deleted": True, "id": history_id, "kind": kind}
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM recordings WHERE id=?", (item_id,)).fetchone()
-            if row is None:
+            row = None
+            if kind == "capture":
+                row = db.execute("DELETE FROM capture_history WHERE id=? RETURNING id", (item_id,)).fetchone()
+                if row:
+                    self.event(db, "capture.deleted", {"capture_id": item_id, "actor": actor})
+            elif kind == "recording":
+                row = db.execute("SELECT * FROM recordings WHERE id=?", (item_id,)).fetchone()
+                if row:
+                    sid = row["session_id"]
+                    if (db.execute("SELECT 1 FROM jobs WHERE (recording_id=? OR session_id=?) AND state IN (" + ",".join("?" for _ in RUNNING) + ")",
+                                   (item_id, sid, *RUNNING)).fetchone()
+                            or db.execute("SELECT 1 FROM sessions WHERE id=? AND state='deleting'", (sid,)).fetchone()):
+                        raise StoreConflict("This recording is still being worked on; try again in a moment")
+                    for job in db.execute("SELECT id FROM jobs WHERE (recording_id=? OR session_id=?) AND state IN ('queued','awaiting_retry','waiting_for_device')",
+                                          (item_id, sid)).fetchall():
+                        db.execute("UPDATE jobs SET state='cancelled',error='Recording deleted',updated_at=? WHERE id=?", (now, job["id"]))
+                        self.event(db, "job.cancelled", {"job_id": job["id"], "reason": "recording_deleted"})
+                    db.execute("UPDATE recordings SET trashed_at=coalesce(trashed_at,?),machine_text=NULL,edited_text=NULL,tags='[]',projects='[]',links='[]',"
+                               "metadata=?,version=version+1 WHERE id=?", (now, json.dumps({"deleted": True, "files_left": True}), item_id))
+                    db.execute("DELETE FROM revisions WHERE recording_id=?", (item_id,))
+                    db.execute("UPDATE dictation_traces SET transcript_preview=NULL WHERE recording_id=? OR session_id=?", (item_id, sid))
+                    self.event(db, "recording.deleted", {"recording_id": item_id, "actor": actor})
+                    result.update(recording_id=item_id, session_id=sid)
+            gone = page and archive.delete(db, history_id)
+            if not row and not gone:
                 raise KeyError(history_id)
-            file_path = row["path"]
-            session_id = row["session_id"]
-            queued = db.execute("SELECT id FROM jobs WHERE (recording_id=? OR session_id=?) AND state IN ('queued','awaiting_retry','waiting_for_device')",
-                (item_id, session_id)).fetchall()
-            for job in queued:
-                db.execute("UPDATE jobs SET state='cancelled',error='Recording deleted',updated_at=? WHERE id=?", (now, job["id"]))
-                self.event(db, "job.cancelled", {"job_id": job["id"], "reason": "recording_deleted"})
-            db.execute("UPDATE recordings SET trashed_at=?,machine_text=NULL,edited_text=NULL,title=NULL,audio_available=0,version=version+1 WHERE id=?",
-                (now, item_id))
-            self.event(db, "recording.deleted", {"recording_id": item_id, "actor": actor})
-        # Remove local audio and transcript files safely within configured roots.
-        allowed_roots = [Path(r).resolve() for r in (recordings_dir, data_dir) if r]
-        if file_path and allowed_roots:
+        if row and kind == "recording":
+            result["files_left"] = item_id in self.clean_deleted(data_dir, recordings_dir, item_id)
+        return result
+
+    def clean_deleted(self, data_dir, recordings_dir, only=None):
+        """Remove the files of deleted recordings. Returns the ones whose files could not be removed."""
+        with self.connection() as db:
+            rows = db.execute("SELECT id,session_id,path FROM recordings WHERE json_extract(metadata,'$.deleted') "
+                              "AND json_extract(metadata,'$.files_left')" + (" AND id=?" if only else ""), (only,) if only else ()).fetchall()
+        left = []
+        for row in rows:
             try:
-                target = Path(file_path).resolve()
-                if target.is_file() and any(target.is_relative_to(root) for root in allowed_roots):
-                    target.unlink(missing_ok=True)
+                if not recordings_dir or not data_dir:
+                    raise OSError("folders are not known")
+                # The Clip service keeps a folder per recording: <device>/<session>/ with the .ogg and its raw pieces.
+                root, audio = Path(recordings_dir).resolve(), Path(row["path"]).resolve()
+                if audio.is_relative_to(root):
+                    if audio.parent.name == row["session_id"] and len(audio.relative_to(root).parts) == 3:
+                        if audio.parent.is_dir():
+                            shutil.rmtree(audio.parent)
+                    else:
+                        audio.unlink(missing_ok=True)
+                words = Path(data_dir).resolve() / "transcripts" / row["id"]
+                if words.is_dir():
+                    shutil.rmtree(words)
             except OSError:
-                pass
-        if data_dir:
-            try:
-                tdir = (Path(data_dir) / "transcripts" / item_id).resolve()
-                if tdir.is_dir() and tdir.is_relative_to((Path(data_dir) / "transcripts").resolve()):
-                    shutil.rmtree(tdir, ignore_errors=True)
-            except OSError:
-                pass
-        return {"deleted": True, "id": history_id, "kind": "recording", "recording_id": item_id, "session_id": session_id}
+                left.append(row["id"])
+                continue
+            with self.connection() as db:
+                db.execute("UPDATE recordings SET metadata=? WHERE id=?", (json.dumps({"deleted": True}), row["id"]))
+        return left
 
     def index(self, data, transcript=None):
         now = time.time()
@@ -778,6 +799,7 @@ class Store:
             if row is None:raise KeyError(rid)
             if restore:
                 if row["trashed_at"] is None:return self.decode(row)
+                if json.loads(row["metadata"]).get("deleted"):raise StoreConflict("This recording was deleted for good")
             elif row["trashed_at"] is not None:
                 return self.decode(row)
             active=db.execute("SELECT 1 FROM jobs WHERE (recording_id=? OR session_id=?) AND state IN ("+

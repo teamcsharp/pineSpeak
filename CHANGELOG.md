@@ -4,7 +4,7 @@
 
 Added a permanent, editable notebook of everything said, an idea board, and voice commands that Spark sends to connected systems. See docs/NOTEBOOK.md.
 
-The notebook window has a right-click menu for pages (named notebooks, cut/copy/paste, links, subpages, manual order, unread marks) and a ribbon (tags, tables, pictures, drawings, sticky notes, email, dictation). Its fonts come from the shared font folder and are kept with the pages that use them. Entries can play their original recording and open its folder, tags can have their own still or animated icons, icons are IBM Carbon, and an open window reloads itself after an update.
+The notebook window has a right-click menu for pages (named notebooks, cut/copy/paste, links, subpages, manual order, unread marks) and a ribbon (tags, tables, pictures, drawings, sticky notes, email, dictation). Its fonts come from the shared font folder and are kept with the pages that use them. Entries can play their original recording and open its folder, tags can have their own still or animated icons (with in and out points, looped or bounced), icons are IBM Carbon, and an open window reloads itself after an update. A status bar shows a rolling activity log, the day in view, and the state, log and controls of each device. Delete removes chosen notes and their recordings for good, after asking; deleting a recording from Clipboard History, which always failed, works too.
 
 ## December 25, 2026 - intermittent Clip presence
 

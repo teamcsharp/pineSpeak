@@ -377,9 +377,9 @@ namespace PineLinkTrayApp
                 TextAlign = ContentAlignment.MiddleLeft,
                 Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(238, 250, 243),
-                Cursor = Cursors.SizeAll
+                Cursor = Cursors.Hand
             };
-            lblHeader.MouseDown += DragWindowMouseDown;
+            lblHeader.Click += (s, e) => { PineLinkTrayContext.OpenNotebook(); Hide(); };
 
             _searchBox = new TextBox
             {
@@ -2020,7 +2020,7 @@ namespace PineLinkTrayApp
         private static int _notebookOpening;
 
         // One notebook window: bring back the open one, or start it and put it in front.
-        private static void OpenNotebook()
+        internal static void OpenNotebook()
         {
             if (Interlocked.Exchange(ref _notebookOpening, 1) == 1) return;
             ThreadPool.QueueUserWorkItem(_ =>

@@ -12,12 +12,14 @@ from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import httpx
 from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, commands, product_icons
+from . import archive, commands, devices, product_icons
 from . import fonts as font_library
+from .store import StoreConflict
 
 _COMMAND_ID = r"^[A-Za-z0-9_-]{1,40}$"
 _BOOK_ID = r"^[0-9a-f]{32}$"
@@ -52,6 +54,11 @@ class Arrange(BaseModel):
     parent: str | None = Field(default=None, pattern=archive.ID)
     anchor: str | None = Field(default=None, pattern=archive.ID)
     side: Literal["earlier", "later"] = "later"
+
+
+class Delete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[str, Field(pattern=archive.ID)]] = Field(min_length=1, max_length=2000)
 
 
 PageIds = Annotated[list[Annotated[str, Field(pattern=archive.ID)]], Field(max_length=2000)]
@@ -101,7 +108,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -124,7 +131,8 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.post(base + "/notebook/products")
     async def product_save(request: Request, name: str = Query(min_length=1, max_length=64), x: float = Query(ge=0, le=1), y: float = Query(ge=0, le=1),
-                           size: float = Query(gt=0, le=1), start: float = Query(0, ge=0, le=86400), client=write):
+                           size: float = Query(gt=0, le=1), start: float = Query(0, ge=0, le=86400), end: float = Query(0, ge=0, le=86400), bounce: bool = False,
+                           client=write):
         """The icon for a tag. The body is the picture, GIF or video; without one, the last file is cut again."""
         name = re.sub(r"\s+", " ", name).strip()
         pid = product_icons.product_id(name)
@@ -157,7 +165,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                     raise HTTPException(422, "Paste a picture, GIF or video first")
                 from_file = products_dir / source
             size = min(size, 1)
-            crop = {"x": min(x, 1 - size), "y": min(y, 1 - size), "size": size, "start": start}
+            crop = {"x": min(x, 1 - size), "y": min(y, 1 - size), "size": size, "start": start, "end": end, "bounce": bounce}
             icon = await asyncio.to_thread(product_icons.make, from_file, **crop)
             if total:
                 path.replace(products_dir / source)
@@ -297,6 +305,49 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         except Exception as exc:
             raise HTTPException(503, "Spark speech recognition is unavailable") from exc
         return {"text": store.apply_saved_vocabulary(result["text"].strip())}
+
+    @app.get(base + "/notebook/activity")
+    def activity(after: str = Query("", max_length=60), limit: int = Query(300, ge=1, le=devices.KEEP_LINES), client=read):
+        """Everything PineSpeak is doing, for the rolling log in the status bar."""
+        return devices.activity(store, after, limit)
+
+    @app.get(base + "/notebook/devices")
+    async def device_list(client=read):
+        return {"items": await gadgets.list()}
+
+    @app.get(base + "/notebook/devices/{did}/log")
+    def device_log(did: str = RoutePath(pattern=r"^[a-z]{1,20}$"), lines: int = Query(300, ge=1, le=1000), client=read):
+        try:
+            return gadgets.log(did, lines)
+        except KeyError:
+            raise HTTPException(404, "Unknown device")
+
+    @app.post(base + "/notebook/devices/{did}/{action}")
+    async def device_action(did: str = RoutePath(pattern=r"^[a-z]{1,20}$"), action: str = RoutePath(pattern=r"^[a-z]{1,20}$"), client=device):
+        if "write" not in client["scopes"]:
+            raise HTTPException(403, "Permission required: write")
+        try:
+            return {"said": await gadgets.act(did, action), "items": await gadgets.list()}
+        except KeyError:
+            raise HTTPException(404, "That is not possible right now")
+        except (httpx.HTTPError, commands.CommandError) as exc:
+            raise HTTPException(503, str(exc) or "No answer")
+
+    @app.post(base + "/notebook/delete")
+    def delete(req: Delete, client=write):
+        """Delete pages for good, with the recordings they came from."""
+        done = {"deleted": [], "kept": [], "files_left": 0}
+        for pid in dict.fromkeys(req.ids):
+            try:
+                gone = delete_entry(pid, client["name"])
+            except KeyError:  # already deleted, perhaps from another computer
+                gone = {}
+            except StoreConflict as exc:
+                done["kept"].append({"id": pid, "reason": str(exc)})
+                continue
+            done["deleted"].append(pid)
+            done["files_left"] += bool(gone.get("files_left"))
+        return done
 
     @app.post(base + "/notebook/arrange")
     def arrange(req: Arrange, client=write):

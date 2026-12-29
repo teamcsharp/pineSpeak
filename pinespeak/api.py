@@ -22,6 +22,7 @@ from .extraction import LatestExtraction, ExtractionError
 from .integration import dictation_contract
 from .auth import AuthMiddleware
 from . import notebook
+from .devices import Devices,listen
 from .fonts import Library as FontLibrary
 
 BASE="/api/v1/pinespeak"
@@ -281,7 +282,11 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         return row
 
     notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
-                     lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products")
+                     lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",
+                     lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
+                     Devices(store,worker,nabu,worker.commands,config),device)
+    listen()
+    store.clean_deleted(config.data_dir,config.recordings_dir)
 
     @app.exception_handler(StoreConflict)
     async def conflict(request,exc):

@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from pinespeak import archive, commands, fonts
 from pinespeak.api import BASE, create_app
-from pinespeak.store import Store
+from pinespeak.store import Store, StoreConflict
 from test_service import auth, config, seed  # noqa: F401 (config is a fixture)
 
 
@@ -487,6 +487,16 @@ def test_pinelink_serves_the_notebook_to_its_own_window_only():
         assert status == 200 and b'content="/notebook/api"' in raw and "Access-Control-Allow-Origin" not in headers
         assert ask("/notebook/api/notebook/pages/capture%3Aa?x=1", "POST", b"{}", Origin=f"http://127.0.0.1:{port}")[0] == 200
         assert service.spark.asked[-1] == ("POST", "/notebook/pages/capture%3Aa?x=1", b"{}")
+        # Handled on this PC: opening the window from Clipboard History, and PineLink's own log.
+        opened = []
+        service.events = type("E", (), {"publish": staticmethod(lambda name, data: opened.append(name))})()
+        assert ask("/notebook/api/local/open", "POST", b"{}")[0] == 200 and opened == ["notebook.open"]
+        assert ask("/notebook/api/local/open", "POST", b"{}", Origin="http://evil.example")[0] == 403 and len(opened) == 1
+        record = __import__("logging").LogRecord("x", 30, "", 0, "PineLink said %s", ("hello",), None)
+        link.recent_log.emit(record)
+        got = json.loads(ask("/notebook/api/local/log")[1])
+        assert got["items"][-1]["text"] == "PineLink said hello" and got["items"][-1]["bad"] is True
+        assert json.loads(ask("/notebook/api/local/log?after=" + got["cursor"])[1])["items"] == []
         count = len(service.spark.asked)
         assert ask("/notebook/api/notebook/days", Host="evil.example")[0] == 403
         assert ask("/notebook/api/notebook/days", Origin="https://evil.example")[0] == 403
@@ -561,6 +571,14 @@ def test_a_tag_with_an_icon_becomes_a_product(config, tmp_path):
             assert page(store, old)["projects"] == ["robotfight"]  # what was already said is marked too
             assert page(store, say(store, "Make the Robot-Fight faster", key="n")["id"])["projects"] == ["robotfight"]
             assert c.post(P, params={**whole, "size": 0.2}, headers=writer).status_code == 200  # cut again from the kept file
+            frames = lambda: base64.b64decode(c.get(P, headers=auth()).json()["items"][0]["icon"].split(",")[1]).count(b"ANMF")
+            for name in ("a.gif", "a.mp4"):  # in and out points, then there and back
+                part = {**whole, "start": 0.4, "end": 0.8}
+                assert c.post(P, params=part, content=clip(tmp_path, name), headers=writer).status_code == 200
+                once = frames()
+                assert c.post(P, params={**part, "bounce": True}, headers=writer).status_code == 200
+                assert 3 <= once <= 7 and once < frames() <= 2 * once, (name, once, frames())
+            assert c.post(P, params={**whole, "size": 0.2, "end": 0.05, "bounce": True}, headers=writer).status_code == 200  # a single picture
             shown = [p for p in c.get(BASE + "/notebook/projects", headers=auth()).json()["items"] if p["own"]]
             assert shown[0]["crop"]["size"] == 0.2 and c.get(P + "/robotfight/original", headers=auth()).headers["content-type"] == "video/mp4"
             for bad in (b"#EXTM3U\nhttp://x.example/a.ts", b"GIF89a broken", b"\0\0\0\x18ftypmp42" + bytes(50)):
@@ -587,3 +605,133 @@ def test_connecting_targets_keeps_others_and_hides_keys(tmp_path):
     center = commands.CommandCenter(None, tmp_path / "targets.json")
     assert all(t["ready"] for t in center.describe())
     assert center._headers(center.targets()["pinebox"]) == {"Authorization": "Bearer p-key"}
+
+
+def test_deleting_for_good_takes_the_note_and_its_recording(tmp_path, store, monkeypatch):
+    home, data = tmp_path / "recordings", tmp_path / "data"
+    folder = home / "Clip_B1FB" / "20261229115000"
+    folder.mkdir(parents=True)
+    for name in ("20261229115000.ogg", "0001.opus", "session.json"):
+        (folder / name).write_bytes(b"x")
+    neighbour = home / "Clip_B1FB" / "20261229120000"
+    neighbour.mkdir()
+    (data / "transcripts" / "clip1").mkdir(parents=True)
+    row = {"id": "clip1", "device_id": "Clip_B1FB", "session_id": folder.name, "path": str(folder / "20261229115000.ogg"),
+           "digest": "d", "size": 1, "duration": 1, "metadata": {}}
+    store.index(row, {"text": "Why is Stage Fright not recording"})
+    say(store, "keep this one", key="other")
+    pid = "recording:clip1"
+    with store.connection() as db:
+        archive.update(db, pid, {"page": "<p>Edited</p>"}, "user")
+        db.execute("UPDATE prompts SET parent=? WHERE id='capture:other'", (pid,))
+        db.execute("INSERT INTO jobs VALUES('j','transcribe','clip1',NULL,'j','{}','transcribing',0,0,NULL,1,1,1)")
+    with pytest.raises(StoreConflict):
+        store.delete_history(pid, "user", data, home, page=True)
+    assert page(store, pid)
+    with store.connection() as db:
+        db.execute("UPDATE jobs SET state='complete'")
+    # Files that may not be removed are reported and tried again, never called gone.
+    with monkeypatch.context() as m:
+        m.setattr("pinespeak.store.shutil.rmtree", lambda *_: (_ for _ in ()).throw(PermissionError("read-only")))
+        assert store.delete_history(pid, "user", data, home, page=True)["files_left"] is True
+    assert folder.is_dir() and page(store, pid) is None and page(store, "capture:other")["parent"] is None
+    assert store.clean_deleted(data, home) == []
+    assert not folder.exists() and neighbour.is_dir() and not (data / "transcripts" / "clip1").exists()
+    # It stays gone: after a restart, a new sync of the same recording, and in Trash.
+    store = Store(store.path)
+    assert store.index(row, {"text": "Why is Stage Fright not recording"}) is False
+    assert listing(store) == ["keep this one"] and store.list_entries(trash="only")["items"] == []
+    with pytest.raises(StoreConflict):
+        store.trash("clip1", "user", restore=True)
+    with store.connection() as db:
+        held = " ".join(str(tuple(r)) for t in ("recordings", "revisions", "prompts", "prompt_revisions") for r in db.execute("SELECT * FROM " + t))
+    assert "Stage Fright" not in held and "Edited" not in held
+    # A path outside the recordings folder is never touched.
+    outside = tmp_path / "outside" / "s9"
+    outside.mkdir(parents=True)
+    store.index({**row, "id": "odd", "session_id": "s9", "path": str(outside / "a.ogg")}, {"text": "odd"})
+    store.delete_history("recording:odd", "user", data, home, page=True)
+    assert outside.is_dir()
+
+
+def test_deleting_several_pages_at_once(config):
+    app = create_app(config, start_worker=False, mount_mcp=False)
+    with TestClient(app) as c:
+        writer = auth("write-test-token")
+        ids = [c.post(BASE + "/notebook/pages", json={"title": t, "page": "<p>x</p>"}, headers=writer).json()["id"] for t in "abc"]
+        say(app.state.store, "spoken through Nabu", key="nabu")
+        assert c.post(BASE + "/notebook/delete", json={"ids": ids[:1]}, headers=auth()).status_code == 403
+        got = c.post(BASE + "/notebook/delete", json={"ids": [*ids[:2], "capture:nabu", "note:never"]}, headers=writer).json()
+        assert got == {"deleted": [*ids[:2], "capture:nabu", "note:never"], "kept": [], "files_left": 0}
+        assert [i["id"] for i in c.get(BASE + "/notebook/pages", headers=auth()).json()["items"]] == [ids[2]]
+        assert c.get(BASE + "/notebook/pages?view=removed", headers=auth()).json()["items"] == []
+
+
+def test_status_bar_reports_devices_activity_and_controls(config, tmp_path, monkeypatch):
+    from pinespeak import devices
+    table = tmp_path / "tcp"
+    table.write_text("  sl  local_address rem_address   st tx_queue\n"
+                     "   0: F601590A:C95A CD01590A:29CC 01 0:0\n   1: F601590A:C08E A101590A:17A5 06 0:0\n")
+    assert devices.held_open("10.89.1.205", 10700, table) is True
+    assert devices.held_open("10.89.1.161", 6053, table) is False  # closing, not open
+    assert devices.held_open("10.89.1.161", 6053, tmp_path / "missing") is None
+
+    asked, down = [], set()
+
+    def answer(request):
+        asked.append((request.method, str(request.url), dict(request.headers)))
+        if request.url.port in down:
+            raise httpx.ConnectError("down")
+        if request.url.path == "/status":
+            return httpx.Response(200, json={"ports": {"spark-agent": True, "comfyui": False}, "mem_avail_gb": 11})
+        if request.url.path == "/api/status":
+            return httpx.Response(200, json={"data": {"state": "IDLE", "battery": 93}})
+        return httpx.Response(200, json={})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(devices.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(answer)))
+    monkeypatch.setattr(devices, "held_open", lambda host, port: port == 10700)
+    key = tmp_path / "key"
+    key.write_text("pine-secret")
+    config.pinecam_status_dir = str(tmp_path)
+    (tmp_path / "pinelink_battery.json").write_text(json.dumps({"live_seen_at": time.time() - 5}))
+    app = create_app(config, start_worker=False, mount_mcp=False)
+    app.state.worker.commands.targets = lambda: {
+        "pinebox": {"id": "pinebox", "url": "http://127.0.0.1:8096", "lifeboat_url": "http://127.0.0.1:8099", "token_file": str(key)},
+        "gbox": {"id": "gbox", "url": "http://127.0.0.1:8766/mcp", "token_file": str(key)}}
+    with TestClient(app) as c:
+        D, writer = BASE + "/notebook/devices", auth("write-test-token")
+        got = {i["id"]: i for i in c.get(D, headers=auth()).json()["items"]}
+        assert {k: v["state"] for k, v in got.items() if k not in ("pendant", "speech")} == {
+            "nabu": "off", "pinevoice": "on", "pinebox": "part", "pinecam": "on", "gbox": "on"}
+        assert "comfyui" in got["pinebox"]["summary"] and "pine-secret" not in json.dumps(got)
+        assert not any("authorization" in h or "x-lifeboat-key" in h for _, _, h in asked)  # looking never sends a key
+        assert c.post(D + "/pinebox/reconnect", json={}, headers=auth()).status_code == 403
+        assert c.post(D + "/pinecam/reconnect", json={}, headers=writer).status_code in (403, 404)
+        gadgets = devices.Devices(app.state.store, app.state.worker, types.SimpleNamespace(status=lambda: {"mode": "assistant", "active_pc_name": None, "last_dictation_at": None}),
+                                  app.state.worker.commands, config)
+
+        async def restart():
+            said = await gadgets.act("nabu", "reconnect")
+            with pytest.raises(commands.CommandError):
+                gadgets._restart = asyncio.create_task(asyncio.sleep(5))
+                await gadgets.act("nabu", "reconnect")
+            gadgets._restart.cancel()
+            await gadgets._restarting("http://127.0.0.1:8099/restart/homeassistant", "pine-secret", "Nabu")
+            return said
+        assert asyncio.run(restart()) == "Home Assistant is restarting"
+        method, url, headers = asked[-1]
+        assert (method, url, headers["x-lifeboat-key"]) == ("POST", "http://127.0.0.1:8099/restart/homeassistant", "pine-secret")
+
+        # The rolling record: newest lines, then only what is new, without keys or polling.
+        devices.listen()
+        first = c.get(BASE + "/notebook/activity", headers=auth()).json()
+        say(app.state.store, "remember the milk", key="milk2")
+        log = __import__("logging").getLogger("pinespeak.test")
+        log.warning('Pine Box said token="abcd1234efgh" is wrong')
+        log.warning('HTTP Request: GET http://127.0.0.1:5000/x "HTTP/1.1 200 OK"')
+        new = c.get(BASE + "/notebook/activity", params={"after": first["cursor"]}, headers=auth()).json()
+        words = "\n".join(i["text"] for i in new["items"])
+        assert 'Heard: "remember the milk"' in words and "abcd1234" not in words and "***" in words and "127.0.0.1:5000/x" not in words
+        assert c.get(BASE + "/notebook/activity", params={"after": new["cursor"]}, headers=auth()).json()["items"] == []
+        assert c.get(BASE + "/notebook/activity", headers={}).status_code == 401
+        assert c.get(D + "/pendant/log", headers=auth()).status_code == 200 and c.get(D + "/nothing/log", headers=auth()).status_code == 404

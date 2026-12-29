@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('pinespeakActivity',Object.freeze({
   deleteHistory:id=>ipcRenderer.invoke('pinespeak:activity-history-delete',id),
   audioHistory:recordingId=>ipcRenderer.invoke('pinespeak:activity-history-audio',recordingId),
   openHistoryFolder:recordingId=>ipcRenderer.invoke('pinespeak:activity-history-folder',recordingId),
+  openNotebook:()=>ipcRenderer.invoke('pinespeak:activity-notebook'),
   insertHistory:id=>ipcRenderer.invoke('pinespeak:activity-history-insert',id),
   onHistoryState:callback=>{
     if(typeof callback!=='function')throw Error('A history callback is required.');

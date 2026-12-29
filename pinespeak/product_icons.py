@@ -37,24 +37,33 @@ def words(name):
     return r"[\s&'./-]{0,3}".join(re.findall(r"[^\W_]+", name.lower())) + "(?:s|es)?"
 
 
-def make(source, x, y, size, start=0.0, ffmpeg="ffmpeg"):
-    """Cut the icon. x, y and size are parts of the square that the whole picture fits in, centred."""
+def make(source, x, y, size, start=0.0, end=0.0, bounce=False, ffmpeg="ffmpeg"):
+    """Cut the icon. x, y and size are parts of the square that the whole picture fits in, centred.
+
+    start and end are seconds into a GIF or video (end 0: as long as an icon may be). bounce plays it back again."""
     source = Path(source)
     with source.open("rb") as file:
         what = kind(file.read(16))
     moving = what in ("gif", "mp4", "webm")
+    length = min(end - start, SECONDS) if end > start else SECONDS
     square = ("format=rgba,pad='max(iw,ih)':'max(iw,ih)':(ow-iw)/2:(oh-ih)/2:color=black@0,"
               f"crop='max(2,iw*{size:.5f})':'max(2,ih*{size:.5f})':'iw*{x:.5f}':'ih*{y:.5f}',scale={SIDE}:{SIDE}:flags=lanczos,format=yuva420p")
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder) / "icon.webp"
         for fps, quality in ((15, 70), (10, 45), (6, 30)):
             command = [ffmpeg, "-v", "error", "-nostdin", "-y", "-threads", "4", "-protocol_whitelist", "file,pipe", "-f", _READ[what]]
-            if moving and start > 0:
-                command += ["-ss", f"{start:.2f}"]
-            command += ["-i", str(source), "-map", "0:v:0", "-an", "-sn", "-dn"]
-            command += ["-t", str(SECONDS)] if moving else ["-frames:v", "1"]
-            command += ["-vf", (f"fps={fps}," if moving else "") + square, "-c:v", "libwebp_anim" if moving else "libwebp",
-                        "-q:v", str(quality), "-loop", "0", str(out)]
+            seek = start if what in ("mp4", "webm") else 0  # GIFs cannot be sought, so they are cut while reading
+            if seek:
+                command += ["-ss", f"{seek:.3f}"]
+            command += ["-i", str(source)]
+            if moving:
+                cut = f"trim=start={start - seek:.3f}:duration={length:.3f},setpts=PTS-STARTPTS,fps={fps},{square}"
+                if bounce:  # there and back, without holding the first or last picture twice
+                    cut += (f",split[a][b];[b]trim=start_frame=1,setpts=PTS-STARTPTS,reverse,trim=start_frame=1,setpts=PTS-STARTPTS[c];[a][c]concat=n=2:v=1")
+                command += ["-filter_complex", "[0:v:0]" + cut + "[v]", "-map", "[v]", "-c:v", "libwebp_anim"]
+            else:
+                command += ["-map", "0:v:0", "-frames:v", "1", "-vf", square, "-c:v", "libwebp"]
+            command += ["-an", "-q:v", str(quality), "-loop", "0", str(out)]
             try:
                 done = subprocess.run(command, capture_output=True, timeout=60)
             except FileNotFoundError:

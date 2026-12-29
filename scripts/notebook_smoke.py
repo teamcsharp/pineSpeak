@@ -1,6 +1,7 @@
 """Drive the notebook window in a real browser against a temporary library. Usage: notebook_smoke.py [screenshot.png]"""
 import base64
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -51,7 +52,7 @@ def entry_menu(page, clip):
         menu.get_by_role("menuitem", name=item).first.click()
     page.locator("#views .row", has_text="All requests").click()
     page.locator("#days .day .row").last.click()  # the older day, one request
-    until(lambda: rows.count() == 1, "one request")
+    until(lambda: names() == ["An older request"], "one request")
     for title in ("Bravo", "Charlie"):
         choose(rows.first, "New Page")
         until(lambda: "Untitled page" in names(), "new page")
@@ -103,7 +104,9 @@ def entry_menu(page, clip):
     choose(rows.first, "Paste")
     until(lambda: "Words from elsewhere" in names(), "pasted words")
     choose(rows.filter(has_text="Words from elsewhere"), "Delete")
-    until(lambda: "Words from elsewhere" not in names(), "deleted")
+    page.click("#dialog >> text=Move to Removed instead")
+    until(lambda: "Words from elsewhere" not in names(), "removed")
+    deleting(page)
     choose(rows.filter(has_text="Charlie"), "Copy Link")
     said("Link copied")
     link = clip()
@@ -233,6 +236,83 @@ def ribbon(page, context, app):
     page.click('#tabs >> text="Home"')
 
 
+def status_bar(page, store, shots):
+    """The day in the middle, everything that happens on the left, and the devices on the right."""
+    middle = page.locator("#focusDay").bounding_box()
+    assert abs(middle["x"] + middle["width"] / 2 - 700) < 2 and page.locator("#status").bounding_box()["y"] > 820
+    page.locator("#days .day .row").last.click()
+    until(lambda: "Friday, December 25" in page.locator("#focusDay").inner_text(), "older day")
+    assert page.locator("#listTitle").inner_text() == "All requests"
+    page.locator("#days .day .row").first.click()
+    until(lambda: "Monday, December 28" in page.locator("#focusDay").inner_text(), "newer day")
+    page.click("#logLast")
+    lines = page.locator("#logLinesBox div")
+    with store.connection() as db:
+        store.event(db, "device.connected", {})
+        for n in range(400):
+            store.event(db, "nabu.mode_changed", {"mode": "dictation" if n % 2 else "assistant"})
+        store.event(db, "device.disconnected", {})
+    until(lambda: "Pendant disconnected" in lines.last.inner_text(), "event shown", 6)
+    assert lines.count() == 300 and "Pendant disconnected" in page.locator("#logLast").inner_text()
+    assert page.locator("#logLinesBox").evaluate("n => n.scrollHeight - n.scrollTop - n.clientHeight < 3"), "not at the newest line"
+    panel, rest = page.locator("#logPanel").bounding_box(), page.locator("#cols").bounding_box()
+    assert panel["height"] <= 301 and rest["height"] > 300 and page.locator("#status").bounding_box()["y"] > 820, (panel, rest)
+    page.fill("#logFind", "disconnected")
+    until(lambda: lines.count() == 1, "filtered")
+    page.fill("#logFind", "")
+    icons = page.locator("#gadgets button")
+    until(lambda: icons.count() == 7, "device icons")
+    assert icons.first.get_attribute("aria-label").startswith("Pendant: ")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-status.png"))
+    page.locator("#gadgets [aria-label^=Nabu]").click()
+    box = page.locator("#dialog .device")
+    until(lambda: "Dictation mode on" in box.inner_text(), "Nabu's own log")
+    box.get_by_role("button", name=re.compile("Turn dictation (on|off)")).click()
+    until(lambda: "Dictation is" in page.locator("#say").inner_text(), "mode switched")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-device.png"))
+    page.click("#dialog >> text=Close")
+    page.click("#logShut")
+    assert not page.locator("#logPanel").is_visible()
+
+
+def deleting(page):
+    """Delete with the mouse over the list: one entry, then several chosen with Shift."""
+    rows, dialog = page.locator("#rows .row"), page.locator("#dialog")
+    names = lambda: [t.strip() for t in page.locator("#rows .row .t").all_inner_texts()]
+    keep = names()
+    for title in ("Gone 1", "Gone 2", "Gone 3"):
+        page.evaluate("""async t => {const p = await api('/notebook/pages', {title: t, page: '<p>x</p>'}); await api('/notebook/arrange', {ids: [p.id], day}); await load();}""", title)
+    until(lambda: rows.filter(has_text="Gone").count() == 3, "three to delete")
+    gone = rows.filter(has_text="Gone")
+    # Typing in a page with the mouse elsewhere, Delete stays an ordinary key.
+    gone.first.click()
+    page.locator("#doc .body").first.click()
+    page.keyboard.press("Delete")
+    assert not dialog.is_visible()
+    gone.first.hover()  # back over the list, though the cursor is still in the page
+    page.keyboard.press("Delete")
+    until(dialog.is_visible, "asked")
+    assert page.locator("#dialogTitle").inner_text() == "Delete this note?"
+    page.click("#dialog >> text=Cancel")
+    until(lambda: not page.locator("#dialogTitle").is_visible(), "cancelled")
+    assert gone.count() == 3
+    order = [k for k, t in enumerate(names()) if t.startswith("Gone")]
+    assert order == list(range(order[0], order[0] + 3)), names()
+    gone.first.click()
+    gone.last.click(modifiers=["Shift"])
+    page.keyboard.press("Delete")
+    until(dialog.is_visible, "asked for all")
+    assert page.locator("#dialogTitle").inner_text() == "Delete 3 notes?"
+    if SHOTS:
+        page.screenshot(path=SHOTS[0].replace(".png", "-delete.png"))
+    page.keyboard.press("Enter")
+    until(lambda: not dialog.is_visible() and names() == keep, "deleted for good")
+    assert "Deleted 3 notes" in page.locator("#say").inner_text()
+    assert page.evaluate("async () => (await api('/notebook/pages?q=Gone')).items.length + (await api('/notebook/pages?view=removed&q=Gone')).items.length") == 0
+
+
 def tag_icons(page, folder, shots):
     """Type a tag, paste a video on it, choose the crop, and see it on what was said."""
     clips = {}
@@ -240,13 +320,19 @@ def tag_icons(page, folder, shots):
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=2", *more, str(folder / name)], check=True)
         clips[name] = base64.b64encode((folder / name).read_bytes()).decode()
 
-    def paste(selector, name, kind):
-        page.locator(selector).evaluate("""(n, [b, name, kind]) => {const d = new DataTransfer();
+    def paste(selector, name, kind, how="paste"):
+        page.locator(selector).evaluate("""(n, [b, name, kind, how]) => {const d = new DataTransfer();
           d.items.add(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], name, {type: kind}));
-          n.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true}));}""", [clips[name], name, kind])
+          n.dispatchEvent(how === 'drop' ? new DragEvent('drop', {dataTransfer: d, bubbles: true, cancelable: true})
+            : new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true}));}""", [clips[name], name, kind, how])
     row = page.locator("#rows .row", has_text="for both of them")
     row.click()
     page.locator("#doc .tags").fill("later, Robot Fight")
+    paste("#doc .tags", "small.gif", "image/gif", "drop")  # straight onto the tag box
+    page.locator("#dialog .stage canvas").wait_for()
+    assert page.locator("#dialogTitle").inner_text() == "Icon for Robot Fight"
+    page.keyboard.press("Escape")
+    until(lambda: not page.locator("#dialogTitle").count(), "closed")
     paste("#doc .tags", "wide.mp4", "video/mp4")
     page.locator("#dialog .stage video").wait_for()
     assert page.locator("#dialogTitle").inner_text() == "Icon for Robot Fight"
@@ -260,13 +346,35 @@ def tag_icons(page, folder, shots):
     page.mouse.move(box["x"] + 80, box["y"] + 120, steps=4)
     page.mouse.up()
     assert left() != before
-    if shots:
-        page.screenshot(path=shots[0].replace(".png", "-crop.png"))
+
+    def trimmed(nudge):
+        """Drag both ends of the bar and bounce; the playhead must stay between them and turn round."""
+        bar = page.locator("#dialog .trimbar").bounding_box()
+        for grip, at in ((0, .25), (1, .6)):
+            handle = page.locator("#dialog .trimgrip").nth(grip).bounding_box()
+            page.mouse.move(handle["x"] + 7, handle["y"] + 10)
+            page.mouse.down()
+            page.mouse.move(bar["x"] + bar["width"] * at, handle["y"] + 10, steps=5)
+            page.mouse.up()
+        page.click("#dialog >> text=Bounce")
+        ends = [float(page.locator("#dialog .trimgrip").nth(n).get_attribute("aria-valuenow")) for n in (0, 1)]
+        assert abs(ends[0] - .5) < .06 and abs(ends[1] - 1.2) < .06, ends
+        page.wait_for_timeout(400)
+        seen = page.evaluate("""async () => {const out = [], h = document.querySelector('.trimhead');
+          for (let k = 0; k < 40; k++) {out.push(parseFloat(h.style.left) / 100 * 2); await new Promise(r => setTimeout(r, 50));} return out;}""")
+        assert min(seen) > ends[0] - .2 and max(seen) < ends[1] + .2, seen
+        steps = [y - x for x, y in zip(seen, seen[1:])]
+        assert any(s > .01 for s in steps) and any(s < -.01 for s in steps), seen
+        if shots:
+            page.screenshot(path=shots[0].replace(".png", nudge))
+    trimmed("-crop.png")
     paste("#dialog .stage", "small.gif", "image/gif")  # swap it before saving
-    page.locator("#dialog .stage img").wait_for()
+    page.locator("#dialog .stage canvas").wait_for()
+    trimmed("-gif.png")
     paste("#dialog .stage", "wide.mp4", "video/mp4")
     page.locator("#dialog .stage video").wait_for()
     until(lambda: page.locator("#dialog button.primary").is_enabled(), "video back")
+    trimmed("-crop2.png")
     page.click("#dialog button.primary")
     until(lambda: not page.locator("#dialog").is_visible(), "icon saved", 20)
     until(lambda: page.locator("#doc .chip img").count() == 1 and page.locator("#doc .chip.none").count() == 1, "chips")
@@ -274,6 +382,8 @@ def tag_icons(page, folder, shots):
     assert row.locator("img").evaluate("n => n.naturalWidth") == 96
     page.locator("#doc .chip", has_text="Robot Fight").click()  # change it later
     page.locator("#dialog .stage video").wait_for()
+    until(lambda: page.locator("#dialog .trimgrip").first.get_attribute("aria-valuenow") not in (None, "0.00"), "in point kept")
+    assert page.locator("#dialog >> text=Bounce").get_attribute("aria-pressed") == "true"
     page.keyboard.press("Escape")
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-tags.png"))
@@ -358,7 +468,7 @@ def main():
         roots = [root / n for n in ("data", "audio", "legacy")]
         for r in roots:
             r.mkdir()
-        (root / "clients.json").write_text(json.dumps({"me": {"token": "t" * 20, "scopes": ["read", "write"]}}))
+        (root / "clients.json").write_text(json.dumps({"me": {"token": "t" * 20, "scopes": ["read", "write", "device"]}}))
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
         probe.close()
@@ -442,7 +552,40 @@ def main():
             until(lambda: "Copied 1" in page.locator("#say").inner_text(), "Copied 1")
             assert clip().startswith("# *Faster menus*"), clip()
             # Sorting by product, the idea board, search, versions and combining.
-            page.select_option("#sort", "product")
+            status_bar(page, store, shots)
+            # The ribbon never shows a scroll bar: arrows and the wheel reach what a narrow window hides.
+            ribbon_is = lambda js: page.locator("#ribbon").evaluate("n => " + js)
+            tall = ribbon_is("n.offsetHeight")
+            arrows = page.locator("#ribbon .slide:visible")
+            assert ribbon_is("n.scrollWidth <= n.clientWidth") and arrows.count() == 0
+            page.set_viewport_size({"width": 760, "height": 860})
+            until(lambda: arrows.count() == 1, "arrow at the right")
+            assert ribbon_is("n.offsetHeight") == tall and ribbon_is("n.offsetHeight - n.clientHeight") <= 2 and ribbon_is("n.scrollHeight <= n.clientHeight")
+            if shots:
+                page.screenshot(path=shots[0].replace(".png", "-narrow.png"))
+            arrows.click()
+            until(lambda: arrows.count() == 2, "arrows at both ends")
+            page.locator("#ribbon").hover()
+            page.mouse.wheel(0, 2000)
+            until(lambda: arrows.count() == 1 and page.locator("#copyMd").evaluate("n => n.getBoundingClientRect().right <= innerWidth"), "last button in view")
+            page.click("#copyMd")
+            page.set_viewport_size({"width": 1400, "height": 860})
+            until(lambda: arrows.count() == 0, "everything fits again")
+            tops = page.locator(".listhead > :visible").evaluate_all("all => all.map(n => n.getBoundingClientRect()).map(r => (r.top + r.bottom) / 2)")
+            assert len(tops) == 4 and max(tops) - min(tops) < 3, tops  # one row
+            page.click("#productBy")
+            tiles = page.locator("#pop.tiles button")
+            assert tiles.count() == page.locator("#product option").count() and tiles.locator("img").count() == tiles.count() - 1
+            if shots:
+                page.screenshot(path=shots[0].replace(".png", "-products.png"))
+            tiles.and_(page.get_by_label("BoxCutter", exact=True)).click()
+            until(lambda: page.locator("#rows .row").count() == 1, "one product")
+            assert page.locator("#productBy img").get_attribute("alt") == "BoxCutter" and not page.locator("#pop").is_visible()
+            page.click("#productBy")
+            page.get_by_label("Every product", exact=True).click()
+            until(lambda: page.locator("#rows .row").count() > 1, "every product")
+            page.click("#sortBy")
+            page.get_by_role("menuitem", name="By product").click()
             page.locator("#rows .group", has_text="BoxCutter").wait_for()
             assert page.locator("#rows .group").count() >= 3
             page.locator("#views .row", has_text="Idea board").click()
@@ -453,7 +596,8 @@ def main():
             until(lambda: page.locator("#rows .row").count() == 1, "#rows .row 1")
             page.fill("#search", "")
             until(lambda: page.locator("#rows .row").count() == 6, "#rows .row 6")
-            page.select_option("#sort", "newest")
+            page.click("#sortBy")
+            page.get_by_role("menuitem", name="Newest first").click()
             page.locator("#days .open").first.click()
             page.locator("#days .kids .row").nth(4).wait_for()
             kids = page.locator("#days .kids .row")

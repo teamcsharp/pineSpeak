@@ -373,6 +373,19 @@ def update(db, pid, changes, actor):
     return get(db, pid)
 
 
+def delete(db, pid):
+    """Forget a page and everything kept about it. Its subpages move up to the page above it."""
+    row = db.execute("SELECT parent FROM prompts WHERE id=?", (pid,)).fetchone()
+    if row is None:
+        return False
+    now = time.time()
+    db.execute("UPDATE prompts SET parent=?,updated_at=? WHERE parent=?", (row["parent"], now, pid))
+    for table in ("prompt_revisions", "prompt_book_pages", "command_runs"):
+        db.execute(f"DELETE FROM {table} WHERE prompt_id=?", (pid,))
+    db.execute("DELETE FROM prompts WHERE id=?", (pid,))
+    return True
+
+
 def _below(db, pid):
     """Every page under this one, with how deep it is."""
     return db.execute("WITH RECURSIVE below(id,depth) AS (SELECT id,1 FROM prompts WHERE parent=? UNION "
