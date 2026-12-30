@@ -827,6 +827,8 @@ class _Cleaner(HTMLParser):
                 kept += ' alt="' + html.escape(given["alt"][:200]) + '"'
             if re.fullmatch(r"[0-9a-f]{32}", given.get("data-file") or ""):  # the file on the page that this picture stands for
                 kept += ' data-file="' + given["data-file"] + '"'
+            if re.fullmatch(r"[1-9][0-9]{0,3}", given.get("width") or ""):  # as large as it was before its edges were trimmed
+                kept += ' width="' + given["width"] + '"'
         for name, value in attrs:
             if name == "style":
                 rules = []

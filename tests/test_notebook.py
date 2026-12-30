@@ -960,6 +960,13 @@ def test_no_function_of_the_window_replaces_another():
     assert len(names) > 100 and [n for n, many in names.items() if many > 1] == []
 
 
+def test_a_trimmed_picture_keeps_its_width(store):
+    img = '<img src="data:image/png;base64,AAAA" data-file="' + "a" * 32 + '" width="%s">'
+    with store.connection() as db:
+        assert 'width="640"' in archive.create(db, "<p>Look" + img % 640 + "</p>", "A")["page"]
+        assert "width" not in archive.create(db, "<p>Look" + img % "100%" + "</p>", "B")["page"]
+
+
 def test_a_paragraph_knows_what_it_was_spoken_as(store):
     say(store, "First thought", key="one")
     say(store, "Second thought is an idea", key="two")
