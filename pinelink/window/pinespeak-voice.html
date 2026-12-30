@@ -9,7 +9,7 @@ const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;
 class Voice extends AudioWorkletProcessor{
  constructor(){super();this.set={style:'wah',volume:.5,follow:true};this.on=false;this.mix=0;this.env=0;this.slow=0;this.peak=.05;this.ph=0;this.lp=0;this.bp=0;this.lfo=0;this.wob=0;this.f=150;this.want=150;
   this.mono=new Float32Array(1024);this.mn=0;this.dec=0;this.dc=0;this.grain=Math.round(sampleRate*.11);this.a=new Float32Array(this.grain);this.b=new Float32Array(this.grain);this.g=0;this.hold=0;this.hn=0;this.ring=0;this.st=0;
-  this.notes=[];this.next=0;this.step=4;this.seen=0;this.count=0;this.pads=[];this.padAt=0;this.padN=0;this.warm=0;this.warm2=0;this.room=new Float32Array(8192);this.rw=0;this.sway=0;this.swell=0;this.keys=[];this.keyN=0;this.rest=1;this.since=9;this.kl=0;this.kb=0;this.bright=0;
+  this.notes=[];this.next=0;this.step=4;this.seen=0;this.count=0;this.pads=[];this.padAt=0;this.padN=0;this.warm=0;this.warm2=0;this.room=new Float32Array(8192);this.rw=0;this.sway=0;this.swell=0;this.keys=[];this.keyN=0;this.rest=1;this.since=9;this.kl=0;this.kb=0;this.wow=0;this.flut=0;this.hiss=0;this.pop=0;this.low=0;this.lowF=0;this.bright=0;
   this.port.onmessage=e=>{const d=e.data;if(d.set)this.set=d.set;if('on' in d)this.on=d.on;};}
  pitch(){const x=this.mono,n=1024,sr=sampleRate/4;let e=0;for(let i=0;i<n;i++)e+=x[i]*x[i];if(e/n<1e-6)return;let best=0,at=0;const lo=Math.floor(sr/340),hi=Math.floor(sr/75);
   for(let l=lo;l<=hi;l++){let s=0;for(let i=0;i<n-hi;i+=2)s+=x[i]*x[i+l];if(s>best){best=s;at=l;}}
@@ -18,17 +18,19 @@ class Voice extends AudioWorkletProcessor{
   let y=0;for(const n of this.notes){n.p+=n.f/T;y+=(Math.sin(TAU*n.p)+.28*Math.sin(TAU*2*n.p)*n.a+.1*Math.sin(TAU*4.01*n.p)*n.a*n.a)*n.a;n.a*=1-1.9/T;}return y*.2;}
  // the sound three times over, each a little late and drifting
  spread(x,deep){const T=sampleRate,r=this.room,w=this.rw;r[w]=x;this.sway+=.31/T;let y=x*.6;for(let k=0;k<3;k++){const d=(.013+.006*k+deep*Math.sin(TAU*(this.sway*(1+.37*k)+k/3)))*T,at=w-d+8192,a=Math.floor(at),q=at-a;y+=(r[a&8191]*(1-q)+r[(a+1)&8191]*q)*.45;}this.rw=(w+1)&8191;return y;}
- // slow, wide chords that melt into each other
+ // slow chords as from an old tape: they drift, sound muffled, hiss a little and crackle
  chorus(){const T=sampleRate;if(this.padAt--<=0){this.padAt=Math.round(T*5.5);const c=[[45,52,59,60,64],[41,48,57,60,67],[48,55,59,64,67],[43,50,57,59,62]][this.padN++%4];for(const p of this.pads)p.go=0;this.pads=this.pads.filter(p=>p.a>.001).slice(-10);
    for(const m of c)this.pads.push({f:440*Math.pow(2,(m-69)/12),p:[Math.random(),Math.random(),Math.random()],a:0,go:1});}
-  let y=0;for(const n of this.pads){n.a+=(n.go-n.a)/(T*(n.go?.9:1.6));let v=0;for(let k=0;k<3;k++){n.p[k]+=n.f*(1+(k-1)*.0038)/T;if(n.p[k]>=1)n.p[k]-=1;v+=4*Math.abs(n.p[k]-.5)-1+.35*(2*n.p[k]-1);}y+=v*n.a;}
-  const k=TAU*(850+350*Math.sin(TAU*this.sway*.4))/T;this.warm+=(y*.055-this.warm)*k;this.warm2+=(this.warm-this.warm2)*k;return this.spread(this.warm2,.0035)*1.5;}
+  this.wow+=.55/T;this.flut+=6.3/T;const tape=1+.0055*Math.sin(TAU*this.wow)+.0011*Math.sin(TAU*this.flut);let y=0;for(const n of this.pads){n.a+=(n.go-n.a)/(T*(n.go?.9:1.6));let v=0;for(let k=0;k<3;k++){n.p[k]+=n.f*tape*(1+(k-1)*.0038)/T;if(n.p[k]>=1)n.p[k]-=1;v+=4*Math.abs(n.p[k]-.5)-1+.35*(2*n.p[k]-1);}y+=v*n.a;}
+  const k=TAU*(720+220*Math.sin(TAU*this.sway*.4))/T;this.warm+=(y*.055-this.warm)*k;this.warm2+=(this.warm-this.warm2)*k;this.hiss+=((Math.random()*2-1)-this.hiss)*.25;if(Math.random()<7/T)this.pop=(Math.random()*2-1)*.16;this.pop*=.93;
+  const out=Math.tanh(this.spread(this.warm2,.0035)*2.1);return out*.85+this.hiss*.006+this.pop*.5;}
  // a new chord with each phrase, and with every second of a long one
  chord(lvl,quiet,follow){const T=sampleRate;this.since+=1/T;if(quiet||lvl<.12)this.rest+=1/T;const speaks=!follow||(!quiet&&lvl>.3);
-  if(speaks&&(this.since>1.15||(this.rest>.16&&this.since>.38))){this.since=0;this.bright=1;const c=[[53,60,64,67,69],[55,59,62,65,69],[52,59,62,67,71],[57,60,64,67,71],[50,57,60,64,65],[55,60,62,65,69],[48,55,59,64,67],[48,58,62,64,69]][this.keyN++%8];for(const n of this.keys)n.go=0;this.keys=this.keys.filter(n=>n.a>.002).slice(-10);
+  if(speaks&&(this.since>1.15||(this.rest>.16&&this.since>.38))){this.since=0;this.bright=1;const c=[[53,60,64,67,69],[55,59,62,65,69],[52,59,62,67,71],[57,60,64,67,71],[50,57,60,64,65],[55,60,62,65,69],[48,55,59,64,67],[48,58,62,64,69]][this.keyN++%8];this.lowF=440*Math.pow(2,((c[0]%12)+36-69)/12);for(const n of this.keys)n.go=0;this.keys=this.keys.filter(n=>n.a>.002).slice(-10);
    c.forEach((m,k)=>this.keys.push({f:440*Math.pow(2,(m-69)/12),p:Math.random(),q:Math.random(),a:0,go:1,wait:Math.round(T*.014*k)}));}
   if(speaks)this.rest=0;this.bright*=1-2.2/T;let y=0;for(const n of this.keys){if(n.wait-->0)continue;if(n.go===1&&n.a>.97)n.go=.55;n.a+=(n.go-n.a)/(T*(n.go===1?.006:n.go?.5:.12));n.p+=n.f*1.003/T;if(n.p>=1)n.p-=1;n.q+=n.f*.997/T;if(n.q>=1)n.q-=1;y+=((2*n.p-1)*.6+(n.q<.5?.4:-.4))*n.a;}
-  const k=2*Math.sin(Math.PI*(700+2600*this.bright)/T);this.kl+=k*this.kb;this.kb+=k*(y*.16-this.kl-.8*this.kb);return this.spread(this.kl,.0022);}
+  this.low+=this.lowF/T;if(this.low>=1)this.low-=1;const bass=this.lowF?(Math.sin(TAU*this.low)+.35*Math.sin(TAU*2*this.low))*(.45+.55*this.bright):0;
+  const k=2*Math.sin(Math.PI*(700+2600*this.bright)/T);this.kl+=k*this.kb;this.kb+=k*(y*.16-this.kl-.8*this.kb);return this.spread(this.kl,.0022)+bass*.16;}
  process(ins,outs){const m=ins[0]?.[0],song=ins[1],dry=outs[0][0],wet=outs[1][0],n=dry.length,T=sampleRate,s=this.set,fade=1/(T*.012);
   for(let i=0;i<n;i++){const x=m?m[i]:0;
    // how loud, against how loud this voice usually is
@@ -90,7 +92,7 @@ stand.on('voice',m=>{if(m.recording!==undefined&&m.recording!==recording){record
  if(m.settings){const old=set;set=m.settings;if(!old||old.mic!==set.mic||(old.style==='off')!==(set.style==='off')){song=null;void rebuild();}else{if(old.style!==set.style||old.file!==set.file||old.folder!==set.folder)song=null;live?.apply();if(['songs','file'].includes(set.style)&&!song)void fetchSong();}}
  if(m.preview)void preview();});
 let again=0;navigator.mediaDevices.addEventListener('devicechange',()=>{clearTimeout(again);again=setTimeout(rebuild,1200);});
-const NAMES={wah:'Nanny',brr:'Brr brr brr',robot:'Broken robot',melody:'Gentle melody',chorus:'Ambient chorus',chord:'High chord'};
+const NAMES={wah:'Nanny',brr:'Brr brr brr',robot:'Broken robot',melody:'Gentle melody',chorus:'Ambient chorus',chord:'HiChord'};
 const report=async()=>{const d=await devices();stand.status({mics:d.mics.map(m=>m.name),mic:live?.mic||trial?.mic||'',output:d.out?.label||'',live:!!live,trying:!!trial,title:(trial||live)?.title||'',playing:!live||!recording||set.style==='silence'?'':['songs','file'].includes(set.style)?live.heard()?live.title:'':NAMES[set.style]||'',level:Math.round(Math.min(1,level||0)*100)/100,trouble});};
 const BANDS=18,LOW=90,HIGH=6500;
 function bars(me){const all=new Uint8Array(me.ear.frequencyBinCount),bin=me.ctx.sampleRate/me.ear.fftSize,out=[];me.ear.getByteFrequencyData(all);

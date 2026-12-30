@@ -10,7 +10,7 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 The widget's list goes back to the very first entry as it is scrolled, and icons at its top show only one category, program, product or project.
 
-Two new sounds can replace your voice: Ambient chorus and High chord.
+Two new sounds can replace your voice: Ambient chorus (lo-fi) and HiChord.
 
 The sound that replaces your voice reaches every program: while one is chosen, the virtual microphone is Windows' own microphone. The one you had comes back when it is switched off.
 
