@@ -28,6 +28,8 @@ The Notebook's Draw tab draws on the pages themselves, with pens, highlighter, e
 
 Every page says under its heading where its words went: the program, the project and the tab, and on which PC. Antigravity's shortened window names are written out in full. The Select arrow also picks up ink on a page, to move or delete it.
 
+When a page opens, the time and day it was made roll into place beside it. The Transition tab turns this on or off, for all pages or one, and its engine changes the timing, movement, fonts, size and parts. Names of tabs under the heading are written in full.
+
 Pine Box's install button for Live Link now also adds a Windows service, PineLink, that starts with the computer. It starts PineLink on the user's desktop at sign-in, and again if it stops.
 
 F5 takes the Notebook window apart into cubes, shows the rebuild in a terminal, and puts the new window together again.

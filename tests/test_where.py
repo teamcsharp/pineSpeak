@@ -43,10 +43,22 @@ def test_without_antigravitys_list_the_name_still_says_the_program(tmp_path, mon
     assert link.window_name({"title": "docbox - docBox - Antigra...", "exe": "Antigravity.exe"}) == "docbox - docBox - Antigravity"
 
 
+def test_claude_codes_short_tab_names_are_completed(tmp_path, monkeypatch):
+    monkeypatch.setattr(link.Path, "home", classmethod(lambda cls: cls(str(tmp_path))))
+    monkeypatch.setattr(link, "_whole_tabs", {})
+    for folder, name in (("c---tools-pineSpeak", "PineSpeak command logging and routing"), ("c---tools-other", "PineSpeak command logger")):
+        d = tmp_path / ".claude" / "projects" / folder
+        d.mkdir(parents=True)
+        (d / "a.jsonl").write_text('{"type":"user","message":"x"}\n{"type":"ai-title","aiTitle":"' + name + '"}\n', encoding="utf-8")
+    ask = lambda title: link.window_name({"title": title, "exe": "Code.exe"})
+    assert ask("PineSpeak command loggin\u2026 - pineSpeak - Visual Studio Code") == 'PineSpeak command logging and routing - pineSpeak - Visual Studio Code'
+    assert ask("Nothing like it\u2026 - pineSpeak - Visual Studio Code") == "Nothing like it\u2026 - pineSpeak - Visual Studio Code"
+
+
 def test_a_long_title_keeps_its_project_and_program():
-    name = link.window_name({"title": "x" * 200 + " - pineSpeak - Visual Studio Code", "exe": "Code.exe"})
-    assert len(name) == 120 and name.endswith("x\u2026 - pineSpeak - Visual Studio Code")
-    assert len(link.window_name({"title": "y" * 200})) == 120
+    name = link.window_name({"title": "x" * 400 + " - pineSpeak - Visual Studio Code", "exe": "Code.exe"})
+    assert len(name) == 300 and name.endswith("x\u2026 - pineSpeak - Visual Studio Code")
+    assert len(link.window_name({"title": "y" * 400})) == 300
 
 
 def test_a_report_without_a_window_gets_the_one_in_front(antigravity):

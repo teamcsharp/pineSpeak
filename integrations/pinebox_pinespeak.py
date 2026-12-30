@@ -118,7 +118,7 @@ class ProfilerDeliveryRequest(BaseModel):
     paste_ms: float | None = Field(default=None, ge=0, le=60000)
     delivery_mode: str | None = Field(default=None, max_length=40)
     client_name: str | None = Field(default=None, max_length=80)
-    target_app: str | None = Field(default=None, max_length=120)
+    target_app: str | None = Field(default=None, max_length=400)
 
 
 class LiveSettingsRequest(BaseModel):

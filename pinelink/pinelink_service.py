@@ -83,7 +83,31 @@ def _antigravity_window(title: str) -> str | None:
     return None
 
 
-def window_name(info: dict[str, Any], limit: int = 120) -> str:
+_whole_tabs: dict[tuple[str, str], str] = {}
+
+
+def _claude_tab(stem: str, project: str) -> str | None:
+    """Claude Code cuts the name of its tab after 24 characters. Its session files hold the whole name; nothing else is taken from them."""
+    if (stem, project) in _whole_tabs:
+        return _whole_tabs[stem, project]
+    slug = "-" + re.sub(r"[^a-z0-9]", "-", project.lower())
+    try:
+        found = [f for d in (Path.home() / ".claude" / "projects").iterdir() if d.name.lower().endswith(slug) for f in d.glob("*.jsonl")]
+        for file in sorted(found, key=lambda f: f.stat().st_mtime, reverse=True)[:40]:
+            with file.open("rb") as h:
+                h.seek(max(0, file.stat().st_size - 1_500_000))
+                names = re.findall(rb'"(?:aiTitle|customTitle)":("(?:[^"\\]|\\.)*")', h.read())
+            for raw in reversed(names):
+                name = " ".join(json.loads(raw).split())
+                if name.startswith(stem):
+                    _whole_tabs[stem, project] = name
+                    return name
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def window_name(info: dict[str, Any], limit: int = 300) -> str:
     """The window words went to, as "tab - project - program", with the program's name kept when it is long."""
     title = " ".join(str(info.get("title") or "").split())
     exe = str(info.get("exe") or "").lower()
@@ -99,6 +123,11 @@ def window_name(info: dict[str, Any], limit: int = 120) -> str:
             elif cut:
                 parts[-1] += "\u2026"
             title = " - ".join([*parts, "Antigravity"])
+    tab = re.match(r"(.+?)(?:\u2026|\.\.\.) - (.+) - ((?:Visual Studio Code|Cursor).*)$", title)
+    if tab:
+        whole = _claude_tab(tab[1], tab[2])
+        if whole:
+            title = " - ".join([whole, tab[2], tab[3]])
     if not title:
         return {"antigravity.exe": "Antigravity", "code.exe": "Visual Studio Code"}.get(exe, "")
     if len(title) > limit:
@@ -1595,7 +1624,7 @@ class PineLinkService:
         text = format_dialogue(str(out.get("text") or ""))
         if not text:
             return
-        fg_title = window_name(self.win32.foreground_info())
+        fg = self.win32.foreground_info()
         t0 = time.perf_counter()
         probe = self.win32.probe_paste_target()
         probe_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -2079,7 +2108,7 @@ class PineLinkService:
                     now_local = time.time()
                     offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
                     recv_srv = now_local + offset
-                    fg_title = window_name(self.win32.foreground_info())
+                    fg = self.win32.foreground_info()
                     t_probe0 = time.perf_counter()
                     probe = self.win32.probe_paste_target()
                     probe_ms = round((time.perf_counter() - t_probe0) * 1000.0, 1)
@@ -2117,7 +2146,7 @@ class PineLinkService:
                                 "paste_ms": paste_ms,
                                 "delivery_mode": delivery,
                                 "client_name": "PineLink-Nabu@" + socket.gethostname(),
-                                "target_app": fg_title or None,
+                                "target_app": window_name(fg) or None,
                             },
                             timeout=3.0,
                         )
@@ -2442,7 +2471,7 @@ class PineLinkService:
                         srv_time = page.get("server_time")
                         offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
                         recv_srv = now_local + offset
-                        fg_title = window_name(self.win32.foreground_info())
+                        fg = self.win32.foreground_info()
                         t_probe0 = time.perf_counter()
                         probe_ms = 0.0
                         paste_ms = 0.0
@@ -2474,7 +2503,7 @@ class PineLinkService:
                                 "paste_ms": paste_ms,
                                 "delivery_mode": delivery,
                                 "client_name": "PineLink@" + socket.gethostname(),
-                                "target_app": fg_title or None,
+                                "target_app": window_name(fg) or None,
                             }, timeout=3.0)
                         self.last_transcript = {
                             "at": time.time(),
@@ -2682,7 +2711,7 @@ class PineLinkService:
                             srv_time = page.get("server_time")
                             offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
                             recv_srv = now_local + offset
-                            fg_title = window_name(self.win32.foreground_info())
+                            fg = self.win32.foreground_info()
                             t_probe0 = time.perf_counter()
                             probe = self.win32.probe_paste_target()
                             probe_ms = round((time.perf_counter() - t_probe0) * 1000.0, 1)
@@ -2712,7 +2741,7 @@ class PineLinkService:
                                     "paste_ms": paste_ms,
                                     "delivery_mode": "rtc_" + delivery,
                                     "client_name": "PineLink-RTC@" + socket.gethostname(),
-                                    "target_app": fg_title or None,
+                                    "target_app": window_name(fg) or None,
                                 }, timeout=3.0)
                             self.last_transcript = {
                                 "at": time.time(),

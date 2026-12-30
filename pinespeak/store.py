@@ -1228,7 +1228,7 @@ class Store:
         if "transcript_preview" in clean:
             clean["transcript_preview"] = str(clean["transcript_preview"]).replace("\n", " ").strip()[:180]
         if "target_app" in clean:
-            clean["target_app"] = str(clean["target_app"]).strip()[:120]
+            clean["target_app"] = str(clean["target_app"]).strip()[:400]
         if "client_name" in clean:
             clean["client_name"] = str(clean["client_name"]).strip()[:80]
         if "error" in clean:

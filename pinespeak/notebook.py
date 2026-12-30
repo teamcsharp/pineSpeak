@@ -63,6 +63,50 @@ class Matching(BaseModel):
     ignore: BoardWords
 
 
+class MovePart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    on: bool
+    start: int = Field(ge=0, le=8000)
+    length: int = Field(ge=50, le=8000)
+
+
+class MoveParts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    month: MovePart
+    digits: MovePart
+    ampm: MovePart
+    line: MovePart
+    day: MovePart
+    spread: MovePart
+
+
+FontName = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[\w .-]+$")]
+
+
+class Transition(BaseModel):
+    """How a page shows when it was made. Times are in milliseconds."""
+    model_config = ConfigDict(extra="forbid")
+    on: bool
+    place: Literal["left", "right", "above"]
+    size: int = Field(ge=60, le=160)
+    colour: str = Field(pattern=r"^#[0-9a-f]{6}$")
+    time_font: FontName
+    day_font: FontName
+    seconds: bool
+    hour24: bool
+    month: Literal["month", "date", "full"]
+    motion: Literal["roll", "flip"]
+    landing: Literal["soft", "snap", "even"]
+    speed: int = Field(ge=25, le=300)
+    parts: MoveParts
+
+
+class TransitionPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=archive.ID)
+    on: bool | None
+
+
 class PageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: str | None = Field(default=None, max_length=_PAGE_LIMIT)
@@ -495,6 +539,41 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             except KeyError:
                 raise HTTPException(404, "That is not on the Quick Board")
         return page_references(pid, client)
+
+    def kept(db, key, empty):
+        row = db.execute("SELECT value FROM library_metadata WHERE key=?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else empty
+
+    def keep(db, key, value):
+        db.execute("INSERT INTO library_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+
+    def transition_now(db):
+        return {"design": kept(db, "page_transition", None), "pages": kept(db, "page_transition_pages", {})}
+
+    @app.get(base + "/notebook/transition")
+    def transition(client=read):
+        """What plays beside a page as it opens, the same on every computer, and the pages that differ."""
+        with store.connection() as db:
+            return transition_now(db)
+
+    @app.post(base + "/notebook/transition")
+    def transition_change(req: Transition, client=write):
+        fonts.pack("".join(f'<p style="font-family:{name}">' for name in (req.time_font, req.day_font)))
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            keep(db, "page_transition", req.model_dump())
+            return transition_now(db)
+
+    @app.post(base + "/notebook/transition/page")
+    def transition_page(req: TransitionPage, client=write):
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            pages = kept(db, "page_transition_pages", {})
+            pages.pop(req.id, None)
+            if req.on is not None:
+                pages[req.id] = req.on
+            keep(db, "page_transition_pages", dict(list(pages.items())[-5000:]))
+            return transition_now(db)
 
     @app.get(base + "/notebook/board/matching")
     def matching(client=read):

@@ -1,4 +1,5 @@
 """Drive the notebook window in a real browser against a temporary library. Usage: notebook_smoke.py [screenshot.png]"""
+import os
 import math
 import base64
 import json
@@ -243,10 +244,12 @@ def status_bar(page, store, shots):
     middle = page.locator("#focusDay").bounding_box()
     assert abs(middle["x"] + middle["width"] / 2 - 700) < 2 and page.locator("#status").bounding_box()["y"] > 820
     page.locator("#days .day .row").last.click()
-    until(lambda: "Friday, December 25" in page.locator("#focusDay").inner_text(), "older day")
+    old = time.localtime(time.mktime((*time.localtime()[:3], 12, 0, 0, 0, 0, -1)) - 4 * 86400)
+    until(lambda: time.strftime("%A, %B ", old) + str(old.tm_mday) in page.locator("#focusDay").inner_text(), "older day")
     assert page.locator("#listTitle").inner_text() == "All requests"
     page.locator("#days .day .row").first.click()
-    until(lambda: "Monday, December 28" in page.locator("#focusDay").inner_text(), "newer day")
+    new = time.localtime(time.mktime((*time.localtime()[:3], 12, 0, 0, 0, 0, -1)) - 86400)
+    until(lambda: time.strftime("%A, %B ", new) + str(new.tm_mday) in page.locator("#focusDay").inner_text(), "newer day")
     page.click("#logLast")
     lines = page.locator("#logLinesBox div")
     with store.connection() as db:
@@ -705,6 +708,76 @@ def insertion_lines(page, shots):
     page.click("#dialog >> text=Delete >> nth=-1")
     until(lambda: "song.zip" not in kinds(), "deleted")
     assert not said.is_visible() or "bad" not in (said.get_attribute("class") or ""), said.inner_text()
+
+
+def transitions(page, app, shots):
+    """The widget that shows when a page was made, its tab and the engine that edits it."""
+    page.set_viewport_size({"width": 1630, "height": 900})
+    page.evaluate("document.querySelector('.sidehead .only').click()")
+    page.locator("#rows .row").nth(4).click()  # said at noon
+    shown = page.locator("#doc .when")
+    until(lambda: shown.count() == 1, "the widget")
+    moving = lambda: page.evaluate("document.querySelector('#doc .when').moves.some(a => a.playState === 'running')")
+    assert moving()
+    if shots:
+        for k in range(1, 9):
+            page.evaluate("t => { for (const a of document.querySelector('#doc .when').moves) { a.pause(); a.currentTime = t; } }", k * 380)
+            page.locator("#page").screenshot(path=shots[0].replace(".png", f"-when{k}.png"))
+        page.evaluate("document.querySelector('#doc .when').moves.forEach(a => a.play())")
+    until(lambda: not moving(), "at rest")
+    page.wait_for_timeout(300)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-when.png"))
+    # In the middle of the space beside the words, which moved over by 20.
+    box = page.evaluate("""() => { const r = s => document.querySelector(s).getBoundingClientRect(), p = r('#page'), w = r('#doc .when .in'), d = r('#doc .sec');
+        return {before: w.left - p.left, after: d.left - w.right, wide: w.width, beside: d.left - p.left, usual: (document.querySelector('#page').clientWidth - 900) / 2, top: w.top - d.top}; }""")
+    assert abs(box["before"] - box["after"]) < 3 and box["before"] >= 14, box
+    assert abs(box["beside"] - box["usual"] - 20) < 2 and box["wide"] > 150, box
+    words = shown.get_attribute("aria-label")
+    assert "12:00:00" in words and "PM" in words, words
+    # Saving or typing does not play it again, opening another page does.
+    page.locator("#doc .body").click()
+    page.keyboard.type("more ")
+    until(lambda: page.locator("#saved").inner_text() == "Saved", "saved")
+    assert not moving()
+    assert "12:00" not in page.evaluate("document.querySelector('#doc .body').innerText")
+    page.click('#tabs >> text="Transition"')
+    page.click("#ribbon >> text=This page")
+    until(lambda: shown.count() == 0 and page.evaluate("document.querySelector('#page').style.paddingLeft") == "", "hidden here")
+    page.locator("#rows .row").first.click()
+    until(lambda: shown.count() == 1, "still on others")
+    page.click("#ribbon >> text=Month")
+    until(lambda: page.locator("#doc .when .wword.over").count() == 1, "the month")
+    # The engine: fonts, movement and the timeline.
+    page.click("#engine")
+    stage = page.locator(".engine .wstage .when")
+    stage.wait_for()
+    assert page.locator(".engine .wlane").count() == 6
+    page.select_option(".engine .sets select >> nth=0", "flip")
+    until(lambda: page.locator(".engine .wstage .faces").count() > 5, "cards")
+    clip = page.locator(".engine .wclip").nth(3)
+    b = clip.bounding_box()
+    page.mouse.move(b["x"] + 5, b["y"] + 8)
+    page.mouse.down()
+    page.mouse.move(b["x"] + 85, b["y"] + 8, steps=4)
+    page.mouse.up()
+    page.click(".engine .sets button >> nth=0")
+    page.fill("dialog #pop input", "kitchen")
+    page.locator("dialog #pop .row", has_text="Kitchen").click()
+    until(lambda: "Kitchen" in page.locator(".engine .sets button").nth(0).inner_text(), "another font")
+    page.locator(".engine .run input").evaluate("n => { n.value = 700; n.dispatchEvent(new Event('input')); }")
+    page.wait_for_timeout(300)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-engine.png"))
+    page.click(".engine >> text=Save")
+    until(lambda: page.locator("#dialog[open]").count() == 0, "engine closed")
+    kept = page.evaluate("api('/notebook/transition').then(r => r.design)")
+    assert kept["motion"] == "flip" and kept["parts"]["line"]["start"] > 1600 and kept["parts"]["month"]["on"] and "Kitchen" in kept["time_font"], kept
+    assert page.locator("#pop").count() == 1 and page.evaluate("$('pop').parentElement === document.body")
+    until(lambda: page.locator("#doc .when .faces").count() > 5, "used on the page")
+    page.click("#ribbon >> text=Every page")
+    until(lambda: shown.count() == 0, "off everywhere")
+    page.click('#tabs >> text="Home"')
 
 
 def draw_tab(page, app, shots):
@@ -1438,6 +1511,8 @@ def main():
         (fonts / "kitchen.ttf").write_bytes(renamed(Path("C:/Windows/Fonts/comic.ttf").read_bytes()))
         spoiled = renamed(Path("C:/Windows/Fonts/comic.ttf").read_bytes()).replace("Kitchen 45 XX".encode("utf-16-be"), "Spoiled 45 XX".encode("utf-16-be"))
         (fonts / "spoiled.ttf").write_bytes(spoiled.replace(b"cmap", b"xmap", 1))
+        for extra in Path(os.environ["NOTEBOOK_FONTS"]).glob("*.ttf") if os.environ.get("NOTEBOOK_FONTS") else ():
+            (fonts / extra.name).write_bytes(extra.read_bytes())
         app = create_app(Config(*roots, root / "clients.json", scheduler=False, font_dirs=(fonts,), public_url=f"http://127.0.0.1:{port}"), start_worker=False, mount_mcp=False)
         store, noon = app.state.store, time.mktime((*time.localtime()[:3], 12, 0, 0, 0, 0, -1)) - 86400
         for n, words in enumerate(SAID):
@@ -1484,7 +1559,16 @@ def main():
                 assert not problems, problems
                 print("notebook reminders passed")
                 return
+            if "--transition" in sys.argv:
+                transitions(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook transitions passed")
+                return
             if "--draw" in sys.argv:
+                page.evaluate("saveWhen({...structuredClone(WHEN), on: false})")  # the words keep their full width
                 films_and_learning(page, app, shots)
                 draw_tab(page, app, shots)
                 browser.close()

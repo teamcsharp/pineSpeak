@@ -881,3 +881,24 @@ def test_entries_say_which_pc_and_program_they_went_to(store):
         got = archive.where({"app": window, "pc": "PineLink-Nabu@DESK", "delivered": "nabu_inserted"})
         assert got == {"app": app, "project": project, "tab": tab, "pc": "DESK", "how": "typed"}, window
     assert archive.where({"app": None, "pc": "PineBox@DESK", "delivered": "clipboard_fallback"}) == {"app": None, "project": None, "tab": None, "pc": "DESK", "how": "copied"}
+
+
+def test_the_transition_design_is_shared_and_pages_can_differ(config):
+    share = config.data_dir.parent / "share"
+    share.mkdir()
+    (share / "a.ttf").write_bytes(font("Neon"))
+    config.font_dirs = (share,)
+    app, url, writer = create_app(config, start_worker=False, mount_mcp=False), BASE + "/notebook/transition", auth("write-test-token")
+    part = {"on": True, "start": 100, "length": 600}
+    design = {"on": True, "place": "left", "size": 100, "colour": "#a3a5a6", "time_font": "Neon", "day_font": "Bfont", "seconds": True, "hour24": False,
+              "month": "month", "motion": "roll", "landing": "soft", "speed": 100, "parts": {k: part for k in ("month", "digits", "ampm", "line", "day", "spread")}}
+    with TestClient(app) as c:
+        assert c.get(url, headers=auth()).json() == {"design": None, "pages": {}}
+        assert c.post(url, json=design, headers=auth()).status_code == 403
+        assert c.post(url, json=design, headers=writer).json()["design"] == design
+        assert any((config.data_dir / "fonts").glob("*.ttf"))  # kept, for when the font folder is away
+        for bad in ({"colour": "red;}"}, {"time_font": 'x"; color:red'}, {"speed": 0}, {"parts": {}}, {"extra": 1}):
+            assert c.post(url, json={**design, **bad}, headers=writer).status_code == 422, bad
+        assert c.post(url + "/page", json={"id": "capture:one", "on": False}, headers=writer).json()["pages"] == {"capture:one": False}
+        assert c.get(url, headers=auth()).json() == {"design": design, "pages": {"capture:one": False}}
+        assert c.post(url + "/page", json={"id": "capture:one", "on": None}, headers=writer).json()["pages"] == {}

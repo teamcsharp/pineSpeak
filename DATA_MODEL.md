@@ -33,6 +33,8 @@ prompts.reminder, due_at, reminded_at and done_at hold reminders (reminders.py);
 
 prompts.ink holds what is drawn on a page (ink.py) and prompts.learned_for the wording whose corrections were already learned from. library_metadata learned_words keeps corrections that were refused, are only suspected, or were learned by themselves (learning.py).
 
+library_metadata page_transition is the design of the widget that shows when a page was made (notebook.py Transition), and page_transition_pages the pages where it is on or off regardless of it.
+
 prompts.whole marks a short page as meant, so it is not listed as a failed capture; which pages are is worked out when listed and never stored.
 
 The Quick Board adds prompts.board and the table prompt_files (one row per file on a page). The files themselves are in data/board, named by prompt_files.blob; copied pages share one, and it is deleted with the last row that names it. References from pages to entries are worked out when shown and never stored; only corrections are: board_words (words added to or taken off an entry), board_choices (an entry put on or taken off one page) and board_settings (how closely words must match, and words to ignore).
