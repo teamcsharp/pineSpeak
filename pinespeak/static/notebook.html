@@ -193,8 +193,8 @@ let fetched=[],book=null,books=[];const shape={rows:new Map(),days:new Map()},fo
 function recall(k,other){try{return JSON.parse(localStorage.getItem('notebook.'+k))??other;}catch{return other;}}
 function remember(k,v){try{localStorage.setItem('notebook.'+k,JSON.stringify(v));}catch{}leaveSettings();}
 // PineLink keeps a copy of this window's settings, see OwnProfile in PineLinkTray.cs.
-function leaveSettings(){if(!LOCAL||location.hostname!=='localhost')return;clearTimeout(leaveSettings.t);leaveSettings.t=setTimeout(()=>{const all={};for(let k=0;k<localStorage.length;k++){const n=localStorage.key(k);if(n.startsWith('notebook.'))all[n]=localStorage.getItem(n);}
- if(!all['notebook.carried'])return;fetch(API+'/local/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(all)}).catch(()=>{});},1500);}
+function leaveSettings(ms=1500){if(!LOCAL||location.hostname!=='localhost')return;clearTimeout(leaveSettings.t);leaveSettings.t=setTimeout(()=>{const all={};for(let k=0;k<localStorage.length;k++){const n=localStorage.key(k);if(n.startsWith('notebook.'))all[n]=localStorage.getItem(n);}
+ if(!all['notebook.carried'])return;fetch(API+'/local/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(all)}).then(r=>r.ok,()=>false).then(ok=>{if(!ok)leaveSettings(60000);});},ms);}
 leaveSettings();
 function tree(ids,where){const inside=new Set(ids),under=new Map(),out=[];for(const id of ids){const p=items.get(id).parent,k=inside.has(p)&&p!==id?p:null;if(!under.has(k))under.set(k,[]);under.get(k).push(id);}
  const walk=(k,level)=>{for(const id of under.get(k)||[]){shape[where].set(id,{level,kids:(under.get(id)||[]).length});out.push(id);if(!folded.has(id)&&level<5)walk(id,level+1);}};walk(null,0);return out;}
