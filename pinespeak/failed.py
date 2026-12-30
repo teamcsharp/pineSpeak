@@ -44,5 +44,5 @@ def use(db):
 
 # Never what someone wrote, changed, tagged, filed or kept, nor an idea or a command.
 WHERE = ["length(text)<=%d" % LONGEST, "failed_kind(text) IS NOT NULL", "whole=0", "board=0", "source!='note'", "page IS NULL", "title IS NULL", "tags='[]'",
-         "idea=0", "awaiting_idea=0", "projects_set=0", "parent IS NULL", "filed_day IS NULL", "place IS NULL", "run.id IS NULL", "NOT EXISTS(SELECT 1 FROM prompt_files f WHERE f.page=prompts.id)",
+         "idea=0", "reminder=0", "awaiting_idea=0", "projects_set=0", "parent IS NULL", "filed_day IS NULL", "place IS NULL", "run.id IS NULL", "NOT EXISTS(SELECT 1 FROM prompt_files f WHERE f.page=prompts.id)",
          "NOT EXISTS(SELECT 1 FROM prompt_book_pages b WHERE b.prompt_id=prompts.id)", "NOT EXISTS(SELECT 1 FROM prompts c WHERE c.parent=prompts.id AND c.removed_at IS NULL)"]

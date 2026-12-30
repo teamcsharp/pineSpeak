@@ -20,6 +20,8 @@ The Notebook's list is set apart by day and hour, and can be sorted by 15 minute
 
 The Notebook's sidebar can be collapsed to a column of icons.
 
+Reminders have a list of their own and appear on the PC in use when they are due. "To the DJs, play ..." plays the song on Pine Box and sends the DJs a message from upstairs. A microphone in the Notebook's top bar starts the pendant and writes where the cursor is. A pencil beside the cursor opens a clipboard with macros that all PCs share. The Notebook window has a browser profile of its own, so Edge no longer puts its buttons over the pages.
+
 Links to videos in the Notebook have a player under them. Corrections typed on a page are learned: a word heard wrong is written right from then on. The list can be shown without icons.
 
 The Notebook's Draw tab draws on the pages themselves, with pens, highlighter, eraser, lasso, ruler, shapes, rule lines, replay, and handwriting turned into text or math on Spark.

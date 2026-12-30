@@ -18,7 +18,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, commands, devices, learning, product_icons, references
+from . import archive, board, clips, commands, devices, learning, product_icons, references
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -29,7 +29,7 @@ from .store import StoreConflict
 _COMMAND_ID = r"^[A-Za-z0-9_-]{1,40}$"
 _BOOK_ID = r"^[0-9a-f]{32}$"
 _PAGE_LIMIT = 3_000_000  # pictures are kept inside the page; PineLink passes on up to 4 MB
-View = Literal["all", "ideas", "projects", "requests", "commands", "removed", "board", "failed"]
+View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed"]
 
 
 class NewPage(BaseModel):
@@ -74,6 +74,24 @@ class PageChange(BaseModel):
     unread: bool = False
     whole: bool = False  # short, but not a failed capture
     ink: drawn.Ink | None = None
+    reminder: bool = False
+    due: float | None = Field(default=None, ge=0, le=32503680000)
+    done: bool = False
+
+
+class NewClip(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=200_000)
+    html: str | None = Field(default=None, max_length=4_000_000)
+    name: str | None = Field(default=None, max_length=120)
+    kept: bool = False
+
+
+class ClipChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, max_length=120)
+    kept: bool | None = None
+    removed: bool = False
 
 
 class Arrange(BaseModel):
@@ -210,6 +228,29 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     def notebook():
         return HTMLResponse((Path(__file__).parent / "static/notebook.html").read_text(encoding="utf-8"),
                             headers={"Cache-Control": "no-cache"})
+
+    @app.get(base + "/notebook/clips")
+    def clip_list(client=read):
+        """The rolling clipboard: macros first, then what was copied last."""
+        with store.connection() as db:
+            return {"items": clips.listing(db)}
+
+    @app.post(base + "/notebook/clips")
+    def clip_add(req: NewClip, client=write):
+        try:
+            with store.connection() as db:
+                return clips.add(db, **req.model_dump())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post(base + "/notebook/clips/{cid}")
+    def clip_change(cid: str, req: ClipChange, client=write):
+        try:
+            with store.connection() as db:
+                clips.change(db, cid, **req.model_dump())
+        except KeyError as exc:
+            raise HTTPException(404, "That is no longer on the clipboard") from exc
+        return {"ok": True}
 
     @app.get(base + "/notebook/projects")
     def products(client=read):

@@ -15,8 +15,8 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import board, failed, ink, references
-from .commands import initialize as initialize_commands, idea_lead
+from . import board, clips, failed, ink, references, reminders
+from .commands import initialize as initialize_commands, filed, own_words
 from .product_icons import product_id, words
 
 SCHEMA = """
@@ -43,14 +43,16 @@ CREATE TABLE IF NOT EXISTS prompt_book_pages (
  book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
 """
 ID = r"^(?:recording|capture|note):[A-Za-z0-9_-]{1,80}$"
-VIEWS = ("all", "ideas", "projects", "requests", "commands", "removed", "board", "failed")
+VIEWS = ("all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed")
 FOLLOW_UP_SECONDS = 300
 REVISION_SECONDS = 600
 # Where a page is filed: the day and time it was said, unless it was moved by hand.
 DAY = "coalesce(filed_day,date(spoken_at,'unixepoch','localtime'))"
 PLACE = "coalesce(place,spoken_at)"
 LEVELS = 2  # subpages, and subpages of those
-_ADDED = {"learned_for": "TEXT",  # the wording whose corrections were already learned from, see learning.py
+_ADDED = {"reminder": "INTEGER NOT NULL DEFAULT 0", "reminder_set": "INTEGER NOT NULL DEFAULT 0", "due_at": "REAL", "due_set": "INTEGER NOT NULL DEFAULT 0",
+          "reminded_at": "REAL", "done_at": "REAL",  # see reminders.py
+          "learned_for": "TEXT",  # the wording whose corrections were already learned from, see learning.py
           "ink": "TEXT",  # what is drawn on the page, see ink.py
           "filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
           "whole": "INTEGER NOT NULL DEFAULT 0",  # short, but meant: never a failed capture
@@ -184,6 +186,8 @@ def initialize(db, history_query):
         if name not in have:
             db.execute(f"ALTER TABLE prompts ADD COLUMN {name} {kind}")
     db.execute("CREATE INDEX IF NOT EXISTS prompts_parent ON prompts(parent) WHERE parent IS NOT NULL")
+    db.executescript(clips.SCHEMA)
+    db.execute("CREATE INDEX IF NOT EXISTS prompts_due ON prompts(due_at) WHERE reminder=1 AND done_at IS NULL")
     initialize_commands(db)
     load_products(db)
     refresh(db, history_query)
@@ -204,39 +208,50 @@ def refresh(db, history_query, history_id=None):
         tags = json.loads(row["tags"] or "[]")
         if old and old["library_text"] == said and json.loads(old["tags"]) == tags:
             continue
-        lead = idea_lead(db, said)  # None, or what followed "add to idea board"
-        text = lead or said
-        awaiting = lead == ""
-        idea = not awaiting and (lead is not None or says_idea(text, tags))
+        lead = filed(db, said)  # None, or what followed "add to idea board" or "remind me"
+        text = own_words(db, said)
+        awaiting = 0 if not lead or lead[1] else 1 + (lead[0] == "reminders")
+        idea = not awaiting and (lead is not None and lead[0] == "ideas" or says_idea(text, tags))
+        remind = not awaiting and lead is not None and lead[0] == "reminders"
         found = json.dumps(projects_in(text, tags))
         if old is None:
             spoken = row["started_at"] or clip_time(row["session_id"]) or row["saved_at"]
-            idea = idea or (not awaiting and follows_idea(db, spoken))
-            db.execute("INSERT INTO prompts(id,source,original,library_text,text,spoken_at,logged_at,updated_at,tags,projects,idea,awaiting_idea)"
-                       " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (row["id"], row["source"], said, said, text, spoken, now, now,
-                                                            json.dumps(tags), found, int(idea), int(awaiting)))
+            after = None if awaiting else follows(db, spoken)
+            idea, remind = idea or after == "ideas", remind or after == "reminders"
+            db.execute("INSERT INTO prompts(id,source,original,library_text,text,spoken_at,logged_at,updated_at,tags,projects,idea,awaiting_idea,reminder,due_at)"
+                       " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (row["id"], row["source"], said, said, text, spoken, now, now,
+                                                            json.dumps(tags), found, int(idea), awaiting, int(remind), reminders.when(said, spoken) if remind else None))
             if awaiting:  # recordings made away from home can arrive in any order
-                db.execute("UPDATE prompts SET idea=1 WHERE seq=(SELECT seq FROM prompts WHERE spoken_at>? AND spoken_at<=? "
-                           "ORDER BY spoken_at LIMIT 1) AND awaiting_idea=0 AND idea_set=0", (spoken, spoken + FOLLOW_UP_SECONDS))
+                late = db.execute("SELECT id,text,spoken_at FROM prompts WHERE spoken_at>? AND spoken_at<=? ORDER BY spoken_at LIMIT 1",
+                                  (spoken, spoken + FOLLOW_UP_SECONDS)).fetchone()
+                if late and awaiting == 1:
+                    db.execute("UPDATE prompts SET idea=1 WHERE id=? AND awaiting_idea=0 AND idea_set=0", (late["id"],))
+                elif late:
+                    db.execute("UPDATE prompts SET reminder=1,due_at=CASE WHEN due_set THEN due_at ELSE ? END WHERE id=? AND awaiting_idea=0 AND reminder_set=0",
+                               (reminders.when(late["text"], late["spoken_at"]), late["id"]))
             continue
         same = old["library_text"] == said
+        if remind and not same:
+            at = db.execute("SELECT spoken_at FROM prompts WHERE id=?", (row["id"],)).fetchone()[0]
+            db.execute("UPDATE prompts SET reminder=CASE WHEN reminder_set THEN reminder ELSE 1 END,due_at=CASE WHEN due_set THEN due_at ELSE ? END WHERE id=? AND page IS NULL",
+                       (reminders.when(said, at), row["id"]))
         db.execute("UPDATE prompts SET library_text=?,text=CASE WHEN page IS NULL THEN ? ELSE text END,tags=?,"
                    "projects=CASE WHEN projects_set THEN projects ELSE ? END,idea=CASE WHEN idea_set THEN idea ELSE ? END,"
                    "awaiting_idea=?,updated_at=? WHERE id=?",
-                   (said, text, json.dumps(tags), found, int(idea or (same and old["idea"])), int(awaiting), now, row["id"]))
+                   (said, text, json.dumps(tags), found, int(idea or (same and old["idea"])), awaiting, now, row["id"]))
 
 
-def follows_idea(db, spoken_at):
-    """True when the thing said just before this was only "add to idea board"."""
+def follows(db, spoken_at):
+    """"ideas" or "reminders" when the thing said just before this was only "add to idea board" or "reminder"."""
     row = db.execute("SELECT awaiting_idea FROM prompts WHERE spoken_at<? AND spoken_at>=? ORDER BY spoken_at DESC,seq DESC LIMIT 1",
                      (spoken_at, spoken_at - FOLLOW_UP_SECONDS)).fetchone()
-    return bool(row and row["awaiting_idea"])
+    return {1: "ideas", 2: "reminders"}.get(row["awaiting_idea"]) if row else None
 
 
 def _where(view="all", q="", project=None, day=None, book=None, failures=False):
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
-    clauses += {"ideas": ["idea=1"], "projects": ["projects!='[]'"], "commands": ["run.id IS NOT NULL"],
-                "requests": ["idea=0", "projects='[]'", "run.id IS NULL", "board=0"], "board": ["board=1"], "failed": failed.WHERE}.get(view, [])
+    clauses += {"ideas": ["idea=1"], "reminders": ["reminder=1"], "projects": ["projects!='[]'"], "commands": ["run.id IS NOT NULL"],
+                "requests": ["idea=0", "reminder=0", "projects='[]'", "run.id IS NULL", "board=0"], "board": ["board=1"], "failed": failed.WHERE}.get(view, [])
     # Clear noises have a list of their own. Searching still finds them everywhere.
     if not failures and not q.strip() and view not in ("failed", "removed", "board"):
         clauses.append("NOT (" + " AND ".join(["failed_sure(text)", *failed.WHERE]) + ")")
@@ -300,7 +315,7 @@ def _view(row):
     return {"id": item["id"], "source": item["source"], "title": item["title"] or item["auto_title"] or title, "own_title": item["title"],
             "text": item["text"], "page": item["page"], "ink": json.loads(item["ink"]) if item["ink"] else None, "original": item["original"], "spoken_at": item["spoken_at"],
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
-            "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
+            "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
             "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]),
             "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]),
@@ -323,6 +338,7 @@ def days(db, **where):
     rows = db.execute("SELECT " + DAY + " AS day,count(*) AS count,sum(idea) AS ideas" + sql + " GROUP BY day ORDER BY day DESC", args)
     items = [dict(r) for r in rows]
     counts = {view: db.execute("SELECT count(*)" + _where(view)[0]).fetchone()[0] for view in VIEWS}
+    counts["reminders"] = db.execute("SELECT count(*)" + _where("reminders")[0] + " AND done_at IS NULL").fetchone()[0]
     changed = db.execute("SELECT max(coalesce((SELECT max(updated_at) FROM prompts),0),coalesce((SELECT max(updated_at) FROM command_runs),0),"
                          "coalesce((SELECT max(updated_at) FROM prompt_books),0),coalesce((SELECT max(updated_at) FROM prompt_products),0))").fetchone()[0]
     return {"items": items, "counts": counts, "changed": changed, "books": books(db), "products": products_changed(db)}
@@ -396,7 +412,7 @@ def update(db, pid, changes, actor):
         sets["title"] = re.sub(r"\s+", " ", changes["title"] or "").strip()[:200] or None
     if "page" in changes:
         if changes["page"] is None:  # back to the words as first heard
-            sets["page"], text = None, idea_lead(db, row["original"]) or row["original"]
+            sets["page"], text = None, own_words(db, row["original"])
         else:
             sets["page"] = clean(changes["page"])
             text = plain(sets["page"])
@@ -424,6 +440,16 @@ def update(db, pid, changes, actor):
         sets["idea"], sets["idea_set"] = int(bool(changes["idea"])), 1
     elif not row["idea_set"] and says_idea("", tags):
         sets["idea"] = 1
+    if "due" in changes:  # a new time makes it a reminder again, also one that was done
+        sets.update(due_at=changes["due"], due_set=1, reminded_at=None, done_at=None, reminder=1, reminder_set=1)
+    if "reminder" in changes:
+        sets["reminder"], sets["reminder_set"] = int(bool(changes["reminder"])), 1
+        if changes["reminder"] and not row["due_at"] and "due" not in changes:
+            sets["due_at"] = due if (due := reminders.when(sets.get("text", row["text"]), now)) and due > now else None
+    if "done" in changes:
+        sets["done_at"] = now if changes["done"] else None
+        if not changes["done"]:
+            sets["reminded_at"] = now  # not shown again at once
     if "unread" in changes:
         sets["unread"] = int(bool(changes["unread"]))
     if "ink" in changes:

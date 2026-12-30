@@ -35,7 +35,12 @@ STARTERS = (
     dict(id="idea-board", name="Add to idea board", target="ideas", template="{rest}", max_age=0,
          triggers=["add to idea board", "add to the idea board", "add to my idea board", "add this to the idea board", "new idea"]),
     dict(id="radio", name="Give the DJs a topic", target="radio", template="{rest}",
-         triggers=["to the radio", "to the radio station", "to the DJs", "tell the DJs", "tell the radio"]),
+         triggers=["to the radio", "to the radio station", "tell the radio"]),
+    dict(id="djs", name="To the DJs", target="djs", template="{rest}",
+         triggers=["to the DJs", "to the DJ", "tell the DJs", "tell the DJ", "message to the DJs"]),
+    dict(id="reminder", name="Reminder", target="reminders", template="{rest}", max_age=0,
+         triggers=["reminder", "remind me", "tell me later", "for later", "set a reminder", "set reminder"]),
+    dict(id="command", name="Command, ...", target="pinebox", template="{rest}", by_name=1, triggers=["command"]),
     dict(id="export", name="Export from Pine Box", target="pinebox", template="{all}", station_check="parse_export_command",
          triggers=["export"]),
     dict(id="repair", name="Repair the station", target="repair", template="fix the show",
@@ -46,7 +51,7 @@ STARTERS = (
     dict(id="pinebox", name="Pine Box, ...", target="pinebox", template="{rest}", by_name=1, triggers=["pine box"]),
     dict(id="gbox", name="gBox, ...", target="gbox", template="{rest}", by_name=1, triggers=["g box"]),
 )
-BUILT_IN = {"ideas": "Idea board", "radio": "Pine Box radio: next topic", "pinebox": "Pine Box: spoken command",
+BUILT_IN = {"ideas": "Idea board", "reminders": "Reminders", "djs": "Pine Box radio: the DJs", "radio": "Pine Box radio: next topic", "pinebox": "Pine Box: spoken command",
             "repair": "Pine Box: repair the station"}
 _CALL = r"^\W*(?:(?P<hey>hey|ok|okay)\b\W*|(?:um|uh|please)\b\W*)*"
 _ORDERS = frozenset("add ask bring broadcast build change check clear close connect copy create cut delete download export find fix get "
@@ -57,21 +62,51 @@ _STATEMENT = frozenset("a an and are as at but by can could did does for from ha
                        "need needs of on or should so that the then there these this those to was we were when where which will "
                        "with would you".split())
 MAX_NAMED_WORDS = 60
+KEPT = ("ideas", "reminders")  # nothing is sent for these: the words are filed
+_DJS = re.compile(r"\b(?:d\.?\s?j\.?|deejay)['\u2019]?s\b", re.I)  # "the DJ's", "D.J.s"
+_SONG = re.compile(r"^\W*(?:(?:hey|please|guys|can you|could you|would you|go ahead and|i want you to)\b\W*)*"
+                   r"(?P<verb>play|put on|throw on|spin|cue up|queue up|queue|request|cut to|let'?s hear)\s+(?:(?:me|us)\s+)?"
+                   r"(?:the (?:song|track|tune)\s+)?(?P<song>.+?)(?:(?<!\bmr)(?<!\bdr)(?<!\bst)(?<!\bvs)(?<!\bft)[.!?](?=\s|$)|$)", re.I | re.S)
+_CONTROL = re.compile(r"^\W*(?:please\W+)?(?:skip|pause|stop|resume|unpause|turn|mute|unmute|start|next|play (?:the next|something|another))\b", re.I)
+_ANY_MUSIC = re.compile(r"(?:some |the |more )?(?:music|radio|station|songs?|tunes?)", re.I)
+
+
+def song_in(text):
+    """(title, right away) when these words ask for a song. The title is empty for just any music."""
+    got = None if _CONTROL.match(text) else _SONG.match(text)
+    if not got:
+        return None
+    song, later = got["song"].strip(" ,\"\u201c\u201d'"), got["verb"].lower().startswith(("queue", "cue"))
+    while (cut := re.sub(r"[\s,]*\b(?:(?P<next>next)|right now|now|please|for (?:me|us)|on the (?:radio|station))$", "", song, flags=re.I)) != song:
+        later, song = later or bool(re.search(r"next$", song, re.I)), cut
+    return ("" if _ANY_MUSIC.fullmatch(song) else song), not later
+
+
+def _seed(db, items):
+    now = time.time()
+    for item in items:
+        row = {"by_name": 0, "station_check": None, "max_age": KEEP_TRYING, **item, "triggers": json.dumps(item["triggers"])}
+        db.execute("INSERT OR IGNORE INTO voice_commands(" + ",".join(row) + ",created_at,updated_at) VALUES(" + "?," * len(row) + "?,?)",
+                   [*row.values(), now, now])
 
 
 def initialize(db):
     db.executescript(SCHEMA)
+    if not db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_launch_words'").fetchone():
+        _seed(db, [s for s in STARTERS if s["id"] in ("djs", "reminder", "command")])
+        for row in db.execute("SELECT id,triggers FROM voice_commands WHERE target='radio'").fetchall():  # these have a command of their own now
+            had = json.loads(row["triggers"])
+            left = [t for t in had if not re.search(r"\bdjs?$", t, re.I)]
+            if left and left != had:
+                db.execute("UPDATE voice_commands SET triggers=? WHERE id=?", (json.dumps(left), row["id"]))
+        db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_launch_words','1')")
     if not db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_wait'").fetchone():
         # They used to be dropped after 5 minutes (12 hours for topics).
         db.execute("UPDATE voice_commands SET max_age=? WHERE max_age IN (300,43200)", (KEEP_TRYING,))
         db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_wait','1')")
     if db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_seeded'").fetchone():
         return
-    now = time.time()
-    for item in STARTERS:
-        row = {"by_name": 0, "station_check": None, "max_age": KEEP_TRYING, **item, "triggers": json.dumps(item["triggers"])}
-        db.execute("INSERT OR IGNORE INTO voice_commands(" + ",".join(row) + ",created_at,updated_at) VALUES(" + "?," * len(row) + "?,?)",
-                   [*row.values(), now, now])
+    _seed(db, STARTERS)
     db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_seeded','1')")
 
 
@@ -107,20 +142,35 @@ def _after(text, trigger, by_name):
 
 def match(items, text):
     """The enabled command with the longest matching trigger, and the words after it."""
+    text = _DJS.sub("DJs", str(text or ""))
+    spoken = next((i for i in items if i["id"] == "command" and i["enabled"]), None)
+    if spoken:  # "Command, ..." goes to whichever command the rest starts, or else to Pine Box
+        rest = next((r for t in spoken["triggers"] if (r := _after(text, t, False))), None)
+        inner = rest and match([i for i in items if i["id"] != "command"], rest)
+        if inner:
+            return inner
     best = None
     for item in items:
         if not item["enabled"]:
             continue
         for trigger in item["triggers"]:
-            rest = _after(str(text or ""), trigger, item["by_name"])
+            rest = _after(text, trigger, item["by_name"])
             if rest is not None and (best is None or len(trigger) > best[2]):
                 best = (item, rest, len(trigger))
     return best and best[:2]
 
 
-def idea_lead(db, text):
-    found = match([i for i in listing(db) if i["target"] == "ideas"], text)
-    return found and found[1]
+def filed(db, text):
+    """("ideas" or "reminders", what followed) for words that start that way, or None."""
+    found = match([i for i in listing(db) if i["target"] in KEPT], text)
+    return found and (found[0]["target"], found[1])
+
+
+def own_words(db, text):
+    """The words of an entry, without the opening that says where it goes."""
+    from .reminders import words
+    found = filed(db, text)
+    return (words(found[1]) if found[0] == "reminders" else found[1]) or text if found else text
 
 
 def fill(value, rest, everything):
@@ -196,7 +246,7 @@ class CommandCenter:
     def describe(self):
         """Every place a command can go, without addresses or keys."""
         known = self.targets()
-        out = [{"id": i, "name": n, "kind": "built-in", "ready": i == "ideas" or "pinebox" in known} for i, n in BUILT_IN.items()]
+        out = [{"id": i, "name": n, "kind": "built-in", "ready": i in KEPT or "pinebox" in known} for i, n in BUILT_IN.items()]
         return out + [{"id": i, "name": t.get("name", i), "kind": "mcp", "ready": True, "tool": t.get("tool")}
                       for i, t in known.items() if t.get("kind") == "mcp"]
 
@@ -228,7 +278,7 @@ class CommandCenter:
         if not found:
             return None
         item, rest = found
-        if not self.ready(item["target"]) or (not rest and item["target"] != "ideas" and "{rest}" in item["template"]):
+        if not self.ready(item["target"]) or (not rest and item["target"] not in KEPT and "{rest}" in item["template"]):
             return None
         if item["station_check"]:
             try:
@@ -240,6 +290,11 @@ class CommandCenter:
         sent = fill(item["template"], rest, text)
         if item["arguments"]:
             sent = json.dumps(fill(item["arguments"], rest, text), ensure_ascii=False)
+        if item["target"] == "djs" and song_in(sent) is None:
+            if _CONTROL.match(sent):  # "skip this song" is for the station itself
+                item = {**item, "target": "pinebox"}
+            else:
+                item, sent = {**item, "target": "radio"}, "Message from upstairs: " + sent
         return {"command": item, "sent": sent}
 
     async def consider(self, prompt_id, text, ended_at):
@@ -254,19 +309,26 @@ class CommandCenter:
             now = time.time()
             found = await self.preview(text)
             if found is None:
-                from .archive import follows_idea
+                from .archive import follows
                 with self.store.connection() as db:
-                    if ended_at is None or not follows_idea(db, ended_at):
+                    after = follows(db, ended_at) if ended_at is not None else None
+                    if not after:
                         return None
-                    found = {"command": next((i for i in listing(db) if i["target"] == "ideas" and i["enabled"]), None), "sent": text}
+                    found = {"command": next((i for i in listing(db) if i["target"] == after and i["enabled"]), None), "sent": text}
                 if found["command"] is None:
                     return None
             item = found["command"]
-            idea = item["target"] == "ideas"
+            idea = item["target"] in KEPT
+            if item["target"] == "reminders":
+                from . import reminders
+                due = reminders.when(text, ended_at or now)
+                kept = ("Reminder set for " + reminders.spoken(due) if due else "Kept under Reminders, with no time set") if found["sent"] else "Listening for the reminder"
+            else:
+                kept = "Added to the idea board" if found["sent"] else "Listening for the idea"
             late = not idea and (ended_at is None or now - ended_at > item["max_age"])
             run = {"id": uuid.uuid4().hex, "prompt_id": prompt_id, "command_id": item["id"], "command_name": item["name"],
                    "target": item["target"], "sent": found["sent"], "state": "done" if idea else "late" if late else "queued",
-                   "reply": "Added to the idea board" if idea and found["sent"] else "Listening for the idea" if idea
+                   "reply": kept if idea
                    else "Not run: this reached Spark too long after it was said" if late else None,
                    "created_at": now, "updated_at": now}
             with self.store.connection() as db:
@@ -279,7 +341,7 @@ class CommandCenter:
     async def order(self, text, key):
         """Run a saved command without anything being said, such as from a button. At most once for each key."""
         found = await self.preview(text)
-        if found is None or found["command"]["target"] == "ideas":
+        if found is None or found["command"]["target"] in KEPT:
             raise CommandError("\u201c" + text + "\u201d is not a command that can run right now")
         item, now = found["command"], time.time()
         run = {"id": uuid.uuid4().hex, "prompt_id": key, "command_id": item["id"], "command_name": item["name"], "target": item["target"],
@@ -315,7 +377,7 @@ class CommandCenter:
 
     async def perform(self, run):
         """Send it, and keep trying for a day while the system it is for cannot be reached."""
-        place = "pinebox" if run["target"] in ("pinebox", "radio", "repair") else run["target"]
+        place = "pinebox" if run["target"] in ("pinebox", "radio", "repair", "djs") else run["target"]
         line, since, unsure, tries = self.down.setdefault(place, []), time.time(), run.get("unsure", False), 0
         if unsure:
             since = run["created_at"]
@@ -401,6 +463,8 @@ class CommandCenter:
 
     async def send(self, target_id, sent, item=None):
         targets = self.targets()
+        if target_id == "djs":
+            return await self._to_the_djs(sent)
         if target_id in ("pinebox", "radio", "repair"):
             target = targets.get("pinebox")
             if not target:
@@ -457,6 +521,64 @@ class CommandCenter:
         except ValueError:
             pass
         return words
+
+    async def _to_the_djs(self, sent):
+        """Put the station on air, play the song that was asked for, and page the DJs about it from upstairs."""
+        target = self.targets().get("pinebox")
+        if not target:
+            raise CommandError("Pine Box is not set up as a command target")
+        base, headers = target["url"].rstrip("/"), {**self._headers(target), "User-Agent": "PineSpeak"}
+        song, at_once = song_in(sent)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=5), trust_env=False, headers=headers) as client:
+            async def ask(way, path, **what):
+                """A step that may be done twice without harm."""
+                try:
+                    answer = await client.request(way, base + path, **what)
+                except httpx.HTTPError as exc:
+                    raise NotDelivered("Pine Box is not answering") from exc
+                self._ok(answer, "Pine Box")
+                return answer.json()
+            track = None
+            if song:
+                asked = set(re.findall(r"\w{2,}", song.lower()))
+                hits = (await ask("GET", "/api/music/search", params={"q": song, "limit": 5})).get("results") or []
+                track = next((h for h in hits if asked & set(re.findall(r"\w{2,}", (str(h.get("title")) + " " + str(h.get("artist"))).lower()))), None)
+                if track is None:
+                    raise CommandError("Pine Box has no song like \u201c" + song + "\u201d")
+            if (await ask("GET", "/api/radio/pause")).get("paused"):
+                await ask("POST", "/api/radio/pause", json={"paused": False})
+            now = await ask("GET", "/api/radio/music")
+            if not now.get("fm") or now.get("music_muted"):
+                await ask("POST", "/api/radio/music", json={"on": True})
+            if track is None:
+                return "The music is on"
+            name = str(track["title"]) + (" by " + str(track["artist"]) if track.get("artist") else "")
+            answer = await self._post(client, "Pine Box", base + "/api/dj/request", json={"q": song, "id": track["id"], "now": at_once})
+            self._ok(answer, "Pine Box")
+            said = "Playing " + name if at_once else name + " is next"
+            told = await self._from_upstairs(client, base, "Message from upstairs. " + sent.rstrip(" .!?") + ". That is " + name
+                                             + (", and it is on now." if at_once else ", and it is up next.") + " Tell everyone what you make of it.")
+            return said + (". The DJs have the message from upstairs" if told else ". The message from upstairs could not be sent")
+
+    async def _from_upstairs(self, client, base, words):
+        """Page the booth over the intercom with these words; the DJs answer on air. Otherwise it is their next topic.
+        The station writes a page of its own first, which then gets these words."""
+        page = None
+        try:
+            made = await client.post(base + "/api/dj/upstairs", json={})
+            made.raise_for_status()
+            page = made.json()["id"]
+            (await client.post(base + "/api/dj/upstairs", json={"id": page, "text": words, "gripe": "the song they were just told to play"})).raise_for_status()
+            (await client.post(base + "/api/dj/upstairs/" + page + "/recut", json={"text": words, "air": True})).raise_for_status()
+            return True
+        except (httpx.HTTPError, ValueError, KeyError):
+            log.warning("upstairs_page_failed")
+        try:
+            if page:
+                await client.delete(base + "/api/dj/upstairs/" + page)
+            return (await client.post(base + "/api/dj/topics", json={"text": words[:400], "kind": "topic", "next": True})).is_success
+        except httpx.HTTPError:
+            return False
 
     @staticmethod
     async def _post(client, name, url, **what):

@@ -29,6 +29,8 @@ An interrupted deleting reservation becomes delete_unconfirmed during exclusive 
 
 The notebook adds four tables with CREATE TABLE IF NOT EXISTS and no schema version change: prompts (one page per thing said, or per page made by hand; removed_at hides it), prompt_revisions (earlier wording), voice_commands (phrases, target, template) and command_runs (unique per prompt, so nothing runs twice). Trashing or deleting a library entry leaves its page. Two more tables hold named notebooks: prompt_books (removed_at hides one) and prompt_book_pages. Added columns on prompts: filed_day and place (where a page was moved to; spoken_at never changes), parent (subpages) and unread. prompt_products holds icons made for tags (removed_at hides one); the files they were cut from are in data/products.
 
+prompts.reminder, due_at, reminded_at and done_at hold reminders (reminders.py); reminder_set and due_set mark what was set by hand, and awaiting_idea is 2 while a lone "reminder" waits for its words. The clips table is the rolling clipboard (clips.py): kept rows are macros, of the others the last 200 stay.
+
 prompts.ink holds what is drawn on a page (ink.py) and prompts.learned_for the wording whose corrections were already learned from. library_metadata learned_words keeps corrections that were refused, are only suspected, or were learned by themselves (learning.py).
 
 prompts.whole marks a short page as meant, so it is not listed as a failed capture; which pages are is worked out when listed and never stored.

@@ -488,8 +488,12 @@ def words_and_devices(page, app):
     page.route("**/notebook/devices", lambda r: r.fulfill(json={"items": [
         {"id": d, "name": n, "state": s, "summary": "", "facts": [], "actions": []} for d, n, s in
         (("pendant", "Pendant", "on"), ("nabu", "Nabu", "on"), ("pinevoice", "PineVoice", "off"))]}))
-    page.locator("#dictate").click()
+    asked = []
+    page.route("**/notebook/pendant/record/*", lambda r: (asked.append(r.request.url.rsplit("/", 1)[-1]), r.fulfill(json={"ok": True})))
+    page.locator("#micTop").click()  # the microphone in the middle starts the pendant, too
     until(lambda: page.locator(".hearing").is_visible(), "listening")
+    until(lambda: asked == ["start"] and "recording" in page.locator(".hearing").inner_text(), "the pendant recording")
+    assert page.locator("#micTop").get_attribute("aria-pressed") == "true"
     assert "Nabu" in page.locator(".hearing").inner_text() and "PineVoice" not in page.locator(".hearing").inner_text()
     heard("nabu_w3", "This came from the speaker.")
     body = page.locator("#doc .body")
@@ -498,7 +502,12 @@ def words_and_devices(page, app):
         page.screenshot(path=SHOTS[0].replace(".png", "-hearing.png"))
     page.wait_for_timeout(2500)
     assert body.inner_text().count("This came from the speaker.") == 1
-    page.locator(".hearing button").click()
+    page.locator("#doc .tags").focus()  # a field takes the words when the cursor is in it
+    heard("nabu_w4", "Shelf plans.")
+    until(lambda: page.locator("#doc .tags").input_value().endswith("Shelf plans."), "words in a field")
+    page.locator("#doc .tags").fill("")
+    page.locator(".hearing button", has_text="Stop").click()
+    until(lambda: asked == ["start", "stop"], "the pendant stopped")
     assert page.locator(".hearing").count() == 0 and page.locator("#dictate").get_attribute("aria-pressed") == "false"
     until(lambda: page.evaluate("!drafts.size"), "saved")
     # The trash can on a row deletes just that entry, after asking.
@@ -818,6 +827,93 @@ def draw_tab(page, app, shots):
     assert "typed" in page.locator("#doc .body").inner_text()
 
 
+def reminders_and_clipboard(page, app, shots):
+    """Reminders with their list, the scrolling titles, and the two buttons by the cursor with the rolling clipboard."""
+    store, now = app.state.store, time.time()
+    long = "Remind me tomorrow at 3 pm to order the long green filament for the shelf brackets, and to measure the drawer before anything is printed"
+    for key, said, at in (("nabu_m1", "Remind me in 5 minutes to check the oven", now - 900), ("nabu_m2", long, now - 60), ("nabu_m3", "For later, look at the shelf", now - 30)):
+        store.save_capture(key, "nabu", [(key, said)], complete=True, started_at=at)
+    page.click('#tabs >> text="Home"')
+    page.evaluate("day = null; load()")
+    talk = page.locator("#micTop").bounding_box()
+    assert abs(talk["x"] + talk["width"] / 2 - 700) < 2, talk
+    names = page.locator("#views .t").all_inner_texts()
+    assert names[:3] == ["All requests", "Reminders", "Idea board"], names
+    page.locator("#views .row", has_text="Reminders").click()
+    heads = lambda: page.locator("#rows .group .t").all_inner_texts()
+    until(lambda: heads() == ["Overdue", "Tomorrow", "No time set"], "reminders by time")
+    assert page.locator("#rows .row.late").count() == 1 and page.locator("#rows .row .sys[title=Reminder]").count() == 3
+    assert "3:00" in page.locator("#rows .row", has_text="filament").locator(".n").inner_text()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-remind.png"))
+    # A title that is cut short scrolls after two seconds, and goes on with the rest.
+    row = page.locator("#rows .row", has_text="filament")
+    row.hover()
+    page.wait_for_timeout(1200)
+    assert page.locator("#rows .t.roll").count() == 0
+    until(lambda: page.locator("#rows .t.roll").count() == 1, "a scrolling title")
+    assert "before anything is printed" in row.locator(".t").inner_text()
+    first = page.evaluate("document.querySelector('.t.roll span').getBoundingClientRect().x")
+    page.wait_for_timeout(500)
+    assert page.evaluate("document.querySelector('.t.roll span').getBoundingClientRect().x") < first
+    page.mouse.move(700, 500)
+    until(lambda: page.locator("#rows .t.roll").count() == 0, "the title at rest")
+    # Done, another time, and no reminder at all.
+    page.locator("#rows .row", has_text="oven").click()
+    page.locator("#doc .due").click()
+    page.locator("#menu button", has_text="Done").click()
+    until(lambda: heads() == ["Tomorrow", "No time set", "Done"], "a finished reminder")
+    page.locator("#rows .row", has_text="shelf").last.click()
+    until(lambda: page.locator("#doc .due").inner_text().strip() == "Reminder, no time", "its page")
+    page.locator("#doc .due").click()
+    page.locator("#menu button", has_text="In 1 hour").click()
+    until(lambda: "No time set" not in heads(), "a time")
+    page.locator("#doc .due").click()
+    page.locator("#menu button", has_text="Choose a time").click()
+    page.locator("#dialog input").fill("2099-05-06T07:08")
+    page.locator("#dialog button", has_text="Remind me").click()
+    until(lambda: "Later" in heads(), "a chosen time")
+    page.locator("#doc .due").click()
+    page.locator("#menu button", has_text="Not a reminder").click()
+    until(lambda: "Later" not in heads(), "no longer a reminder")
+    # The two buttons by the cursor.
+    page.locator("#views .row", has_text="All requests").click()
+    page.locator("#rows .row", has_text="filament").click()
+    body = page.locator("#doc .body")
+    body.click()
+    page.keyboard.press("Control+End")
+    page.keyboard.type(" macro words")
+    assert not page.locator("#pill").is_visible()
+    b = body.bounding_box()
+    page.mouse.move(b["x"] + 30, b["y"] + 6)
+    page.mouse.move(b["x"] + 34, b["y"] + 8)
+    until(page.locator("#pill").is_visible, "the buttons by the cursor")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-pill.png"))
+    page.locator("#pill button").first.click()
+    menu = page.locator("#menu").inner_text()
+    assert "Pendant" in menu and "Nabu or PineVoice" in menu and "Microphone" in menu, menu
+    page.keyboard.press("Escape")
+    for _ in range(5):
+        page.keyboard.press("Shift+ArrowLeft")
+    page.evaluate("""() => { const real = Object.getOwnPropertyDescriptor(window, 'noteCopy'); noteCopy('words', '<b>words</b>'); }""")
+    until(lambda: page.evaluate("api('/notebook/clips').then(r => r.items.length)") == 1, "something copied")
+    page.evaluate("api('/notebook/clips', {text: 'ssh spark', name: 'Spark', kept: true})")
+    page.keyboard.press("Control+End")
+    page.mouse.move(b["x"] + 40, b["y"] + 8)
+    page.mouse.move(b["x"] + 44, b["y"] + 9)
+    until(page.locator("#pill").is_visible, "the buttons again")
+    page.locator("#pill button").last.click()
+    until(lambda: page.locator(".clip").count() >= 3, "the clipboard")
+    assert page.locator(".cliplist .heading").all_inner_texts()[:2] == ["MACROS", "COPIED"], page.locator(".cliplist .heading").all_inner_texts()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-clips.png"))
+    page.locator("#pop input").fill("spark")
+    page.keyboard.press("Enter")
+    until(lambda: body.inner_text().rstrip().endswith("ssh spark"), "the macro on the page")
+    until(lambda: page.locator("#saved").inner_text() == "Saved", "saved")
+
+
 def films_and_learning(page, app, shots):
     """A player under a video link, out of the way of a selection, and words learned from a correction."""
     from pinespeak import learning
@@ -1042,7 +1138,8 @@ def coming_home(page, store, shots):
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-sync.png"))
     box = sign.bounding_box()
-    assert abs(box["x"] + box["width"] / 2 - 700) < 2, box
+    talk = page.locator("#micTop").bounding_box()
+    assert abs(talk["x"] + talk["width"] / 2 - 700) < 2 and talk["x"] + talk["width"] <= box["x"] < 740, (talk, box)  # beside the microphone in the middle
     page.set_viewport_size({"width": 1000, "height": 860})
     assert page.evaluate("[...document.querySelectorAll('#tabs>*')].map(n=>n.getBoundingClientRect()).every((r,i,a)=>!i||r.left>=a[i-1].right-1)"), "nothing covers anything"
     page.set_viewport_size({"width": 1400, "height": 860})
@@ -1328,6 +1425,14 @@ def main():
                 assert not problems, problems
                 print("notebook quick board passed")
                 return
+            if "--remind" in sys.argv:
+                reminders_and_clipboard(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook reminders passed")
+                return
             if "--draw" in sys.argv:
                 films_and_learning(page, app, shots)
                 draw_tab(page, app, shots)
@@ -1481,7 +1586,7 @@ def main():
             assert page.locator("#side .row:visible").count() == names and page.locator("#side .row:visible:not([title])").count() == 0
             if shots:
                 page.screenshot(path=shots[0].replace(".png", "-slim.png"))
-            page.locator("#views .row").nth(1).click()
+            page.locator("#views .row").nth(2).click()
             until(lambda: "Idea" in page.locator("#listTitle").inner_text(), "a view by its icon")
             page.locator("#views .row").first.click()
             page.reload()

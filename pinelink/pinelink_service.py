@@ -1932,6 +1932,7 @@ class PineLinkService:
                         "idle_seconds": round(float(idle), 2) if idle is not None else None,
                         "after": self._ext_dictation_cursor,
                         "can_insert": self.win32.can_insert(),
+                        "reminders": True,
                     },
                     timeout=3.5,
                 )
@@ -1968,6 +1969,8 @@ class PineLinkService:
                 if isinstance(notebook, dict):
                     # The tray opens it; Pine Box closes the History the first two taps opened.
                     self.events.publish("notebook.open", {"source": str(notebook.get("source") or "")})
+                for due in res.get("reminders") or []:  # the tray shows each until it is answered
+                    self.events.publish("reminder.due", due)
                 if res.get("close_history") is True:
                     self.events.publish("history.close", {})
 
@@ -2778,6 +2781,19 @@ def make_handler(service: PineLinkService):
                     if method == "GET":
                         service.notebook_goto = None
                     self._send_raw(200, json.dumps({"id": going}).encode("utf-8"))
+                    return
+                if sub == "/local/settings":  # the window's own settings, for when it gets a browser profile of its own
+                    kept = pinelink_data_dir() / "notebook-settings.json"
+                    if method == "POST":
+                        asked = {str(k): str(v) for k, v in self._read_json().items() if str(k).startswith("notebook.")}
+                        draft = kept.with_suffix(".new")
+                        draft.write_text(json.dumps(asked), encoding="utf-8")
+                        os.replace(draft, kept)
+                    try:
+                        raw = kept.read_bytes()
+                    except OSError:
+                        raw = b"{}"
+                    self._send_raw(200, raw)
                     return
                 if sub == "/local/copy" and method == "POST":
                     asked = self._read_json()

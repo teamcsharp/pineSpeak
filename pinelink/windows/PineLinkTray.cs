@@ -117,6 +117,18 @@ namespace PineLinkTrayApp
         internal static string Store = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PineLink", "notebook-window.txt");
 
+        // The window has a browser profile of its own, signed out, so that Edge does not put its
+        // writing and voice buttons over the pages. It starts once the page has left its settings
+        // with PineLink, so that none are lost on the way.
+        internal static string OwnProfile()
+        {
+            string folder = Path.GetDirectoryName(Store);
+            if (!File.Exists(Path.Combine(folder, "notebook-settings.json"))) return "";
+            return " --user-data-dir=\"" + Path.Combine(folder, "notebook-browser") + "\" --no-first-run --no-default-browser-check --disable-sync"
+                + " --disable-features=msImplicitSignin,msEdgeComposeInlineStartWriting,msEdgeComposeInlineNewUX,msEdgeComposeInlineMiniMenu,msEdgeComposeInlineRewriteMouseSelectionEntry,"
+                + "msEdgeComposeInlineRewriteKeyboardSelectionEntry,msEdgeComposeInlineRewriteContextMenuEntry,msEdgeComposeVoiceInput,msEdgeComposeNext,msEnableVoiceTypingContextMenu,msInlineComposeWebUI";
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         internal struct Box { public int Left, Top, Right, Bottom; }
 
@@ -460,6 +472,114 @@ namespace PineLinkTrayApp
 
     // How a sending goes, with room to say more about it. It never takes the keyboard by itself,
     // and closes by itself when nothing is typed.
+    /// <summary>A reminder that is due. It stays in the corner, without taking the keyboard, until it is answered.</summary>
+    internal class ReminderForm : Form
+    {
+        private static readonly Dictionary<string, ReminderForm> Open = new Dictionary<string, ReminderForm>();
+        private readonly string _id;
+        private readonly Label _note;
+
+        internal static void Remind(Dictionary<string, object> due)
+        {
+            string id = PineApi.Str(due, "id");
+            if (id.Length == 0 || Open.ContainsKey(id)) return;
+            var form = new ReminderForm(id, PineApi.Str(due, "title"), PineApi.Str(due, "text"), PineApi.Str(due, "due"));
+            Open[id] = form;
+            form.FormClosed += (s, e) => { Open.Remove(id); Stack(); form.Dispose(); };
+            form.Show();
+            Stack();
+            System.Media.SystemSounds.Exclamation.Play();
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80 | 0x8; return p; }  // never active, no taskbar button, on top
+        }
+
+        private static void Stack()
+        {
+            var area = Screen.PrimaryScreen.WorkingArea;
+            int bottom = area.Bottom - 14;
+            foreach (var form in Open.Values)
+            {
+                form.Location = new Point(area.Right - form.Width - 14, Math.Max(area.Top, bottom - form.Height));
+                bottom = form.Top - 10;
+            }
+        }
+
+        private ReminderForm(string id, string title, string text, string due)
+        {
+            _id = id;
+            Text = "Reminder";
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Color.FromArgb(22, 32, 26);
+            ForeColor = Color.FromArgb(233, 241, 235);
+            Font = new Font("Segoe UI", 9.5f);
+            float k;
+            using (var g = CreateGraphics()) k = g.DpiX / 96f;
+            Func<int, int> px = n => (int)Math.Round(n * k);
+            string said = title.Length > 0 && title != text ? title + "\r\n" + text : text;
+            if (said.Length > 320) said = said.Substring(0, 317) + "...";
+            var body = new Label { Text = said, Left = px(58), Top = px(34), MaximumSize = new Size(px(300), px(170)), AutoSize = true, UseMnemonic = false };
+            var head = new Label { Text = "Reminder", Left = px(58), Top = px(12), AutoSize = true, ForeColor = Color.FromArgb(143, 220, 176), Font = new Font("Segoe UI Semibold", 9.5f) };
+            Controls.Add(head);
+            Controls.Add(body);
+            int y = body.Top + body.GetPreferredSize(body.MaximumSize).Height + px(6);
+            _note = new Label { Text = due, Left = px(58), Top = y, AutoSize = true, ForeColor = Color.FromArgb(147, 166, 154) };
+            Controls.Add(_note);
+            y += px(28);
+            int x = px(14);
+            Action<string, int, Action> add = (name, width, run) =>
+            {
+                var b = new Button { Text = name, Left = x, Top = y, Width = px(width), Height = px(30), FlatStyle = FlatStyle.Flat, TabStop = false, BackColor = Color.FromArgb(34, 48, 42) };
+                b.FlatAppearance.BorderColor = Color.FromArgb(71, 97, 79);
+                b.Click += (s, e) => run();
+                Controls.Add(b);
+                x += b.Width + px(6);
+            };
+            add("Done", 62, () => Answer("done", true));
+            add("10 min", 66, () => Snooze(DateTime.Now.AddMinutes(10)));
+            add("1 hour", 66, () => Snooze(DateTime.Now.AddHours(1)));
+            add("Tomorrow", 82, () => Snooze(DateTime.Today.AddDays(1).AddHours(9)));
+            add("Open", 62, () => { PineApi.Post("/notebook/api/local/goto", new Dictionary<string, object> { { "id", _id } }); PineLinkTrayContext.OpenNotebook(); });
+            ClientSize = new Size(px(384), y + px(44));
+            Paint += (s, e) =>
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var edge = new Pen(Color.FromArgb(77, 150, 109))) e.Graphics.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
+                using (var ring = new Pen(Color.FromArgb(143, 220, 176), 2.2f * k)) e.Graphics.DrawEllipse(ring, px(15), px(15), px(30), px(30));
+                using (var mark = new SolidBrush(Color.FromArgb(143, 220, 176)))
+                {
+                    e.Graphics.FillRectangle(mark, px(29) - k * 0.2f, px(22), 2.6f * k, 10 * k);
+                    e.Graphics.FillEllipse(mark, px(28) + 0.5f * k, px(35), 3.4f * k, 3.4f * k);
+                }
+            };
+        }
+
+        private void Snooze(DateTime at)
+        {
+            Answer("due", (at.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds);
+        }
+
+        private void Answer(string what, object value)
+        {
+            _note.Text = "Saving...";
+            Enabled = false;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool saved = PineApi.Post("/notebook/api/notebook/pages/" + Uri.EscapeDataString(_id), new Dictionary<string, object> { { what, value } }) != null;
+                try
+                {
+                    BeginInvoke((Action)(() => { if (saved) Close(); else { Enabled = true; _note.Text = "Spark did not answer. Try again."; } }));
+                }
+                catch (InvalidOperationException) { }
+            });
+        }
+    }
+
     internal class SendForm : Form
     {
         private static readonly List<SendForm> Open = new List<SendForm>();
@@ -2042,6 +2162,13 @@ namespace PineLinkTrayApp
         {
             if (_exiting) return;
             if (eventName == "notebook.open") { OpenNotebook(); return; }
+            if (eventName == "reminder.due")
+            {
+                var due = PineApi.ParseJson(rawData);
+                try { if (due != null && _historyForm != null) _historyForm.BeginInvoke((Action)(() => ReminderForm.Remind(due))); }
+                catch (InvalidOperationException) { }
+                return;
+            }
             if (_historyForm == null || _historyForm.IsDisposed) return;
             try
             {
@@ -2534,7 +2661,7 @@ namespace PineLinkTrayApp
                         // Edge reopens an app window where it was, but loses the place when the address
                         // has dots in it, as 127.0.0.1 does.
                         string url = PineApi.BaseUrl.Replace("//127.0.0.1", "//localhost") + "/notebook";
-                        try { Process.Start(new ProcessStartInfo("msedge.exe", "--app=" + url) { UseShellExecute = true }); }
+                        try { Process.Start(new ProcessStartInfo("msedge.exe", "--app=" + url + NotebookWindow.OwnProfile()) { UseShellExecute = true }); }
                         catch { OpenUrl(url); return; }
                         for (int i = 0; i < 100 && window == IntPtr.Zero; i++)
                         {

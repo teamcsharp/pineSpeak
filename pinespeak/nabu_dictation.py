@@ -52,6 +52,7 @@ class ExternalDictationRouter:
         self._notebook: dict[str, Any] | None = None
         self._notebook_seen: deque[str] = deque(maxlen=64)
         self._close_history_at = 0.0
+        self.reminders = None  # reminders.Due, set by the API
         self._page_until = 0.0  # the Notebook is taking dictation until then
         self._load_persisted_mode()
 
@@ -360,6 +361,7 @@ class ExternalDictationRouter:
         idle_seconds: float | None = None,
         after: int = 0,
         can_insert: bool | None = None,
+        reminders: bool = False,
     ) -> dict[str, Any]:
         now = time.time()
         after_id = max(0, int(after or 0))
@@ -415,6 +417,7 @@ class ExternalDictationRouter:
                 "items": claimed,
                 "notebook": self._claim_notebook_locked(now, is_primary, best_pc == client_hash),
                 "close_history": self._claim_close_locked(now, is_primary),
+                "reminders": self.reminders.claim(idle_seconds) if reminders and is_primary and self.reminders else [],
                 # Only the PC that will receive the words shows the bubble.
                 "activity": {**self.activity, "age": round(now - self.activity["at"], 2)} if is_primary else None,
             }

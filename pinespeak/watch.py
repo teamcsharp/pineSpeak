@@ -185,9 +185,9 @@ class WatchMode:
         """False for a watched word that nothing followed."""
         text = clip["texts"][0]
         with self.store.connection() as db:
-            lead = commands.idea_lead(db, text)
+            lead = commands.filed(db, text)
         if lead is not None:
-            return bool(lead)
+            return bool(lead[1])
         for kind, name in clip["said"]:
             if kind == "product":
                 text = next(p for p in archive.projects() if p["name"] == name)["match"].sub(" ", text)

@@ -159,6 +159,7 @@ class ExternalDictationPoll(BaseModel):
     idle_seconds: float|None=Field(default=None,ge=0,le=864000)
     after: int=Field(default=0,ge=0)
     can_insert: bool|None=None
+    reminders: bool=False  # this PineLink can show them
 
 class LiveSettings(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -211,6 +212,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     button=ButtonLink(worker,live)
     worker.button_link=button
     nabu=ExternalDictationRouter(store)
+    from .reminders import Due
+    nabu.reminders=Due(store)
     worker.nabu_router=nabu
     extraction=LatestExtraction(worker)
     lock_handle=None
@@ -510,6 +513,11 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             worker.note_unavailable(e)
             worker.next_presence=0
             raise HTTPException(503,"Clip control unavailable: "+str(e)[:200]) from e
+
+    @app.post(BASE+"/notebook/pendant/record/{action}")
+    async def pendant_record(action:Literal["start","stop"],client=device):
+        """The Notebook's microphone button starts and stops the pendant as its own button does."""
+        return await control("Clip_B1FB",action,client)
 
     @app.post(BASE+"/devices/{did}/sessions/{sid}/delete")
     async def delete_device_session(did:str,sid:str,req:DeviceSessionDelete,client=device):
@@ -927,6 +935,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             idle_seconds=req.idle_seconds,
             after=req.after,
             can_insert=req.can_insert,
+            reminders=req.reminders,
         )
 
     @app.post(BASE+"/local-asr/register")
