@@ -264,6 +264,7 @@ if ($TrayCsSrc) {
 # without it the Notebook opens in Edge.
 $RunnerDir = Join-Path $env:LOCALAPPDATA "PineBoxDesktop\runner"
 $WindowNames = @("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html")
+$WindowMore = @("pinespeak-voice.html")  # newer; an older Pine Box does not hand it on
 $WindowSrc = @((Join-Path $PineLinkSrc "window"), $PineLinkSrc, (Join-Path $RunnerDir "desktop\pinelink")) |
   Where-Object { $d = $_; -not ($WindowNames | Where-Object { -not (Test-Path (Join-Path $d $_)) }) } | Select-Object -First 1
 $ElectronDir = Join-Path $RunnerDir "node_modules\electron\dist"
@@ -294,8 +295,10 @@ if ($WindowSrc) {
     $global:LASTEXITCODE = 0
   }
   New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
-  foreach ($Name in $WindowNames) {
+  foreach ($Name in ($WindowNames + $WindowMore)) {
     $From = Join-Path $WindowSrc $Name
+    if (-not (Test-Path $From)) { $From = Join-Path $RunnerDir "desktop\pinelink\$Name" }
+    if (-not (Test-Path $From)) { continue }
     foreach ($To in @((Join-Path $InstallDir $Name), (Join-Path $AppDir $Name))) { if ($From -ne $To) { Copy-Item -Force $From $To } }
   }
   [IO.File]::WriteAllText((Join-Path $AppDir "package.json"), '{"name":"pinespeak","productName":"PineSpeak","version":"1.0.0","main":"pinespeak-window.cjs"}')

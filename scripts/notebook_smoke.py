@@ -1345,14 +1345,14 @@ def films_and_learning(page, app, shots):
 
 
 def quick_board(browser, port, root, shots, problems):
-    """Paste and drop anything on the Quick Board, through a real PineLink, and take it out again."""
+    """Paste and drop anything in PineShare, through a real PineLink, and take it out again."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from http.server import ThreadingHTTPServer
     from pinelink import pinelink_service as link
     import types
     copied = []
     link.pinelink_data_dir = lambda: root / "pc"
-    service = types.SimpleNamespace(spark=link.SparkClient(f"http://127.0.0.1:{port}", "t" * 20, "/api/v1/pinespeak"), config={}, library_backup=None,
+    service = types.SimpleNamespace(spark=link.SparkClient(f"http://127.0.0.1:{port}", "t" * 20, "/api/v1/pinespeak"), config={}, library_backup=None, capture_mute_request=lambda body: {"ok": True, "enabled": True, "microphone": True, "supported": True},
                                     _files_to_clipboard=lambda paths: copied.append(paths) or True,
                                     _safe_part=link.PineLinkService._safe_part, _long=link.PineLinkService._long)
     for name in ("copy_board_files", "_fetch_board_file"):
@@ -1376,19 +1376,19 @@ def quick_board(browser, port, root, shots, problems):
         front.shutdown()
         return
     box, side = quick.bounding_box(), page.locator("#side").bounding_box()
-    assert "Quick Board" in quick.inner_text() and abs(box["y"] + box["height"] - side["y"] - side["height"]) < 12, (box, side)
+    assert "PineShare" in quick.inner_text() and abs(box["y"] + box["height"] - side["y"] - side["height"]) < 12, (box, side)
     # Only pointing at it: Ctrl+V keeps a link, and the page that was open stays open.
     rows.first.click()
     shown = page.locator("#doc .title").input_value()
     page.evaluate("navigator.clipboard.writeText('https://example.com/a?b=1')")
     quick.hover()
     page.keyboard.press("Control+V")
-    until(lambda: "On the Quick Board: example.com/a?b=1" in said.inner_text(), "link kept")
+    until(lambda: "In PineShare: example.com/a?b=1" in said.inner_text(), "link kept")
     assert page.locator("#doc .title").input_value() == shown
     until(lambda: quick.locator(".n").inner_text() == "1", "counted")
     # Selected with a click: its entries are listed, and a copied picture opens as a page.
     quick.click()
-    until(lambda: rows.count() == 1 and page.locator("#listTitle").inner_text() == "Quick Board", "its list")
+    until(lambda: rows.count() == 1 and page.locator("#listTitle").inner_text() == "PineShare", "its list")
     page.mouse.move(900, 500)
     page.evaluate("""async()=>{const c=document.createElement('canvas');c.width=320;c.height=180;const g=c.getContext('2d');g.fillStyle='#2f5a43';g.fillRect(0,0,320,180);g.fillStyle='#fff';g.fillRect(40,40,90,90);
       const b=await new Promise(d=>c.toBlob(d,'image/png'));await navigator.clipboard.write([new ClipboardItem({'image/png':b})]);}""")
@@ -1457,7 +1457,7 @@ def quick_board(browser, port, root, shots, problems):
         page.mouse.move(900, 500)
         page.screenshot(path=shots[0].replace(".png", "-signs.png"))
     marked.last.click()
-    until(lambda: rows.count() == 4 and page.locator("#listTitle").inner_text() == "Quick Board", "only the board")
+    until(lambda: rows.count() == 4 and page.locator("#listTitle").inner_text() == "PineShare", "only the board")
     marked.first.click()
     until(lambda: rows.count() == many and page.locator("#listTitle").inner_text() == "All requests", "back again")
     # What was dictated about it shows it at the bottom, with the words that say so.
@@ -1499,11 +1499,11 @@ def coming_home(page, store, shots):
     def job(n, kind, state, **more):
         with store.connection() as db:
             db.execute("INSERT OR REPLACE INTO jobs(id,kind,session_id,dedupe,state,created_at,updated_at,available_at) VALUES(?,?,?,?,?,?,?,?)", (f"{kind}{n}", kind, f"s{n}", f"{kind}{n}", state, now, time.time(), now))
-    assert not sign.is_visible() and page.title() == "PineSpeak Notebook"
+    assert not sign.is_visible() and page.title() == "PineNote"
     for n in range(3):
         job(n, "sync", "synchronizing" if n == 0 else "queued")
     until(lambda: "Copying from the pendant, 1 of 3" in sign.inner_text(), "copying", 8)
-    assert page.title() == "PineSpeak Notebook: Copying from the pendant, 1 of 3"
+    assert page.title() == "PineNote: Copying from the pendant, 1 of 3"
     assert page.evaluate("getComputedStyle(document.querySelector('#sync svg')).animationName") == "turn"
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-sync.png"))
@@ -1520,7 +1520,7 @@ def coming_home(page, store, shots):
     job(2, "transcribe", "completed")
     until(lambda: "3 new recordings ready" in sign.inner_text() and "going" not in sign.get_attribute("class"), "ready")
     sign.click()
-    until(lambda: not sign.is_visible() and page.title() == "PineSpeak Notebook", "put away")
+    until(lambda: not sign.is_visible() and page.title() == "PineNote", "put away")
     if page.locator("#logPanel").is_visible():
         page.click("#logLast")
     with store.connection() as db:

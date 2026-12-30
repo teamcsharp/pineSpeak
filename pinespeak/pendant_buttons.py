@@ -10,7 +10,7 @@ import logging
 from . import commands
 
 log = logging.getLogger("pinespeak.devices")
-CHOICES = {"notebook": "Open the Notebook", "casual": "Casual speak on or off", "watch": "Start or end watch mode", "command": "Run a voice command", "dictation": "Turn Nabu dictation on or off",
+CHOICES = {"notebook": "Open PineNote", "casual": "Casual speak on or off", "watch": "Start or end watch mode", "command": "Run a voice command", "dictation": "Turn Nabu dictation on or off",
            "sync": "Fetch new recordings", "none": "Nothing on the computer"}
 PRESSES = {"single": 1, "triple": 3}
 _KEY = "pendant_buttons"

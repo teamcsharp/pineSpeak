@@ -451,7 +451,7 @@ def test_routes_scopes_pages_and_command_editing(config):
     app = create_app(config, start_worker=False, mount_mcp=False)
     N, writer = BASE + "/notebook", auth("write-test-token")
     with TestClient(app) as c:
-        assert "PineSpeak Notebook" in c.get("/notebook").text and c.get(N + "/days").status_code == 401
+        assert "PineNote" in c.get("/notebook").text and c.get(N + "/days").status_code == 401
         assert c.post(N + "/pages", json={"page": "<p>x</p>"}, headers=auth()).status_code == 403
         made = c.post(N + "/pages", json={"page": "<p>an idea</p><script>1</script>", "title": "Mine"}, headers=writer).json()
         assert made["page"] == "<p>an idea</p>" and made["idea"]

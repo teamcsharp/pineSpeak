@@ -115,3 +115,10 @@ def test_a_project_folder_has_its_product():
     assert of("pineSpeak") == ["pinespeak"] and of("pinevoice-stack") == ["pinebox"] and of("img_grab") == ["imageboard"]
     assert of("vidBox") == ["vidbox"] and of("MangaKit_00_2") == ["mangakit"] and of("PIP3") == [] and archive.spoken_for(None) == []
     assert archive.projects_in("Pine's Peak and the pine pendant") == ["pinespeak"]
+
+
+@pytest.mark.parametrize("title", ["PineNote", "PineSpeak Notebook", "PineSpeak Notebook: Writing down what you said", "PineNote: Copying from the pendant, 1 of 3"])
+def test_the_notebook_goes_by_its_new_name(title):
+    from pinespeak import archive
+    went = archive.where({"app": title, "pc": "PineBox@DESK", "source": "clip", "board": 0, "logged_at": 0, "delivered": "auto_inserted"})
+    assert (went["app"], went["tab"], went["project"]) == ("PineNote", None, None) and archive.program_key(title) == "PineNote"

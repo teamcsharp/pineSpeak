@@ -84,7 +84,7 @@ deploy_changed() {
         for pf in pinelink_service.py pinelink_cli.py pinelink.cmd local_ble.py library_backup.py profiler.html; do
           cp -f "$REPO/pinelink/$pf" "$target_dir/" 2>/dev/null || true
         done
-        for pf in pinespeak-window.cjs pinespeak-window-preload.cjs pinespeak-widget-preload.cjs pinespeak-widget.html; do
+        for pf in pinespeak-window.cjs pinespeak-window-preload.cjs pinespeak-widget-preload.cjs pinespeak-widget.html pinespeak-voice.html; do
           cp -f "$REPO/pinelink/window/$pf" "$target_dir/" 2>/dev/null || true
         done
         cp -f "$REPO/pinelink/windows/PineLinkTray.cs" "$target_dir/" 2>/dev/null || true

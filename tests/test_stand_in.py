@@ -1,0 +1,98 @@
+"""What others hear in place of your voice while the pendant or Nabu records."""
+import json
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pinelink"))
+import pinelink_service as service  # noqa: E402
+
+
+def test_only_sensible_choices_are_kept():
+    s = service.StandIn({"style": "nonsense", "volume": 9, "follow": "yes", "mic": 4, "other": 1})
+    assert s.settings == {"style": "off", "volume": 1.0, "follow": True, "mic": "", "folder": s.SONGS, "file": ""}
+    s.change({"style": "wah", "volume": 0.25, "folder": ' "D:\\Songs" '})
+    assert (s.settings["style"], s.settings["volume"], s.settings["folder"]) == ("wah", 0.25, "D:\\Songs")
+
+
+def test_a_recording_is_told_at_once_and_ends_by_itself(tmp_path):
+    s = service.StandIn({"style": "wah"})
+    speakers = service.CaptureMute(tmp_path / "s.json", False, object(), partner=service.CaptureMute(tmp_path / "m.json", True, object(), partner=s))
+    first = s.wait("", 0)
+    assert first["recording"] is False and first["settings"]["style"] == "wah" and first["preview"] is False
+    got = []
+    waiting = threading.Thread(target=lambda: got.append((s.wait(first["known"], 5), time.monotonic())))
+    waiting.start()
+    time.sleep(.1)
+    began = time.monotonic()
+    speakers.hold("clip", .4)
+    waiting.join(3)
+    assert got[0][0]["recording"] is True and got[0][1] - began < .1
+    over = s.wait(got[0][0]["known"], 5)  # the end was lost: it does not stay on
+    assert over["recording"] is False and .25 < time.monotonic() - began < 1.5
+    s.change({"preview": True})
+    tried = s.wait(over["known"], 1)
+    assert tried["preview"] is True and s.wait(tried["known"], .05)["preview"] is False
+
+
+def test_it_is_started_when_needed_and_not_over_and_over():
+    started = []
+    s = service.StandIn({}, lambda: started.append(1))
+    s.keep_running()
+    assert not started
+    s.change({"style": "melody"})
+    s.keep_running()
+    assert len(started) == 1
+    s.told({"live": True})
+    s._launched = -99
+    s.keep_running()
+    assert len(started) == 1 and s.live
+    s.seen_at -= 60
+    s.keep_running()
+    assert len(started) == 2 and not s.live
+
+
+def test_songs_are_finished_ones_and_change(tmp_path):
+    for name in ("a_mix.mp3", "a_input.mp3", "notes.txt", "one/mix.mp3", "one/01-Track 1.wav", "one/retro-capture-mp3-1.mp3", "one/theme.wav"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"x" * 250_000)
+    s = service.StandIn({"style": "songs", "folder": str(tmp_path)})
+    heard = [s.song()["name"] for _ in range(40)]
+    assert set(heard) == {"a_mix.mp3", "mix.mp3", "theme.wav"} and all(a != b for a, b in zip(heard, heard[1:]))
+    s.change({"style": "file", "file": str(tmp_path / "notes.txt")})
+    assert s.song() is None
+    s.change({"file": str(tmp_path / "one/theme.wav")})
+    assert s.song()["name"] == "theme.wav"
+    s.change({"style": "songs", "folder": str(tmp_path / "gone")})
+    assert s.song() is None
+
+
+def test_your_own_microphone_stays_shut_unless_only_pinespeak_listens(monkeypatch):
+    names = {1: "PineSpeak", 2: "Discord"}
+    heard = {"{0.0.1.00000000}.{real}": {1}, "{0.0.1.00000000}.{desk}": {1, 2}, "{0.0.1.00000000}.{idle}": set(), "{0.0.1.00000000}.{steam}": {2}}
+    monkeypatch.setattr(service, "program_of", names.get)
+    monkeypatch.setattr(service, "sound_devices", lambda kind: [{"id": "{0.0.1.00000000}.{STEAM}", "maker": "Steam Streaming Microphone"}])
+    monkeypatch.setattr(service.WindowsMicrophones, "ids", lambda self: list(heard))
+    mics = service.StandInMicrophones.__new__(service.StandInMicrophones)
+    mics.stand_in, mics.listeners = types.SimpleNamespace(live=True), heard.get
+    assert [d[-6:] for d in mics.ids()] == ["{desk}", "{idle}"]
+    mics.stand_in.live = False
+    assert len(mics.ids()) == 4
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows")
+def test_the_notebook_gets_the_whole_picture(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "pinelink_data_dir", lambda: tmp_path)
+    me = types.SimpleNamespace(stand_in=service.StandIn({}), win32=types.SimpleNamespace(is_win=True), mic_mute=types.SimpleNamespace(enabled=True))
+    me.voice_state = lambda: service.PineLinkService.voice_state(me)
+    ask = lambda sub, method="GET", query="", body=None: service.PineLinkService.voice_request(me, sub, method, query, body or {})
+    status, now = ask("/local/voice", "POST", body={"style": "robot"})  # the microphones are only looked at
+    assert status == 200 and now["settings"]["style"] == "robot" and now["discord"] in ("", "real", "virtual") and isinstance(now["others"], list)
+    assert json.loads((tmp_path / "config.json").read_text())["stand_in"]["style"] == "robot" and service.load_config()["stand_in"]["style"] == "robot"
+    assert ask("/local/voice/status", "POST", body={"live": True})[0] == 200 and me.stand_in.live
+    assert ask("/local/voice/none")[0] == 404
