@@ -123,3 +123,23 @@ def test_only_fonts_with_letters_write_a_name():
     assert not service.can_write(font(whole, kind=(3, 0)))  # signs in the place of letters
     assert not service.can_write(font([(65, 90), (0xFFFF, 0xFFFF)]))  # capitals only
     assert not service.can_write(b"") and not service.can_write(font(whole)[:60]) and not service.can_write(b"wOF2" + bytes(80))
+
+
+@pytest.mark.parametrize("virtual, real, muted", [
+    ({"Discord"}, {"PineSpeak", "vidBox"}, False),  # a recorder on the same microphone does not silence the stand-in
+    ({"Discord"}, {"PineSpeak"}, False),
+    (set(), {"PineSpeak"}, False),
+    (set(), {"PineSpeak", "vidBox"}, True),  # nobody hears the stand-in
+    ({"Discord"}, {"PineSpeak", "Zoom"}, True),  # a call on the real microphone would hear your words
+    (set(), {"PineSpeak", "Discord"}, True),
+    ({"Discord"}, {"vidBox"}, True),  # not the one it is made from
+])
+def test_the_microphone_the_stand_in_is_made_from_stays_open(monkeypatch, virtual, real, muted):
+    who = {"virtual": virtual, "real": real}
+    mics = service.StandInMicrophones.__new__(service.StandInMicrophones)
+    mics.stand_in = types.SimpleNamespace(live=True)
+    mics.listeners = lambda device: who[device]
+    monkeypatch.setattr(service.WindowsMicrophones, "ids", lambda self: ["virtual", "real"])
+    monkeypatch.setattr(service, "sound_devices", lambda kind: [{"id": "virtual", "maker": "Steam Streaming Microphone"}, {"id": "real", "maker": "Arctis"}])
+    monkeypatch.setattr(service, "program_of", lambda pid: pid)
+    assert mics.ids() == (["real"] if muted else [])

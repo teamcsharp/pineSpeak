@@ -1535,14 +1535,23 @@ class StandInMicrophones(WindowsMicrophones):
         if not self.stand_in.live:
             return every
         virtual = {d["id"].lower() for d in sound_devices("Capture") if StandIn.VIRTUAL.search(d["maker"])}
-        return [d for d in every if d.lower() not in virtual and not self._only_ours(d)]
+        heard = any(self._names(d) - {"", "pinespeak"} for d in every if d.lower() in virtual)
+        return [d for d in every if d.lower() not in virtual and not self._needed(d, heard)]
 
-    def _only_ours(self, device_id: str) -> bool:
+    # Programs in which other people listen. One of them on the real microphone would pass your own words on.
+    CALLS = re.compile(r"discord|zoom|teams|slack|skype|webex|telegram|whatsapp|signal|chrome|edge|firefox|brave|opera|obs", re.I)
+
+    def _names(self, device_id: str) -> set[str]:
         try:
-            names = {program_of(pid).lower() for pid in self.listeners(device_id)}
+            return {program_of(pid).lower() for pid in self.listeners(device_id)}
         except OSError:
-            return False
-        return names == {"pinespeak"}
+            return set()
+
+    def _needed(self, device_id: str, heard: bool) -> bool:
+        """The stand-in is made from your voice. Once someone hears it, the microphone it comes from stays open, also
+        when a program of your own (a recorder, a meter) listens to it as well."""
+        names = self._names(device_id)
+        return "pinespeak" in names and (names == {"pinespeak"} or heard and not any(self.CALLS.search(n) for n in names))
 
 
 class CaptureMute:
@@ -2341,6 +2350,13 @@ class PineLinkService:
                 WindowsMicrophones().switch_on([d["id"] for side in ("Capture", "Render") for d in sound_devices(side) if d["maker"] == maker and d["there"] and not d["on"]])
             except OSError as exc:
                 return 500, {"detail": f"Windows did not switch it on: {exc}"}
+            # The people in the call go on hearing the microphone they heard until now.
+            plain = lambda name: re.sub(r"\(\d+- ", "(", name)  # noqa: E731 (Windows numbers a device it has seen twice)
+            used = next((o["microphone"] for o in now.get("others") or [] if o["program"] == "Discord"), "")
+            same = next((m for m in (now.get("status") or {}).get("mics") or [] if used and plain(m) == plain(used)), "")
+            if same and not s.settings["mic"]:
+                s.change({"mic": same})
+                save_config_values({"stand_in": s.settings})
             return 200, self.voice_state()
         if sub == "/local/voice":
             if method == "POST":
