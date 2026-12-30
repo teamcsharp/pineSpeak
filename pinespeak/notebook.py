@@ -460,7 +460,9 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
               limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0),
               book: str | None = Query(None, pattern=_BOOK_ID), inline: bool = False, client=read):
         with store.connection() as db:
-            return archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day, book=book, inline=inline)
+            found = archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day, book=book, inline=inline)
+        # Hundreds of entries: FastAPI would look at every value one by one first.
+        return Response(json.dumps(found, ensure_ascii=False, separators=(",", ":")), media_type="application/json")
 
     @app.get(base + "/notebook/export")
     def export(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,

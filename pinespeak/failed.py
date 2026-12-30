@@ -31,6 +31,7 @@ def kind(text):
 _NOBODY = {"you", "thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching", "thank you for watching", "bye", "bye bye"}
 
 
+@lru_cache(maxsize=20000)
 def sure(text):
     """Clearly nothing anyone meant to say: these leave the other lists without being asked.
     Two words or a cut-off line can be meant ("buy bread"), so they stay until reviewed."""

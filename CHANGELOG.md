@@ -8,6 +8,8 @@ The notebook window has a right-click menu for pages (named notebooks, cut/copy/
 
 Pendant firmware 1.0.5: one press opens the Notebook, and what one and three presses do is chosen in the Notebook. The screen's animations can be replaced with your own GIFs and videos, drawn in characters, and an idle animation plays every 15 minutes. Watch mode (three presses) keeps only what follows a watched word, then scrolls its results over the pendant.
 
+PineNote switches between lists about five times faster: a list seen before appears at once, dates and icons are made once, and Spark sends long lists without checking every value.
+
 The PineSpeak Notebook is now called PineNote, and the Quick Board is called PineShare. Anything dropped on the desktop widget goes to PineShare. The widget also takes double and triple clicks, and its right-click menu starts with the last 20 entries, ready to copy.
 
 While the pendant or Nabu records, people in a call can hear something else instead of you: a trombone or purr that follows your voice, a broken robot, a melody, or parts of your songs. It goes through a virtual microphone.
