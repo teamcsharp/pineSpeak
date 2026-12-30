@@ -312,7 +312,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                      lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
                      gadgets,device,buttons,screen,watch,nabu.dictate_to_page,config.data_dir/"board",
-                     lambda req:ink.read(config.ollama_url,config.title_model,req),plans)
+                     lambda req:ink.read(config.ollama_url,config.title_model,req),plans,
+                     (config.pinecam_url,config.pinecam_status_dir))
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 

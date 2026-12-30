@@ -2,7 +2,7 @@
 // PineSpeak's own program on a PC: the Notebook in a window of its own, and the desktop widget.
 // PineLink's icon by the clock starts it. It runs once; a second start only passes on what was asked:
 //   --notebook   --widget=on|off|toggle|start   --quit
-const {app, BrowserWindow, Menu, ipcMain, nativeImage, screen, session, shell} = require('electron');
+const {app, BrowserWindow, Menu, desktopCapturer, ipcMain, nativeImage, screen, session, shell} = require('electron');
 const fs = require('node:fs'), path = require('node:path');
 
 const HOME = process.env.PINESPEAK_HOME || path.join(process.env.LOCALAPPDATA || app.getPath('home'), 'PineLink');
@@ -172,6 +172,20 @@ function resize(size) {
 }
 
 const from = (e, w) => w && !w.isDestroyed() && e.sender === w.webContents && e.senderFrame === e.sender.mainFrame;
+// Recording a screen for a page: the Notebook shows the choices, and only what was chosen there is captured.
+let filmed = null;
+ipcMain.handle('film:screens', async e => from(e, notebook) ? (await desktopCapturer.getSources({types: ['screen', 'window'], thumbnailSize: {width: 380, height: 220}}))
+  .filter(s => !s.thumbnail.isEmpty()).map(s => ({id: s.id, name: s.name, picture: s.thumbnail.toDataURL()})) : []);
+ipcMain.handle('film:choose', (e, id, sound) => { if (from(e, notebook)) filmed = {id: String(id), sound: sound === true, at: Date.now()}; });
+async function capture(request, done) {
+  const want = filmed; filmed = null;
+  try {
+    if (!want || Date.now() - want.at > 10000 || request.frame !== notebook?.webContents.mainFrame) return done(null);
+    const all = await desktopCapturer.getSources({types: ['screen', 'window'], thumbnailSize: {width: 0, height: 0}});
+    const video = want.id ? all.find(s => s.id === want.id) : all.find(s => s.id.startsWith('screen:'));
+    done(video ? {video, ...(want.sound ? {audio: 'loopback'} : {})} : null);
+  } catch { try { done(null); } catch {} }
+}
 ipcMain.handle('widget:state', e => from(e, notebook) ? shown() : null);
 ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', 'off', 'toggle'].includes(want)) switchWidget(want); return shown(); });
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });
@@ -206,7 +220,8 @@ else {
   app.whenReady().then(() => {
     Menu.setApplicationMenu(Menu.buildFromTemplate([{label: 'Edit', submenu: [{role: 'undo'}, {role: 'redo'}, {role: 'cut'}, {role: 'copy'}, {role: 'paste'}, {role: 'pasteAndMatchStyle'}, {role: 'selectAll'}]},
       {label: 'View', submenu: [{role: 'reload', accelerator: 'F5'}, {role: 'zoomIn'}, {role: 'zoomIn', accelerator: 'CommandOrControl+=', visible: false}, {role: 'zoomOut'}, {role: 'resetZoom'}, {role: 'togglefullscreen'}, {role: 'close', accelerator: 'CommandOrControl+W'}]}]));
-    const allowed = new Set(['media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'notifications', 'local-fonts']);
+    const allowed = new Set(['media', 'display-capture', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'notifications', 'local-fonts']);
+    session.defaultSession.setDisplayMediaRequestHandler(capture);
     session.defaultSession.setPermissionRequestHandler((page, what, done, about) => done(what === 'fullscreen' || allowed.has(what) && page === notebook?.webContents && ours(about.requestingUrl || page.getURL())));
     session.defaultSession.setPermissionCheckHandler((page, what, origin) => allowed.has(what) && ours(origin));
     for (const change of ['display-removed', 'display-metrics-changed']) screen.on(change, () => { if (widget && !drag) widget.setBounds(corner()); });

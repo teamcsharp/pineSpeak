@@ -8,6 +8,8 @@ The notebook window has a right-click menu for pages (named notebooks, cut/copy/
 
 Pendant firmware 1.0.5: one press opens the Notebook, and what one and three presses do is chosen in the Notebook. The screen's animations can be replaced with your own GIFs and videos, drawn in characters, and an idle animation plays every 15 minutes. Watch mode (three presses) keeps only what follows a watched word, then scrolls its results over the pendant.
 
+The camera beside the cursor records PineCam, a webcam or the screen, cuts it to length and puts it in the page as an MP4 under 20 MB. Words dictated into a page, or into the casual speak document, are no longer separate entries in the list.
+
 Every line in the list shows the program the words went to and the project they are for. Words spoken into the pineSpeak folder belong to PineSpeak, which now has its own icon.
 
 A "Thank you." that the speech engine writes for the silence at the end is taken off, unless it is also heard without the silence.

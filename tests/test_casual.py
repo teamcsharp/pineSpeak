@@ -32,12 +32,57 @@ def test_words_grow_one_document(tmp_path):
     speech.take(first, "the bevel tool feels slow")  # reported twice
     doc = page(store, one["id"])
     assert doc["page"].count("<p>") == 2 and "&lt;b&gt;maybe" in doc["page"].lower() and doc["text"].lower().count("bevel") == 1
-    assert page(store, first)["parent"] == one["id"] and speech.view()["words"] == two["words"] > 8
+    assert page(store, first)["parent"] is None and speech.view()["words"] == two["words"] > 8
     speech.switch(False)
     assert speech.take(said(store, "c", "typed again please"), "typed again please") is None
     assert speech.switch(True)["page"] == one["id"]  # the same day goes on in the same document
     assert speech.fresh()["page"] is None
     assert speech.take(said(store, "d", "a new subject starts here"), "a new subject starts here")["id"] != one["id"]
+
+
+def test_words_in_a_page_are_no_entries_of_their_own(tmp_path):
+    store = Store(tmp_path / "c.db")
+    speech = Casual(store)
+    speech.switch(True)
+    first = said(store, "a", "the bevel tool feels slow")
+    doc = speech.take(first, "the bevel tool feels slow")["id"]
+    idea = said(store, "b", "an idea about the bevel tool")
+    speech.take(idea, "an idea about the bevel tool")
+    with store.connection() as db:
+        ids = lambda **w: {i["id"] for i in archive.listing(db, **w)["items"]}
+        assert ids() == {doc} and archive.days(db)["counts"]["all"] == 1 and archive.days(db)["items"][0]["count"] == 1
+        # Nothing is lost: they are found by searching, an idea is among the ideas, and the timeline counts them.
+        assert first in ids(q="bevel") and ids(view="ideas") >= {idea} and ids(inline=True) == {doc, first, idea}
+        archive.update(db, doc, {"removed": True}, "test")
+        assert ids() == {first, idea}
+
+
+def test_the_pendant_speaks_into_the_page_the_notebook_asked_for(tmp_path):
+    store = Store(tmp_path / "c.db")
+    speech = Casual(store)
+    speech.switch(True)
+    with store.connection() as db:
+        for key, ago in (("before", 60), ("during", 0)):
+            db.execute("INSERT INTO prompts(id,source,original,text,spoken_at,logged_at,updated_at) VALUES(?,'clip','x','x',?,?,?)", ("recording:" + key, *[time.time() - ago] * 3))
+    speech.dictating(True)
+    speech.dictating(False)
+    assert speech.take("recording:during", "into the open page please") is None  # also when the words come after it was over
+    assert speech.take("recording:before", "into the casual document")["words"] == 4
+
+
+def test_older_subpages_become_part_of_the_document(tmp_path):
+    store = Store(tmp_path / "c.db")
+    speech = Casual(store)
+    speech.switch(True)
+    first = said(store, "a", "the bevel tool feels slow")
+    doc = speech.take(first, "the bevel tool feels slow")["id"]
+    with store.connection() as db:
+        db.execute("UPDATE prompts SET parent=? WHERE id=?", (doc, first))
+        db.execute("ALTER TABLE prompts DROP COLUMN inline_in")
+    store = Store(tmp_path / "c.db")
+    with store.connection() as db:
+        row = db.execute("SELECT parent,inline_in FROM prompts WHERE id=?", (first,)).fetchone()
+        assert tuple(row) == (None, doc)
 
 
 def test_only_the_chosen_device(tmp_path):

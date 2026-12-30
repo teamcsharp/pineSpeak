@@ -505,10 +505,17 @@ def words_and_devices(page, app):
     heard("nabu_w3", "This came from the speaker.")
     body = page.locator("#doc .body")
     until(lambda: "errors This came from the speaker." in body.inner_text(), "the speaker's words")
+    assert rows.filter(has_text="This came from the speaker").count() == 0, "words for the page show up in the list"
     if SHOTS:
         page.screenshot(path=SHOTS[0].replace(".png", "-hearing.png"))
     page.wait_for_timeout(2500)
     assert body.inner_text().count("This came from the speaker.") == 1
+    # They are part of the page: no entry in the list, but still found by searching.
+    page.evaluate("load()")
+    page.wait_for_timeout(400)
+    assert rows.filter(has_text="This came from the speaker").count() == 0
+    found = page.evaluate("async () => [(await api('/notebook/pages?q=came+from+the+speaker')).total, (await api('/notebook/pages')).items.filter(i => i.text.startsWith('This came from')).length]")
+    assert found[0] >= 1 and found[1] == 0, found
     page.locator("#doc .tags").focus()  # a field takes the words when the cursor is in it
     heard("nabu_w4", "Shelf plans.")
     until(lambda: page.locator("#doc .tags").input_value().endswith("Shelf plans."), "words in a field")
@@ -1725,6 +1732,64 @@ def refreshes_itself(browser, port, app):
     context.close()
 
 
+def record_a_film(page, context, app, shots):
+    """The camera at the cursor: webcam and screen, cut to length, put where the cursor is, and played there."""
+    context.grant_permissions(["camera", "microphone", "clipboard-read", "clipboard-write"])
+    page.set_default_timeout(20000)
+    page.evaluate("remember('film.from', 'webcam')")
+    page.locator("#rows .row").nth(1).click()
+    body = page.locator("#doc .body")
+    body.click()
+    page.keyboard.press("Control+End")
+    page.keyboard.type(" and here is the film")
+    box = body.bounding_box()
+    page.mouse.move(box["x"] + 60, box["y"] + 6)
+    page.mouse.move(box["x"] + 64, box["y"] + 8)
+    page.locator("#pill [aria-label='Record a film for this page']").click()
+    dialog = page.locator("#dialog")
+    until(lambda: page.evaluate("document.querySelector('.filmstage video')?.videoWidth > 0"), "the webcam's picture", 15)
+    dialog.locator("text=Microphone").click()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-film1.png"))
+    dialog.locator(".act >> text=Record").click()
+    dialog.locator(".act >> text=Stop").wait_for()
+    page.wait_for_timeout(3000)
+    dialog.locator(".act >> text=Stop").click()
+    dialog.locator("text=Put it in the page").wait_for()
+    assert dialog.locator("[aria-label=Volume]").count() == 1
+    page.wait_for_timeout(300)
+    for name, key in (("Start", "ArrowRight"), ("End", "ArrowLeft")):
+        dialog.locator(f".cutbar [aria-label={name}]").focus()
+        for _ in range(10):
+            page.keyboard.press(key)
+    assert dialog.locator(".cutline .n").first.inner_text().startswith("0.5 s to"), dialog.locator(".cutline .n").first.inner_text()
+    dialog.locator("[aria-label='Play the chosen part']").click()
+    until(lambda: page.evaluate("(v => v.currentTime > .6)(document.querySelector('.filmstage video'))"), "the part plays")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-film2.png"))
+    dialog.locator("text=Put it in the page").click()
+    until(lambda: body.locator("img[data-file]").count() == 1, "the film in the page", 30)
+    until(lambda: "in the page" in page.locator("#say").inner_text(), "told so")
+    until(lambda: page.locator("#saved").inner_text() == "Saved", "saved")
+    with app.state.store.connection() as db:
+        name, size = db.execute("SELECT name,size FROM prompt_files").fetchone()
+    assert name.startswith("Webcam ") and name.endswith(".mp4") and 1000 < size < 20_000_000, (name, size)
+    # A click plays it where it stands.
+    body.locator("img[data-file]").click()
+    until(lambda: page.evaluate("(v => v && v.currentTime > .2 && v.videoWidth > 0)(document.querySelector('.film.here'))"), "it plays in the page", 15)
+    a, b = (page.locator(s).bounding_box() for s in ("#doc .body img[data-file]", ".film.here"))
+    assert all(abs(a[k] - b[k]) < 3 for k in a), (a, b)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-film3.png"))
+    until(lambda: page.locator(".film.here").count() == 0, "over", 15)
+    # Closing the window lets go of the camera.
+    page.evaluate("filmDialog(document.querySelector('#doc .body'))")
+    until(lambda: page.evaluate("document.querySelector('.filmstage video')?.videoWidth > 0"), "the picture again", 15)
+    page.evaluate("window.seen = document.querySelector('.filmstage video').srcObject.getTracks()")
+    dialog.locator("text=Cancel").click()
+    until(lambda: page.evaluate("seen.every(t => t.readyState === 'ended')"), "the camera is off")
+
+
 SHOTS = [a for a in sys.argv[1:] if a.endswith(".png")]
 
 
@@ -1791,6 +1856,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook reminders passed")
+                return
+            if "--film" in sys.argv:
+                record_a_film(page, context, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook film passed")
                 return
             if "--timeline" in sys.argv:
                 timeline(page, app, shots)

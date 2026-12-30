@@ -3023,7 +3023,7 @@ def make_handler(service: PineLinkService):
                 if not re.match(r"/(?:notebook|commands)(?:/|$)", sub):
                     self._send_raw(404, b'{"detail":"Not found"}')
                     return
-                media = sub == "/notebook/products"  # a picture or clip on its way to becoming an icon
+                media = sub in ("/notebook/products", "/notebook/camera/cut", "/notebook/camera/clip")  # pictures, clips and recordings
                 try:
                     body = self._read_body((64 if media else 4) * 1024 * 1024) if method == "POST" else None
                 except ValueError:

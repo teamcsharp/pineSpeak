@@ -18,7 +18,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, clips, commands, devices, learning, product_icons, references
+from . import archive, board, camera, clips, commands, devices, learning, product_icons, references
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -274,6 +274,14 @@ class Correction(BaseModel):
 class Dictating(BaseModel):
     model_config = ConfigDict(extra="forbid")
     on: bool
+    speakers: bool = True
+    pendant: bool = False
+
+
+class Inline(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=archive.ID)
+    page: str = Field(pattern=archive.ID)
 
 
 class Forget(BaseModel):
@@ -297,7 +305,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", "")):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -433,9 +441,9 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     def pages(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
               day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), order: Literal["newest", "oldest"] = "newest",
               limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0),
-              book: str | None = Query(None, pattern=_BOOK_ID), client=read):
+              book: str | None = Query(None, pattern=_BOOK_ID), inline: bool = False, client=read):
         with store.connection() as db:
-            return archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day, book=book)
+            return archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day, book=book, inline=inline)
 
     @app.get(base + "/notebook/export")
     def export(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
@@ -512,6 +520,43 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             draft.unlink(missing_ok=True)
             if not kept:
                 path.unlink(missing_ok=True)
+
+    pinecam = camera.PineCam(*pinecam)
+    filming = asyncio.Semaphore(2)
+
+    @app.get(base + "/notebook/camera/frame")
+    async def camera_frame(client=read):
+        """What PineCam sees now."""
+        try:
+            return Response((await pinecam.get("/frame.jpg")).content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        except camera.CameraError as exc:
+            raise HTTPException(503, str(exc))
+
+    @app.get(base + "/notebook/camera/clip")
+    async def camera_clip(seconds: int = Query(5, ge=1, le=20), client=read):
+        """The next seconds of PineCam as an MP4."""
+        try:
+            return Response((await pinecam.get(f"/clip.mp4?seconds={seconds}", seconds + 25)).content, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+        except camera.CameraError as exc:
+            raise HTTPException(503, str(exc))
+
+    @app.post(base + "/notebook/camera/cut")
+    async def camera_cut(request: Request, film: int = Query(gt=0, le=camera.INCOMING), start: float = Query(0, ge=0, le=3600), end: float = Query(0, ge=0, le=3600),
+                         volume: float = Query(1, ge=0, le=2), client=write):
+        """A recording cut to length, as an MP4 under 20 MB. The body is the film's `film` bytes, then a separate sound recording if there is one."""
+        body = bytearray()
+        async for part in request.stream():
+            body += part
+            if len(body) > camera.INCOMING:
+                raise HTTPException(413, "That recording is too large")
+        if len(body) < film:
+            raise HTTPException(400, "The recording did not arrive whole. Try again")
+        try:
+            async with filming:
+                made = await camera.cut(bytes(body[:film]), bytes(body[film:]), start, end, volume)
+        except camera.CameraError as exc:
+            raise HTTPException(422, str(exc))
+        return Response(made, media_type="video/mp4")
 
     @app.get(base + "/notebook/board/shared")
     def board_shared(client=read):
@@ -909,8 +954,20 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.post(base + "/notebook/dictating")
     def dictating(req: Dictating, client=write):
-        dictate_to_page(req.on)
+        dictate_to_page(req.on and req.speakers)
+        if req.pendant:
+            speech.dictating(req.on)
         return {"on": req.on}
+
+    @app.post(base + "/notebook/inline")
+    def inline(req: Inline, client=write):
+        """What was heard is in this page now, so it is no entry of its own in the lists."""
+        with store.connection() as db:
+            try:
+                archive.put_inline(db, req.id, req.page)
+            except KeyError as exc:
+                raise HTTPException(404, "Page not found") from exc
+        return {"ok": True}
 
     @app.get(base + "/notebook/words")
     def corrections(client=read):

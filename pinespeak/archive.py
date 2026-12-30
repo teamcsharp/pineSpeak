@@ -54,7 +54,9 @@ _ADDED = {"reminder": "INTEGER NOT NULL DEFAULT 0", "reminder_set": "INTEGER NOT
           "reminded_at": "REAL", "done_at": "REAL",  # see reminders.py
           "learned_for": "TEXT",  # the wording whose corrections were already learned from, see learning.py
           "ink": "TEXT",  # what is drawn on the page, see ink.py
-          "filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
+          "filed_day": "TEXT", "place": "REAL", "parent": "TEXT",
+          "inline_in": "TEXT",  # the page these words were spoken into: they stand there, not in the lists
+          "unread": "INTEGER NOT NULL DEFAULT 0",
           "whole": "INTEGER NOT NULL DEFAULT 0",  # short, but meant: never a failed capture
           "board": "INTEGER NOT NULL DEFAULT 0",  # put on the Quick Board
           "steps": "TEXT", "steps_for": "TEXT",  # a reminder as a to-do list, and the words it was made of
@@ -186,6 +188,10 @@ def initialize(db, history_query):
     for name, kind in _ADDED.items():
         if name not in have:
             db.execute(f"ALTER TABLE prompts ADD COLUMN {name} {kind}")
+    if "inline_in" not in have:  # casual speak used to keep them as subpages
+        row = db.execute("SELECT value FROM library_metadata WHERE key='casual_speak'").fetchone()
+        for a in json.loads(row["value"]).get("added", []) if row else []:
+            db.execute("UPDATE prompts SET inline_in=parent,parent=NULL WHERE id=? AND parent=?", (a["id"], a["page"]))
     db.execute("CREATE INDEX IF NOT EXISTS prompts_parent ON prompts(parent) WHERE parent IS NOT NULL")
     db.executescript(clips.SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS prompts_due ON prompts(due_at) WHERE reminder=1 AND done_at IS NULL")
@@ -287,7 +293,7 @@ def _ready(db):
     db.create_function("went", 7, _went)
 
 
-def _where(view="all", q="", project=None, day=None, book=None, failures=False):
+def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False):
     went = lambda part: f"went('{part}',{_APP},{_PC},prompts.source,prompts.logged_at,prompts.board,{_HOW})"
     in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
@@ -296,6 +302,9 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False):
     # Clear noises have a list of their own. Searching still finds them everywhere.
     if not failures and not q.strip() and view not in ("failed", "removed", "board"):
         clauses.append("NOT (" + " AND ".join(["failed_sure(text)", *failed.WHERE]) + ")")
+    # Words spoken into a page are part of it. Should the page go, they are listed again.
+    if not failures and not inline and not q.strip() and not book and view in ("all", "requests", "projects"):
+        clauses.append("NOT EXISTS(SELECT 1 FROM prompts host WHERE host.id=prompts.inline_in AND host.removed_at IS NULL)")
     # What was sent to the radio station is no prompt: it has its place under Commands.
     if not failures and not q.strip() and not book and view in ("all", "projects"):
         clauses.append("(run.id IS NULL OR run.state='late' OR run.target NOT IN (" + ",".join(f"'{t}'" for t in ON_AIR) + "))")
@@ -501,6 +510,14 @@ def create(db, page, title=None, tags=(), idea=False, board=False, empty=False):
                " VALUES(?,'note',?,?,?,?,?,?,?,?,?,?,?,?)", (pid, text, text, page, title or None, now, now, now, json.dumps(list(tags)),
                                                        json.dumps(projects_in(text, tags)), int(idea or says_idea(text, tags)), int(idea), int(board)))
     return get(db, pid)
+
+
+def put_inline(db, pid, page):
+    """These words were spoken into a page: they are shown there and found by searching, but are no entry in the lists."""
+    if pid == page or not db.execute("SELECT 1 FROM prompts WHERE id=? AND removed_at IS NULL", (page,)).fetchone():
+        raise KeyError(page)
+    if not db.execute("UPDATE prompts SET inline_in=?,updated_at=? WHERE id=? AND source!='note'", (page, time.time(), pid)).rowcount:
+        raise KeyError(pid)
 
 
 def update(db, pid, changes, actor):

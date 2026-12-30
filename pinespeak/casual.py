@@ -1,7 +1,7 @@
 """Casual speak: words go into one growing document in the background. Nothing is typed or copied on the computer.
 
 Spark decides this, so it holds for the pendant and Nabu alike and on every computer. Each thing said is
-still an entry of its own, kept under the document as a subpage.
+still kept on its own and found by searching, but only the document is listed.
 """
 import html
 import json
@@ -48,6 +48,22 @@ def _paragraph(text):
 class Casual:
     def __init__(self, store):
         self.store = store
+        self._taking = []  # when the Notebook was dictating into a page: those words belong there
+
+    def dictating(self, on):
+        """The Notebook takes the pendant's words into the page it shows. It says so again every few seconds."""
+        now, last = time.time(), self._taking[-1] if self._taking else None
+        if last and last[1] >= now:
+            last[1] = now + 15 if on else now
+        elif on:
+            self._taking = [*self._taking[-20:], [now - 4, now + 15]]
+
+    def _for_a_page(self, prompt_id):
+        if not self._taking or _device(prompt_id) != "pendant":
+            return False
+        with self.store.connection() as db:
+            row = db.execute("SELECT spoken_at FROM prompts WHERE id=?", (prompt_id,)).fetchone()
+        return bool(row) and any(a <= row["spoken_at"] <= b for a, b in self._taking)
 
     def _view(self, db, state):
         page = _page(db, state)
@@ -91,7 +107,7 @@ class Casual:
     def take(self, prompt_id, text):
         """Add words to the document while casual speak is on. None when it is off, so they are delivered as usual."""
         try:
-            if _device(prompt_id) not in self.view()["devices"]:
+            if _device(prompt_id) not in self.view()["devices"] or self._for_a_page(prompt_id):
                 return None
             words = format_dialogue(self.store.apply_saved_vocabulary(str(text or "").strip()))
             if not words:
@@ -106,7 +122,7 @@ class Casual:
                 else:
                     day = datetime.now()
                     state["page"] = archive.create(db, part, f"Casual speak, {day:%B} {day.day}")["id"]
-                db.execute("UPDATE prompts SET parent=? WHERE id=? AND parent IS NULL", (state["page"], prompt_id))
+                archive.put_inline(db, prompt_id, state["page"])
                 # The page's own time, so that a window which has these words is not given them twice.
                 now = db.execute("SELECT updated_at FROM prompts WHERE id=?", (state["page"],)).fetchone()[0]
                 state["last"] = now
