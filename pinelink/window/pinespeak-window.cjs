@@ -153,8 +153,27 @@ function listen(on) {
   }, 1000);
 }
 const look = l => { if (widget && !widget.isDestroyed()) widget.webContents.send('look', l); };
+// The mouse on the widget makes this computer the one the pendant and Nabu type into, and looks for them until they answer.
+let seek = 0;
+async function reach() {
+  const mine = ++seek; let said = '', was = '', since = Date.now();
+  look({link: 'seeking'});
+  while (mine === seek && hovered && widget) {
+    const got = await ask('/local/here', {}).catch(() => null);
+    if (mine !== seek || !widget) return;
+    const pendant = !!got?.pendant?.connected, ready = pendant && got.already_active === true, late = Date.now() - since > 6000;
+    const link = ready ? 'ready' : late ? 'lost' : 'seeking';
+    if (link !== was) { was = link; look({link}); if (ready) widget.webContents.send('fire', 'link'); }
+    const text = ready ? got.nabu?.ready ? 'Pendant and Nabu ready' : got.nabu?.reason === 'mode' ? 'Pendant ready, Nabu dictation is off' : 'Pendant ready, Nabu is not'
+      : !got ? late ? 'Spark is not answering' : 'Connecting' : !pendant ? late ? 'Pendant not found: is it on and nearby?' : 'Looking for the pendant' : late ? 'The pendant is there, but its button is not linked' : 'Linking the pendant';
+    if (text !== said) { said = text; note(text); }
+    await new Promise(r => setTimeout(r, ready ? 5000 : pendant ? 500 : 1500));
+  }
+}
 function over(on) {
+  const came = on && !hovered;
   if (on !== hovered) ring({hovered: on});
+  if (came) void reach(); else if (!on) { seek++; look({link: ''}); }
   look({hover: on}); listen(on);
   if (on) { makePanel(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } }
 }
@@ -490,6 +509,7 @@ ipcMain.handle('widget:state', e => from(e, notebook) ? shown() : null);
 ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', 'off', 'toggle'].includes(want)) switchWidget(want); return shown(); });
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });
 ipcMain.on('orb:over', (e, on) => { if (from(e, hand)) over(on === true); });
+ipcMain.on('orb:at', (e, x, y) => { if (from(e, hand) && Number.isFinite(x) && Number.isFinite(y)) look({at: [Math.max(-1.5, Math.min(1.5, x)), Math.max(-1.5, Math.min(1.5, y))]}); });
 ipcMain.on('orb:look', (e, l) => { if (from(e, hand) && l?.down === true) jot('pressed'); if (from(e, hand)) look(typeof l?.down === 'boolean' ? {down: l.down} : typeof l?.ring === 'boolean' ? {ring: l.ring} : {drop: l?.drop === true}); });
 ipcMain.on('orb:fire', (e, kind) => { if (from(e, hand)) widget?.webContents.send('fire', kind); });
 ipcMain.on('orb:unread', e => { if (from(e, hand)) note('That could not be read'); });

@@ -1,0 +1,8 @@
+[Unit]
+Description=Free the pendant from a stuck Bluetooth link
+After=bluetooth.service respeaker.service
+
+[Service]
+Type=oneshot
+User=ehm_eckx
+ExecStart=/usr/bin/python3 -I /home/ehm_eckx/pineSpeak/scripts/pendant_link_check.py

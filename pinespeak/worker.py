@@ -204,6 +204,10 @@ class Worker:
         self.commands=CommandCenter(store,config.clients_file.parent/"targets.json")
         self.commands.recorded=lambda pid,triggers:onair.clip(store,self.whisper,pid,triggers)
 
+    def look_now(self):
+        """Somebody is waiting for the Clip: do not sit out the pause until the next try."""
+        if not self.connected and not self.checking:self.next_presence=0
+
     def presence(self):
         now=time.time()
         busy=self.operation.locked() or bool(self.live_link and self.live_link.active)

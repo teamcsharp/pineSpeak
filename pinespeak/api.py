@@ -793,6 +793,20 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         except (LiveError,PermissionError,KeyError) as exc:
             live_failure(exc)
 
+    @app.post(BASE+"/button-link/here")
+    async def button_here(req:ButtonClaim,client=passive_device):
+        """The mouse is on this computer's widget: it takes the pendant and Nabu, and hears whether they are there."""
+        try:
+            nabu.note_active_pc(button.instance_hash(req.client_instance),idle_seconds=0.0)
+            got=await button.claim(button_owner(client,True),req.client_instance)
+        except (LiveError,PermissionError,KeyError) as exc:
+            live_failure(exc)
+        state=await button.look()
+        if state is None:
+            worker.look_now()
+        speaker=await nabu_ready(client)
+        return {**got,"pendant":{"connected":state is not None,"state":state},"nabu":{"ready":speaker["ready"],"reason":speaker["reason"]}}
+
     @app.get(BASE+"/nabu/status")
     def nabu_status(client=read):
         return nabu.status()

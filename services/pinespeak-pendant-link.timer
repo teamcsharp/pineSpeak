@@ -1,0 +1,10 @@
+[Unit]
+Description=Look every 30s whether the pendant's Bluetooth link is stuck
+
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

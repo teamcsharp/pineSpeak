@@ -3767,6 +3767,14 @@ class PineLinkService:
         self.events.publish("status", {"state": "disabled", "standalone": False})
         return {"ok": True, "state": "disabled"}
 
+    def take_devices(self) -> tuple[int, dict[str, Any]]:
+        """Make this computer the one the pendant and Nabu type into, and say whether they are there."""
+        status, answer = self.spark.post("/button-link/here", {"client_instance": self.effective_client_instance}, timeout=5.0)
+        if status == 200 and not answer.get("already_active"):
+            # Pine Box Desktop sees by itself that it was chosen; without it, the loop below links up at once.
+            self.last_claim_at = self.transferred_away_at = 0.0
+        return status, answer
+
     def _standalone_live_link_loop(self) -> None:
         # Give PineBox a short grace period on startup before claiming standalone
         self._stop.wait(4.0)
@@ -4325,6 +4333,10 @@ def make_handler(service: PineLinkService):
                     return
                 if sub == "/local/update" and method == "GET":  # the red ring round the widget
                     self._send_raw(200, json.dumps(service.update_state()).encode("utf-8"))
+                    return
+                if sub == "/local/here" and method == "POST":  # the mouse is on the widget
+                    status, answer = service.take_devices()
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
                 if sub == "/local/rebuild":  # F5: this program is replaced as well, so a helper does it
                     status, answer = service.rebuild_request(method)

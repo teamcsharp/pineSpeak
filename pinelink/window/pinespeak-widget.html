@@ -4,6 +4,7 @@
 html,body{margin:0;height:100%;overflow:hidden;background:transparent;user-select:none;cursor:default}
 #box{position:absolute;left:var(--x,50%);top:var(--y,50%);width:var(--s,104px);height:var(--s,104px);box-sizing:border-box;transform:translate(-50%,-50%);border-radius:24%;background:radial-gradient(circle at 50% 38%,#1d2f26f2,#0b120ef7 74%);border:1px solid #3d5a4a;box-shadow:0 5px 18px #0008,inset 0 1px 0 #ffffff14;transition:border-color .4s,box-shadow .4s,transform .18s}
 body.hover #box{border-color:#6fae8c}#box.down{transform:translate(-50%,-50%) scale(.95)}
+body[data-link=seeking] #box{border-color:#d8ffe9}body[data-link=ready] #box{border-color:#a8ffd0;box-shadow:0 5px 18px #0008,0 0 18px #7cf2ae66}body[data-link=lost] #box{border-color:#b8705f}
 body[data-mood=casual] #box{border-color:#79b8e8;box-shadow:0 5px 18px #0008,0 0 20px #5aa9e680}
 body[data-mood=listening] #box{border-color:#7cf2ae;box-shadow:0 5px 18px #0008,0 0 24px #46d98a99}
 body[data-mood=pause] #box,body[data-mood=transcribing] #box{border-color:#e4ce9a;box-shadow:0 5px 18px #0008,0 0 20px #e4ce9a77}
@@ -37,7 +38,7 @@ if(HAND){document.body.className='hand';
   const m=past+Math.max(6,(innerWidth-2*past)*.08),l=e.clientX<m,r=e.clientX>innerWidth-m,t=e.clientY<m,b=e.clientY>innerHeight-m;return l||r||t||b?(t||!b&&e.clientY<innerHeight/2?'n':'s')+(l||!r&&e.clientX<innerWidth/2?'w':'e'):null;};
  const arrow=(e,c)=>{const n=past+(innerWidth-2*past)*.24,x=e.clientX<n||e.clientX>innerWidth-n,y=e.clientY<n||e.clientY>innerHeight-n;return x&&y?c==='nw'||c==='se'?'nwse-resize':'nesw-resize':x?'ew-resize':'ns-resize';};
  const over=on=>{clearTimeout(rest);if(on!==at||on&&Date.now()-told>1000){told=Date.now();orb.over(at=on);}if(on)rest=setTimeout(()=>{if(!down){orb.over(at=false);ring(false);}},15000);};  // F5 belongs to the widget only while the mouse is really used here
- addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);ring(atRing(e));root.style.cursor=onRing?'pointer':c?arrow(e,c):'default';}});
+ let moved=0;addEventListener('mousemove',e=>{over(true);if(Date.now()-moved>15){moved=Date.now();const h=innerWidth/2-past;orb.at((e.clientX-innerWidth/2)/h,(innerHeight/2-e.clientY)/h);}if(!down){const c=corner(e);ring(atRing(e));root.style.cursor=onRing?'pointer':c?arrow(e,c):'default';}});
  root.addEventListener('mouseleave',()=>{if(!down){over(false);ring(false);}});
  addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),ring:atRing(e),key:e.altKey||e.ctrlKey||e.shiftKey,far:0,moving:false};orb.down(true);orb.fire('press');try{root.setPointerCapture(e.pointerId);}catch{}});  // the particles answer the press itself, before it is known what it becomes
  addEventListener('pointermove',e=>{if(!down)return;if(!e.buttons){up(e);return;}  // the button was let go unheard: nothing stays pressed, and a short press still counts
@@ -69,7 +70,7 @@ if(HAND){document.body.className='hand';
 const said=HAND?new Promise(()=>{}):(()=>{const src=asked.get('three');return new Promise((ok,no)=>{if(!src||!src.startsWith('file:'))return no(Error('three.js is missing'));const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(Error('three.js did not load'));document.head.append(s);});})();
 const box=document.getElementById('box'),line=document.getElementById('say');
 const dropping=on=>{if(document.body.classList.toggle('drop',on)&&on){noted=Date.now()+600000;line.textContent='Drop to share';line.classList.add('on');}else if(!on){noted=0;line.classList.remove('on');speak();}};
-orb.on('look',l=>{if('hover'in l)document.body.classList.toggle('hover',l.hover);if('down'in l)box.classList.toggle('down',l.down);if('drop'in l)dropping(l.drop);if('ring'in l){document.body.classList.toggle('ring',l.ring);speak();}});
+orb.on('look',l=>{if('hover'in l)document.body.classList.toggle('hover',l.hover);if('down'in l)box.classList.toggle('down',l.down);if('at'in l)world?.point(l.at);if('link'in l)document.body.dataset.link=l.link;if('drop'in l)dropping(l.drop);if('ring'in l){document.body.classList.toggle('ring',l.ring);speak();}});
 orb.on('fire',kind=>world?.fire(kind));
 // ---- what is going on
 const words=n=>n.toLocaleString('en-US')+(n===1?' word':' words');
@@ -83,7 +84,8 @@ if(!HAND)orb.on('setup',s=>{size=s.size;const st=document.documentElement.style;
 // ---- the picture
 const TREE=['M12,30H9V28h3V15.5664L8.4854,13.4575l1.0292-1.7148,3.5147,2.1084A2.0115,2.0115,0,0,1,14,15.5664V28A2.0023,2.0023,0,0,1,12,30Z','M22,30H19a2.0024,2.0024,0,0,1-2-2V17h6a4.0008,4.0008,0,0,0,3.981-4.396A4.1489,4.1489,0,0,0,22.7853,9H21.2016L21.025,8.221C20.452,5.6961,18.0308,4,15,4A6.02,6.02,0,0,0,9.5585,7.4859L9.25,8.1531l-.863-.1143A2.771,2.771,0,0,0,8,8a4,4,0,1,0,0,8v2A6,6,0,1,1,8,6c.0264,0,.0525,0,.0786.001A8.0271,8.0271,0,0,1,15,2c3.6788,0,6.6923,1.9776,7.7516,5h.0337a6.1641,6.1641,0,0,1,6.1872,5.4141A6.0011,6.0011,0,0,1,23,19l-4,0v9h3Z'];
 const RELOAD=['M12,10H6.78A11,11,0,0,1,27,16h2A13,13,0,0,0,6,7.68V4H4v8h8Z','M20,22h5.22A11,11,0,0,1,5,16H3a13,13,0,0,0,23,8.32V28h2V20H20Z'];
-const LOOK={idle:{c:0x8fdcb0,spin:.35,heat:.5,reach:1,link:.5},casual:{c:0x86c5f5,spin:.6,heat:.75,reach:1.08,link:.7},listening:{c:0x7cf2ae,spin:1.3,heat:1.9,reach:1.22,link:.95},pause:{c:0xe4ce9a,spin:.7,heat:.35,reach:.62,link:.9},transcribing:{c:0xffc766,spin:3.2,heat:.9,reach:.82,link:.8},due:{c:0xff7466,spin:.5,heat:.6,reach:1.05,link:.6},away:{c:0x8d7a75,spin:.12,heat:.2,reach:.9,link:.25}};
+const LOOK={idle:{c:0x8fdcb0,spin:.35,heat:.5,reach:1,link:.5},casual:{c:0x86c5f5,spin:.6,heat:.75,reach:1.08,link:.7},listening:{c:0x7cf2ae,spin:1.3,heat:1.9,reach:1.22,link:.95},pause:{c:0xe4ce9a,spin:.7,heat:.35,reach:.62,link:.9},transcribing:{c:0xffc766,spin:3.2,heat:.9,reach:.82,link:.8},due:{c:0xff7466,spin:.5,heat:.6,reach:1.05,link:.6},away:{c:0x8d7a75,spin:.12,heat:.2,reach:.9,link:.25},
+ seeking:{c:0xd8ffe9,spin:1.5,heat:1.5,reach:1,link:.75},ready:{c:0xa8ffd0,spin:.9,heat:.6,reach:1,link:1},lost:{c:0xe08a74,spin:.8,heat:.9,reach:1,link:.35}};
 function build(T){
  const cv=document.getElementById('c'),r=new T.WebGLRenderer({canvas:cv,alpha:true,antialias:true,powerPreference:'high-performance'}),scene=new T.Scene(),cam=new T.PerspectiveCamera(34,1,.1,60);r.setClearColor(0,0);
  // One unit is half the box.
@@ -98,7 +100,9 @@ function build(T){
  const add={transparent:true,depthWrite:false,vertexColors:true},points=new T.Points(dots,new T.PointsMaterial({...add,map:dot,size:.085,sizeAttenuation:true}));scene.add(points);
  const MAX=420,seg=new Float32Array(MAX*6),shade=new Float32Array(MAX*8),web=new T.BufferGeometry();web.setAttribute('position',new T.BufferAttribute(seg,3));web.setAttribute('color',new T.BufferAttribute(shade,4));const lines=new T.LineSegments(web,new T.LineBasicMaterial(add));scene.add(lines);points.frustumCulled=lines.frustumCulled=false;
  const rings=[0,1,2,3,4,5].map(()=>{const m=new T.Mesh(new T.RingGeometry(.94,1,72),new T.MeshBasicMaterial({transparent:true,depthWrite:false,side:T.DoubleSide,opacity:0}));m.visible=false;m.age=9;scene.add(m);return m;});
- let ring=0;const wave=(way,late=0,tilt=0)=>{const m=rings[ring++%6];m.age=-late;m.way=way;m.rotation.set(tilt,tilt*.6,0);};
+ // With the mouse on the widget most of the particles gather round it. `pull` of each: a third stays with the tree.
+ let calm=0,churn=0;const mouse={x:0,y:0,tx:0,ty:0,near:0},hold=new Float32Array(N);for(let i=0;i<N;i++)hold[i]=i%3?.85+Math.random()*.15:.12;
+ let ring=0;const wave=(way,late=0,tilt=0,x=0,y=0)=>{const m=rings[ring++%6];m.position.set(x,y,0);m.age=-late;m.way=way;m.rotation.set(tilt,tilt*.6,0);};
  const look={...LOOK.idle,c:new T.Color(LOOK.idle.c)},want=new T.Color(),flash=new T.Color(0xffffff);let burst=0,fuse=0,jolt=0,twist=0,pull=0,turn=0,hop=0,time=0;
  // A shockwave runs outwards and throws what it passes, so the ripple is seen going through the particles.
  const shocks=[],shock=(power,late=0)=>shocks.push({r:-late*4.2,power});
@@ -115,19 +119,24 @@ function build(T){
    else if(kind==='shift'){pull=.55;wave(-1);push((x,y,z,l)=>[-x*l*5,-y*l*5,-z*l*5]);setTimeout(()=>{jolt=.8;wave(1);push(()=>[rnd()*4.6,rnd()*4.6,rnd()*3]);},430);}
    else if(kind==='ctrl'){twist=1.7;wave(1,0,1.15);wave(1,.18,-1.15);push((x,y,z)=>[-y*4.5,x*4.5,rnd()]);}
    else if(kind==='alt'){hop=1;jolt=.6;for(let i=0;i<N;i++){const k=i*3;go[k]+=rnd()*1.7;go[k+1]+=4+Math.random()*4.4;go[k+2]+=rnd()*1.7;}wave(1,0,1.35);}
+   else if(kind==='link'){jolt=.7;const {x:mx,y:my}=mouse;wave(1,0,0,mx,my);wave(1,.16,.7,mx,my);for(let i=0;i<N;i++){const k=i*3,dx=at[k]-mx,dy=at[k+1]-my,d=Math.hypot(dx,dy)||.1;go[k]+=dx/d*2.6;go[k+1]+=dy/d*2.6;}}
    else if(kind==='press'){jolt=Math.max(jolt,.55);wave(1);push((x,y,z)=>[x*2.6,y*2.6,z*2]);}
    else{jolt=.5;wave(1);push((x,y,z)=>[x*1.6,y*1.6,z*1.6]);}
    wake=Date.now()+3200;},
+  point(p){[mouse.tx,mouse.ty]=p;if(mouse.near<.02){mouse.x=mouse.tx;mouse.y=mouse.ty;}},
   fit(){const s=Math.round(size*1.9);r.setPixelRatio(Math.min(2,devicePixelRatio||1));r.setSize(s,s,false);const half=s/size;cam.position.z=half/Math.tan(17*Math.PI/180);cam.updateProjectionMatrix();}};
  function step(dt){
-   time+=dt;const L=document.body.classList.contains('drop')?LOOK.listening:mood==='idle'&&now.due&&!now.renewing?LOOK.due:LOOK[mood]||LOOK.idle,ease=1-Math.exp(-dt*3.2);for(const k of ['spin','heat','reach','link'])look[k]+=(L[k]-look[k])*ease;
+   time+=dt;const linked=document.body.dataset.link||'',there=linked&&!document.body.matches('.drop,.sizing')&&!burst&&!pull,seeking=linked==='seeking';mouse.near+=((there?1:0)-mouse.near)*(1-Math.exp(-dt*(there?6:3.5)));const quick=1-Math.exp(-dt*14);mouse.x+=(mouse.tx-mouse.x)*quick;mouse.y+=(mouse.ty-mouse.y)*quick;calm+=((seeking?1:0)-calm)*(1-Math.exp(-dt*3));churn+=dt*(1.1+calm*2.3);
+   const L=document.body.classList.contains('drop')?LOOK.listening:linked&&LOOK[linked]&&(mood==='idle'||mood==='away')?LOOK[linked]:mood==='idle'&&now.due&&!now.renewing?LOOK.due:LOOK[mood]||LOOK.idle,ease=1-Math.exp(-dt*3.2);for(const k of ['spin','heat','reach','link'])look[k]+=(L[k]-look[k])*ease;
    let reach=look.reach;if(mood==='pause'&&now.doing?.pendant?.left!=null)reach=.45+.5*Math.min(1,now.doing.pendant.left/1.5);
    look.c.lerp(want.setHex(L.c),ease);jolt=Math.max(0,jolt-dt*1.6);twist=Math.max(0,twist-dt*1.1);pull=Math.max(0,pull-dt);hop=Math.max(0,hop-dt*1.3);burst=Math.max(0,burst-dt);if(fuse>0&&(fuse-=dt)<=0)boom();
    for(const s of shocks)s.r+=dt*4.2;while(shocks.length&&shocks[0].r>2.4)shocks.shift();
    const glare=Math.min(1,burst*2.4),loose=burst>0?.04:1,drag=Math.exp(-dt*(burst>0?3.6:jolt>.2||hop>.2?1.5:2.6)),shake=Math.sqrt(dt)*look.heat*.62*(burst>0?.4:1),spin=look.spin+twist*5;
-   for(let i=0;i<N;i++){const k=i*3,x=at[k],y=at[k+1],z=at[k+2],l=Math.hypot(x,y,z)||.01,to=home[i]*reach*(1+.1*Math.sin(time*1.7+i)),g=(l-to)*(l>to?7:11)*loose+(pull?9*l:0);
+   for(let i=0;i<N;i++){const k=i*3,h=hold[i]*mouse.near,x=at[k],y=at[k+1],z=at[k+2],l=Math.hypot(x,y,z)||.01,to=home[i]*reach*(1+.1*Math.sin(time*1.7+i)),g=(l-to)*(l>to?7:11)*loose*(1-h)+(pull?9*l:0);
      // Gravity towards the logo, an orbit round it, and the unrest of small things in a warm fluid.
-     go[k]+=(-x/l*g-y*spin*1.1+z*spin*.5)*dt+gauss()*shake*.5;go[k+1]+=(-y/l*g+x*spin*1.1-(hop?6*hop:0))*dt+gauss()*shake*.5;go[k+2]+=(-z/l*g-x*spin*.5)*dt+gauss()*shake*.5;
+     go[k]+=(-x/l*g-y*spin*1.1*(1-h)+z*spin*.5*(1-h))*dt+gauss()*shake*.5;go[k+1]+=(-y/l*g+x*spin*1.1*(1-h)-(hop?6*hop:0))*dt+gauss()*shake*.5;go[k+2]+=(-z/l*g-x*spin*.5)*dt+gauss()*shake*.5;
+     // Round the mouse each has a place of its own, so they stay all round it: a wave of five crests runs through the ring, and every other one goes the other way.
+     if(h>.01){const way=i%2?1:-1,a=i*2.399963+churn*way*(1.25-home[i]*.6),q=(.16+home[i]*.44)*(1+(.2+.16*calm)*Math.sin(a*5*way-churn*3+home[i]*4)),hx=mouse.x+Math.cos(a)*q-x,hy=mouse.y+Math.sin(a)*q-y,hz=.3+.3*Math.sin(a*2+time*1.3+i)-z,p=46*h*dt,f=Math.exp(-7*h*dt);go[k]=go[k]*f+hx*p;go[k+1]=go[k+1]*f+hy*p;go[k+2]=go[k+2]*f+hz*p;}
      for(const s of shocks){const near=1-Math.abs(l-s.r)/.32;if(s.r>0&&near>0){const p=s.power*near*dt*9;go[k]+=x/l*p;go[k+1]+=y/l*p;go[k+2]+=z/l*p*.6;}}
      go[k]*=drag;go[k+1]*=drag;go[k+2]*=drag;at[k]+=go[k]*dt;at[k+1]+=go[k+1]*dt;at[k+2]+=go[k+2]*dt;
      const far=Math.min(1,Math.max(0,(1.86-Math.hypot(at[k],at[k+1]))/.3)),lit=(.5+.5*Math.min(1,.6+at[k+2]*.6))*far;const c=i*4;tint[c]=look.c.r+(1-look.c.r)*glare;tint[c+1]=look.c.g+(1-look.c.g)*glare;tint[c+2]=look.c.b+(1-look.c.b)*glare;tint[c+3]=lit+(far-lit)*glare;}

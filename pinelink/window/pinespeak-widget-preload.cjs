@@ -14,7 +14,7 @@ else if (location.pathname.endsWith('/pinespeak-menu.html')) contextBridge.expos
   close: () => ipcRenderer.send('list:close'), rebuild: () => ipcRenderer.send('list:rebuild')
 });
 else contextBridge.exposeInMainWorld('orb', {
-  over: on => ipcRenderer.send('orb:over', on === true),
+  over: on => ipcRenderer.send('orb:over', on === true), at: (x, y) => ipcRenderer.send('orb:at', x, y),
   press: kind => ipcRenderer.send('orb:press', String(kind)), undo: () => ipcRenderer.send('orb:undo'), fire: kind => ipcRenderer.send('orb:fire', String(kind)),
   ring: on => ipcRenderer.send('orb:look', {ring: on === true}), renew: () => ipcRenderer.send('orb:renew'),
   down: on => ipcRenderer.send('orb:look', {down: on === true}), glow: on => ipcRenderer.send('orb:look', {drop: on === true}), unread: () => ipcRenderer.send('orb:unread'),
