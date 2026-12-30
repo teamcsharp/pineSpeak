@@ -49,7 +49,9 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
  player.loop=true;ctx.createMediaElementSource(player).connect(node,0,1);if(!preview)node.connect(ctx.destination,0);node.connect(squash,1);node.connect(delay,1);delay.connect(back).connect(delay);delay.connect(tail).connect(squash);squash.connect(ctx.destination);
  // What goes into the virtual microphone, for the small meter in the bubble.
  const ear=new AnalyserNode(ctx,{fftSize:2048,smoothingTimeConstant:.45,minDecibels:-78,maxDecibels:-24});squash.connect(ear);if(!preview)node.connect(ear,0);
- let stream=null;const wanted=set.mic&&(await devices()).mics.find(m=>m.name===set.mic);
+ let stream=null;const plain=n=>n.replace(/\(\d+- /,'(').toLowerCase(),{mics}=await devices(),said=await navigator.mediaDevices.enumerateDevices(),usual=said.find(d=>d.kind==='audioinput'&&d.deviceId==='default');
+ // The virtual microphone may be the one Windows gives out. It must never be fed with itself.
+ const wanted=set.mic&&(mics.find(m=>m.name===set.mic)||mics.find(m=>plain(m.name)===plain(set.mic)))||(usual&&/steam streaming|cable output|voicemeeter/i.test(usual.label)?mics[0]:null);
  try{stream=await navigator.mediaDevices.getUserMedia({audio:{...(wanted?{deviceId:{exact:wanted.id}}:{}),echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});ctx.createMediaStreamSource(stream).connect(node,0,0);}catch(e){trouble='The microphone could not be opened: '+e.message;}
  node.port.onmessage=e=>{level=e.data.level;raw=e.data.raw;};
  const me={ctx,ear,node,player,stream,url:null,mic:stream?.getAudioTracks()[0]?.label||'',

@@ -1394,22 +1394,30 @@ class WindowsMicrophones(WindowsSpeakers):
                 self._ole.CoTaskMemFree(at)
             self._release(policy)
 
+    def default_of(self, flow: int, role: int) -> str | None:
+        """The device programs get that do not ask for a certain one. flow: 0 playing, 1 recording."""
+        device, name = ctypes.c_void_p(), ctypes.c_void_p()
+        try:
+            self._call(self._enum, 4, [ctypes.c_int, ctypes.c_int, ctypes.c_void_p], flow, role, ctypes.byref(device))
+            self._call(device, 5, [ctypes.c_void_p], ctypes.byref(name))
+            return ctypes.wstring_at(name.value)
+        except OSError:
+            return None
+        finally:
+            if name:
+                self._ole.CoTaskMemFree(name)
+            self._release(device)
+
+    def set_default(self, device_id: str, role: int) -> None:
+        policy = self._policy()
+        try:
+            self._call(policy, 13, [ctypes.c_wchar_p, ctypes.c_int], device_id, role)
+        finally:
+            self._release(policy)
+
     def switch_on(self, device_ids: list[str]) -> None:
         """Enable sound devices, as in Windows' Sound settings. Which ones are the defaults stays as it was."""
-        policy = self._policy()
-
-        def default(flow: int, role: int) -> str | None:
-            device, name = ctypes.c_void_p(), ctypes.c_void_p()
-            try:
-                self._call(self._enum, 4, [ctypes.c_int, ctypes.c_int, ctypes.c_void_p], flow, role, ctypes.byref(device))
-                self._call(device, 5, [ctypes.c_void_p], ctypes.byref(name))
-                return ctypes.wstring_at(name.value)
-            except OSError:
-                return None
-            finally:
-                if name:
-                    self._ole.CoTaskMemFree(name)
-                self._release(device)
+        policy, default = self._policy(), self.default_of
         try:
             places = [(flow, role) for flow in (0, 1) for role in (0, 1, 2)]
             before = {p: default(*p) for p in places}
@@ -1491,7 +1499,8 @@ class StandIn:
     KINDS = {".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac"}
 
     def __init__(self, saved: Any, launch: Any = None) -> None:
-        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "mic": "", "folder": self.SONGS, "file": ""})
+        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "everywhere": True, "mic": "", "folder": self.SONGS, "file": ""})
+        self.real = ""  # the microphone Windows had as its default before the virtual one took that place
         self.launch = launch
         self._change = threading.Condition()
         self._holds: dict[str, float] = {}
@@ -1510,8 +1519,9 @@ class StandIn:
             new["style"] = asked["style"]
         if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
             new["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
-        if isinstance(asked.get("follow"), bool):
-            new["follow"] = asked["follow"]
+        for key in ("follow", "everywhere"):
+            if isinstance(asked.get(key), bool):
+                new[key] = asked[key]
         for key in ("mic", "folder", "file"):
             if isinstance(asked.get(key), str):
                 new[key] = asked[key].strip().strip('"')[:500]
@@ -1557,7 +1567,7 @@ class StandIn:
                 ends = max(self._holds.values(), default=0) if on else until
                 self._change.wait(max(0.01, min(until, ends) - time.monotonic()))
             preview = self._preview == self._turn and turn != str(self._turn)
-            return {"known": f"{self._turn}-{int(on)}", "recording": on, "settings": self.settings, "preview": preview}
+            return {"known": f"{self._turn}-{int(on)}", "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real}, "preview": preview}
 
     def told(self, status: dict[str, Any]) -> None:
         opened = status.get("live") is True and self.status.get("live") is not True
@@ -1660,6 +1670,90 @@ class StandInMicrophones(WindowsMicrophones):
         when a program of your own (a recorder, a meter) listens to it as well."""
         names = self._names(device_id)
         return "pinespeak" in names and (names == {"pinespeak"} or heard and not any(self.CALLS.search(n) for n in names))
+
+
+class EveryProgram:
+    """While a stand-in is chosen, the virtual microphone is Windows' own microphone: every program that does not ask for
+    a certain one gets it, also one that is started later. What was the default is on disk before it is changed, and
+    comes back when the stand-in is switched off, stops working, or PineLink ends."""
+
+    def __init__(self, stand_in: StandIn, marker: Path, kind: Any = WindowsMicrophones, devices: Any = sound_devices) -> None:
+        self.stand_in, self.marker, self._kind, self._devices = stand_in, marker, kind, devices
+        self._audio: Any = None
+        self._began = time.monotonic()
+        self.active = False
+        self.before: dict[int, str] = {}
+        try:
+            self.before = {int(k): v for k, v in json.loads(marker.read_text(encoding="utf-8")).items() if isinstance(v, str)}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        self._name()
+
+    def _name(self) -> None:
+        """The stand-in is made from the microphone that was the default, unless a certain one was chosen for it."""
+        first = self.before.get(2) or self.before.get(0) or ""
+        if first:
+            self.stand_in.real = next((d["name"] for d in self._devices("Capture") if d["id"].lower() == first.lower()), "")
+
+    def _remember(self) -> None:
+        if self.before:
+            partial = self.marker.with_suffix(".part")
+            partial.write_text(json.dumps(self.before), encoding="utf-8")
+            os.replace(partial, self.marker)
+        else:
+            self.marker.unlink(missing_ok=True)
+
+    def step(self, ending: bool = False) -> None:
+        s = self.stand_in
+        wanted = not ending and s.settings["everywhere"] and s.settings["style"] != "off"
+        if not (wanted and s.live or self.before):
+            self.active = False
+            return
+        if self._audio is None:
+            self._audio = self._kind()
+        virtual = [d for d in self._devices("Capture") if d["on"] and StandIn.VIRTUAL.search(d["maker"])]
+        ours = {d["id"].lower() for d in virtual}
+        if wanted and s.live and virtual:
+            for role in (0, 1, 2):
+                now = self._audio.default_of(1, role)
+                if now and now.lower() in ours:
+                    continue
+                if now:
+                    self.before[role] = now
+                    self._remember()
+                    self._name()
+                self._audio.set_default(virtual[0]["id"], role)
+                log.info("Programs get the virtual microphone now (%s)", ("console", "multimedia", "communications")[role])
+            self.active = True
+            return
+        if wanted and time.monotonic() - self._began < 25:
+            return  # PineLink has just started: the window program reports in a moment
+        self.active = False
+        for role, was in list(self.before.items()):
+            now = self._audio.default_of(1, role)
+            if now is None or now.lower() in ours:
+                try:
+                    self._audio.set_default(was, role)
+                except OSError:
+                    continue  # unplugged: again until it is back
+                log.info("Programs get their own microphone again")
+            del self.before[role]
+        self._remember()
+
+    def run(self, stop: threading.Event) -> None:
+        failed = False
+        while not stop.wait(1.0):
+            try:
+                self.step()
+                failed = False
+            except Exception as exc:
+                if not failed:
+                    log.warning("The microphone for every program could not be changed: %s", exc)
+                failed = True
+        try:
+            self.step(ending=True)
+        except Exception as exc:
+            log.warning("The microphone for every program could not be put back: %s", exc)
 
 
 class CaptureMute:
@@ -2095,11 +2189,13 @@ class PineLinkService:
         if self.win32.is_win:
             self.stand_in.opened = natural_sound
         self._next_font: dict[str, str] | None = None
+        self.every_program = EveryProgram(self.stand_in, pinelink_data_dir() / "microphone-before.json")
         self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
                                     kind=lambda: StandInMicrophones(self.stand_in), partner=self.stand_in)
         self.capture_mute = CaptureMute(
             pinelink_data_dir() / "speakers-muted.json", config.get("mute_while_recording") is True, partner=self.mic_mute)
         self._mute_thread: threading.Thread | None = None
+        self._every_thread: threading.Thread | None = None
 
         # Native 0ms Tray Clipboard History overlay clients & gesture watcher
         self._overlay_clients: int = 0
@@ -2401,7 +2497,7 @@ class PineLinkService:
         makers = [d["maker"] for d in capture if d["there"] and StandIn.VIRTUAL.search(d["maker"]) and any(r["maker"] == d["maker"] and r["there"] for r in render)]
         maker = next((m for m in makers if all(any(d["maker"] == m and d["on"] for d in side) for side in (capture, render))), makers[0] if makers else "")
         ours = [d for d in capture + render if maker and d["maker"] == maker and d["there"]]
-        discord, others = "", []
+        discord, others, hearing = "", [], set()
         mics = None
         try:
             mics = WindowsMicrophones()
@@ -2409,6 +2505,7 @@ class PineLinkService:
                 if d["on"]:
                     names = {program_of(pid) for pid in mics.listeners(d["id"])} - {"", "PineSpeak"}
                     if d["maker"] == maker:
+                        hearing |= names
                         discord = "virtual" if "Discord" in names else discord
                     elif names:
                         others += [{"program": n, "microphone": d["name"]} for n in sorted(names)]
@@ -2421,7 +2518,7 @@ class PineLinkService:
             discord = "real"
         return {"supported": (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), "settings": s.settings, "running": s.running, "status": s.status if s.running else {},
                 "virtual": next((d["name"] for d in ours if d["id"].startswith("{0.0.1.")), ""), "ready": bool(ours) and all(d["on"] for d in ours),
-                "discord": discord, "others": others, "mute": self.mic_mute.enabled}
+                "discord": discord, "others": others, "hearing": sorted(hearing), "everywhere": self.every_program.active, "mute": self.mic_mute.enabled}
 
     def _show_playing(self, name: str) -> None:
         """The bubble names what others hear, every time in another font of the library."""
@@ -2534,6 +2631,8 @@ class PineLinkService:
             self._mic_thread = threading.Thread(target=self.mic_mute.run, name="pinelink-mic-mute", daemon=True)
             self._mic_thread.start()
             threading.Thread(target=self._voice_loop, name="pinelink-voice", daemon=True).start()
+            self._every_thread = threading.Thread(target=self.every_program.run, args=(self._stop,), name="pinelink-microphone", daemon=True)
+            self._every_thread.start()
         for name, target in (
             ("pinelink-asr-loader", self._asr_loader_and_worker),
             ("pinelink-standalone-link", self._standalone_live_link_loop),
@@ -2964,6 +3063,8 @@ class PineLinkService:
         if self._mute_thread:
             self._mute_thread.join(timeout=2.0)
         self._stop.set()
+        if self._every_thread:  # gives programs their own microphone back
+            self._every_thread.join(timeout=3.0)
         lease = None
         rtc_lease = None
         with self._state_lock:

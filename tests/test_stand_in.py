@@ -14,7 +14,7 @@ import pinelink_service as service  # noqa: E402
 
 def test_only_sensible_choices_are_kept():
     s = service.StandIn({"style": "nonsense", "volume": 9, "follow": "yes", "mic": 4, "other": 1})
-    assert s.settings == {"style": "off", "volume": 1.0, "follow": True, "mic": "", "folder": s.SONGS, "file": ""}
+    assert s.settings == {"style": "off", "volume": 1.0, "follow": True, "everywhere": True, "mic": "", "folder": s.SONGS, "file": ""}
     s.change({"style": "wah", "volume": 0.25, "folder": ' "D:\\Songs" '})
     assert (s.settings["style"], s.settings["volume"], s.settings["folder"]) == ("wah", 0.25, "D:\\Songs")
 
@@ -186,3 +186,59 @@ def test_other_small_windows_are_listed_for_the_widgets_size():
     for found in service.small_windows():
         assert set(found) == {"name", "x", "y", "width", "height"} and found["name"].lower() != "pinespeak"
         assert 32 <= found["width"] <= 640 and .75 <= found["width"] / found["height"] <= 1.34
+
+
+class Audio:
+    now = {0: "REAL", 1: "REAL", 2: "HEADSET"}
+    gone: set = set()
+
+    def default_of(self, flow, role):
+        return self.now.get(role)
+
+    def set_default(self, device, role):
+        if device in self.gone:
+            raise OSError("not there")
+        self.now[role] = device
+
+
+def test_every_program_gets_the_virtual_microphone_only_while_it_works(tmp_path):
+    devices = lambda kind: [{"id": "real", "name": "Desk (A)", "maker": "A", "on": True}, {"id": "headset", "name": "Headset (B)", "maker": "B", "on": True},  # noqa: E731
+                            {"id": "VIRT", "name": "Microphone (Steam Streaming Microphone)", "maker": "Steam Streaming Microphone", "on": True}]
+    marker, live = tmp_path / "before.json", {"live": True}
+    Audio.now, Audio.gone = {0: "REAL", 1: "REAL", 2: "HEADSET"}, set()
+
+    def start(style="wah"):
+        s = service.StandIn({"style": style})
+        s.told(dict(live))
+        e = service.EveryProgram(s, marker, Audio, devices)
+        e._began -= 60
+        return s, e
+    s, e = start()
+    e.step()
+    assert set(Audio.now.values()) == {"VIRT"} and e.active and json.loads(marker.read_text()) == {"0": "REAL", "1": "REAL", "2": "HEADSET"}
+    assert s.wait("")["settings"]["mic"] == "Headset (B)" and s.settings["mic"] == ""  # it is never made from itself
+    Audio.now[0] = "OTHER"  # another microphone was plugged in, and Windows took it
+    e.step()
+    assert Audio.now[0] == "VIRT" and e.before[0] == "OTHER"
+    s.change({"everywhere": False})
+    e.step()
+    assert Audio.now == {0: "OTHER", 1: "REAL", 2: "HEADSET"} and not e.active and not marker.exists()
+    s.change({"everywhere": True})
+    e.step()
+    # PineLink was ended hard: the next start knows what was there before, and waits for the window program.
+    s, e = start()
+    s.status = {}
+    e._began = time.monotonic()
+    e.step()
+    assert Audio.now[1] == "VIRT"
+    e._began -= 60
+    Audio.gone = {"REAL"}
+    e.step()
+    assert Audio.now == {0: "OTHER", 1: "VIRT", 2: "HEADSET"} and e.before == {1: "REAL"}
+    Audio.gone = set()
+    s.told({"live": True})
+    e.step(ending=True)
+    assert Audio.now[1] == "REAL" and not marker.exists()
+    s, e = start("off")
+    e.step()
+    assert Audio.now[1] == "REAL"
