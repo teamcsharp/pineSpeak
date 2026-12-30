@@ -1273,6 +1273,32 @@ def main():
             page.click("#copyMd")
             page.set_viewport_size({"width": 1400, "height": 860})
             until(lambda: arrows.count() == 0, "everything fits again")
+            # The sidebar as icons only: everything in it still works, and that is remembered.
+            side = page.locator("#side")
+            wide = side.evaluate("n => n.offsetWidth")
+            names = side.locator(".row.view, .day .row").count()
+            page.click("#slim")
+            until(lambda: side.evaluate("n => n.offsetWidth") <= 48, "narrow sidebar")
+            assert not page.locator("#side .t:visible, #side .n:visible").count() and side.evaluate("n => n.scrollWidth <= n.clientWidth")
+            assert page.locator("#side .row:visible").count() == names and page.locator("#side .row:visible:not([title])").count() == 0
+            if shots:
+                page.screenshot(path=shots[0].replace(".png", "-slim.png"))
+            page.locator("#views .row").nth(1).click()
+            until(lambda: "Idea" in page.locator("#listTitle").inner_text(), "a view by its icon")
+            page.locator("#views .row").first.click()
+            page.reload()
+            page.fill("#token", "t" * 20)
+            page.click("#connect button")
+            until(lambda: page.locator("#rows .row").count() > 1 and side.evaluate("n => n.offsetWidth") <= 48, "still narrow")
+            page.click("#findAll")
+            until(lambda: side.evaluate("n => n.offsetWidth") == wide and page.evaluate("document.activeElement.id") == "search", "search opens it")
+            edge = page.locator("[data-grip=a]").bounding_box()
+            for to in (30, edge["x"] + 2):
+                page.mouse.move(page.locator("[data-grip=a]").bounding_box()["x"] + 2, 500)
+                page.mouse.down()
+                page.mouse.move(to, 500, steps=4)
+                page.mouse.up()
+                until(lambda: (side.evaluate("n => n.offsetWidth") <= 48) == (to == 30), "dragging the edge")
             tops = page.locator(".listhead > :visible").evaluate_all("all => all.map(n => n.getBoundingClientRect()).map(r => (r.top + r.bottom) / 2)")
             assert len(tops) == 5 and max(tops) - min(tops) < 3, tops  # one row
             page.click("#productBy")
