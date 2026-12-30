@@ -9,31 +9,39 @@ body[data-mood=listening] #box{border-color:#7cf2ae;box-shadow:0 5px 18px #0008,
 body[data-mood=pause] #box,body[data-mood=transcribing] #box{border-color:#e4ce9a;box-shadow:0 5px 18px #0008,0 0 20px #e4ce9a77}
 body[data-mood=away] #box{border-color:#6b4a45}
 body.drop #box{border-color:#d9ffe9;box-shadow:0 5px 18px #0008,0 0 30px #7cf2aecc;transform:translate(-50%,-50%) scale(1.07)}
+/* An update waits: the border grows into a ring that beats, and grows further under the mouse. */
+#ring{position:absolute;left:var(--x,50%);top:var(--y,50%);--t:0px;width:calc(var(--s,104px) + 2*var(--t));height:calc(var(--s,104px) + 2*var(--t));border-radius:calc(var(--s,104px)*.24 + var(--t));transform:translate(-50%,-50%);background:linear-gradient(160deg,#f2574b,#b8261f);box-shadow:0 0 0 1px #5c1310,inset 0 1px 0 #ffffff40;opacity:0;pointer-events:none;transition:width .2s cubic-bezier(.3,1.5,.5,1),height .2s cubic-bezier(.3,1.5,.5,1),border-radius .2s,opacity .3s}
+body:is(.due,.renewing) #ring{--t:var(--thin,12px);opacity:1;animation:beat 2.4s ease-in-out infinite}body.due.ring #ring{--t:var(--wide,20px);animation:none;background:linear-gradient(160deg,#ff7d70,#d8332a);box-shadow:0 0 0 1px #5c1310,inset 0 1px 0 #ffffff59,0 0 22px #ff5a4eaa}
+body.renewing #ring{background:linear-gradient(160deg,#f0dcae,#b8965a);animation-duration:1.1s}body.sizing #ring{opacity:0;animation:none}body.due #box{border-color:#7d211c}
+@keyframes beat{0%,100%{transform:translate(-50%,-50%) scale(1);filter:brightness(.92)}50%{transform:translate(-50%,-50%) scale(1.045);filter:brightness(1.22)}}@media(prefers-reduced-motion:reduce){#ring{animation:none!important}}
 canvas{position:absolute;left:var(--x,50%);top:var(--y,50%);width:var(--w,198px);height:var(--w,198px);transform:translate(-50%,-50%);pointer-events:none}
-#grips{position:absolute;left:var(--x,50%);top:var(--y,50%);width:calc(var(--s,104px) + 6px);height:calc(var(--s,104px) + 6px);transform:translate(-50%,-50%);pointer-events:none;opacity:0;transition:opacity .15s}body:is(.hover,.sizing) #grips{opacity:1}
+#grips{position:absolute;left:var(--x,50%);top:var(--y,50%);width:calc(var(--s,104px) + 6px);height:calc(var(--s,104px) + 6px);transform:translate(-50%,-50%);pointer-events:none;opacity:0;transition:opacity .15s}body:is(.hover,.sizing) #grips{opacity:1}body.ring #grips{opacity:0}
 #grips i{position:absolute;width:13px;height:13px;border:2px solid #7cf2ae}#grips i:nth-child(1){left:0;top:0;border-width:2px 0 0 2px;border-top-left-radius:7px}#grips i:nth-child(2){right:0;top:0;border-width:2px 2px 0 0;border-top-right-radius:7px}#grips i:nth-child(3){right:0;bottom:0;border-width:0 2px 2px 0;border-bottom-right-radius:7px}#grips i:nth-child(4){left:0;bottom:0;border-width:0 0 2px 2px;border-bottom-left-radius:7px}
 body.sizing #box,body.sizing canvas{transition:none}
 /* The window that takes the mouse shows nothing itself; one step above invisible, so that every point of it counts. */
 body.hand{background:#00000003}body.hand>*{display:none}
-#say{position:absolute;left:var(--x,50%);top:calc(var(--y,50%) + var(--s,104px)/2 + 18px);transform:translateX(-50%);width:186px;text-align:center;font:600 11px/14px "Segoe UI",sans-serif;color:#e9f1eb;text-shadow:0 1px 3px #000,0 0 6px #000,0 0 2px #000;pointer-events:none;opacity:0;transition:opacity .3s}#say.on{opacity:1}
-</style></head><body><div id="box" role="button" aria-label="PineSpeak"></div><canvas id="c"></canvas><div id="grips"><i></i><i></i><i></i><i></i></div><div id="say"></div>
+#say{position:absolute;left:var(--x,50%);top:calc(var(--y,50%) + var(--s,104px)/2 + 18px);transform:translateX(-50%);width:186px;text-align:center;font:600 11px/14px "Segoe UI",sans-serif;color:#e9f1eb;text-shadow:0 1px 3px #000,0 0 6px #000,0 0 2px #000;pointer-events:none;opacity:0;transition:opacity .3s}#say.on{opacity:1}body:is(.due,.renewing) #say{top:calc(var(--y,50%) + var(--s,104px)/2 + max(18px,var(--wide,20px) + 6px))}
+</style></head><body><div id="ring"></div><div id="box" role="button" aria-label="PineSpeak"></div><canvas id="c"></canvas><div id="grips"><i></i><i></i><i></i><i></i></div><div id="say"></div>
 <script>
 // Two windows show this page. The hand is exactly as large as the box, takes the mouse and what is dropped, and draws
 // nothing, so a click is taken at once whatever the picture is doing. The picture lets every click through.
 const asked=new URLSearchParams(location.search),HAND=asked.has('hand');
 let size=104,now={},mood='idle',noted=0,world=null;
 if(HAND){document.body.className='hand';
- const root=document.documentElement;let most=1,quick={},wait=500,down=null,clicks=0,last=0,did=false,pending=0,at=null,told=0,rest=0;
- orb.on('setup',s=>{size=s.size;most=s.most||1;quick=s.quick||{};wait=s.wait||500;});
+ const root=document.documentElement;let most=1,quick={},wait=500,down=null,clicks=0,last=0,did=false,pending=0,at=null,told=0,rest=0,past=8,wide=0,onRing=false;
+ orb.on('setup',s=>{size=s.size;most=s.most||1;quick=s.quick||{};wait=s.wait||500;past=s.past||8;wide=s.ring?s.wide:0;if(!wide)ring(false);});
+ const ring=on=>{if(on!==onRing)orb.ring(onRing=on);};
+ // Between the rounded edge of the box and the outer edge of the ring.
+ const atRing=e=>{if(!wide)return false;const s=innerWidth-2*past,r=s*.24,x=Math.abs(e.clientX-innerWidth/2)-(s/2-r),y=Math.abs(e.clientY-innerHeight/2)-(s/2-r),d=Math.hypot(Math.max(x,0),Math.max(y,0))+Math.min(Math.max(x,y),0)-r;return d>0&&d<=wide+2;};
  // The corners of the box are round: all of each curve counts, not only the empty tip beside it.
- const corner=e=>{const n=8+(innerWidth-16)*.3,x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';return x&&y?y+x:null;};
- const over=on=>{clearTimeout(rest);if(on!==at||on&&Date.now()-told>1000){told=Date.now();orb.over(at=on);}if(on)rest=setTimeout(()=>{if(!down)orb.over(at=false);},15000);};  // F5 belongs to the widget only while the mouse is really used here
- addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);root.style.cursor=c?(c==='nw'||c==='se'?'nwse-resize':'nesw-resize'):'default';}});
- root.addEventListener('mouseleave',()=>{if(!down)over(false);});
- addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),far:0,moving:false};root.setPointerCapture(e.pointerId);orb.down(true);});
+ const corner=e=>{if(atRing(e))return null;const n=past+(innerWidth-2*past)*.3,x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';return x&&y?y+x:null;};
+ const over=on=>{clearTimeout(rest);if(on!==at||on&&Date.now()-told>1000){told=Date.now();orb.over(at=on);}if(on)rest=setTimeout(()=>{if(!down){orb.over(at=false);ring(false);}},15000);};  // F5 belongs to the widget only while the mouse is really used here
+ addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);ring(atRing(e));root.style.cursor=onRing?'pointer':c?(c==='nw'||c==='se'?'nwse-resize':'nesw-resize'):'default';}});
+ root.addEventListener('mouseleave',()=>{if(!down){over(false);ring(false);}});
+ addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),ring:atRing(e),far:0,moving:false};root.setPointerCapture(e.pointerId);orb.down(true);});
  addEventListener('pointermove',e=>{if(!down)return;down.far=Math.max(down.far,Math.hypot(e.screenX-down.x,e.screenY-down.y));if(!down.moving&&down.far>(down.corner?3:7)){down.moving=true;orb.down(false);const by=[e.screenX-down.x,e.screenY-down.y];down.corner?orb.size(down.corner,...by):orb.drag(true,...by);}});
  const up=e=>{if(!down)return;const d=down;down=null;orb.down(false);if(d.moving){d.corner?orb.size(null):orb.drag(false);if(d.corner||d.far>14||Date.now()-d.at>250)return;}  // a quick click with an unsteady hand is still a click
-  if(e.type!=='pointerup')return;const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){orb.fire(kind);return orb.press(kind);}clicked();};
+  if(e.type!=='pointerup')return;if(d.ring){if(atRing(e))orb.renew();return;}const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){orb.fire(kind);return orb.press(kind);}clicked();};
  addEventListener('pointerup',up);addEventListener('pointercancel',up);root.addEventListener('lostpointercapture',up);
  // Every click shows and acts at once when it can be taken back or does no harm. Windows says how slow a double-click may be.
  function clicked(){const t=Date.now(),gap=t-last;clearTimeout(pending);last=t;
@@ -58,26 +66,28 @@ if(HAND){document.body.className='hand';
 const said=HAND?new Promise(()=>{}):(()=>{const src=asked.get('three');return new Promise((ok,no)=>{if(!src||!src.startsWith('file:'))return no(Error('three.js is missing'));const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(Error('three.js did not load'));document.head.append(s);});})();
 const box=document.getElementById('box'),line=document.getElementById('say');
 const dropping=on=>{if(document.body.classList.toggle('drop',on)&&on){noted=Date.now()+600000;line.textContent='Drop to share';line.classList.add('on');}else if(!on){noted=0;line.classList.remove('on');speak();}};
-orb.on('look',l=>{if('hover'in l)document.body.classList.toggle('hover',l.hover);if('down'in l)box.classList.toggle('down',l.down);if('drop'in l)dropping(l.drop);});
+orb.on('look',l=>{if('hover'in l)document.body.classList.toggle('hover',l.hover);if('down'in l)box.classList.toggle('down',l.down);if('drop'in l)dropping(l.drop);if('ring'in l){document.body.classList.toggle('ring',l.ring);speak();}});
 orb.on('fire',kind=>world?.fire(kind));
 // ---- what is going on
 const words=n=>n.toLocaleString('en-US')+(n===1?' word':' words');
-function speak(){if(Date.now()<noted)return;const p=now.doing?.pendant?.step,t=now.reached===false?'PineLink is not answering':p==='pause'?'Silence heard':mood==='listening'?'Listening':mood==='transcribing'?'Transcribing':[now.on?'Casual speak: '+words(now.words||0):'',now.locked].filter(Boolean).join(' \u00B7 ');line.textContent=t||line.textContent;line.classList.toggle('on',!!t);}
+function speak(){const ring=document.body.classList.contains('ring')&&now.due&&!now.renewing;if(Date.now()<noted&&!ring)return;const p=now.doing?.pendant?.step,t=now.soon?'Updates when you finish speaking':ring?'Click to update PineSpeak':now.reached===false?'PineLink is not answering':p==='pause'?'Silence heard':mood==='listening'?'Listening':mood==='transcribing'?'Transcribing':[now.on?'Casual speak: '+words(now.words||0):'',now.locked].filter(Boolean).join(' \u00B7 ');line.textContent=t||line.textContent;line.classList.toggle('on',!!t);}
 function told(n){now=n;const p=n.doing?.pendant||{},b=n.doing?.nabu||{},nabu=b.age<75&&['listening','transcribing'].includes(b.step)?b.step:null;
  const next=n.reached===false?'away':p.step==='pause'?'pause':p.step==='listening'||nabu==='listening'?'listening':p.step==='transcribing'&&p.age<60||nabu==='transcribing'?'transcribing':n.on?'casual':'idle';
- if((mood==='transcribing')&&next!=='transcribing'&&next!=='away')world?.fire('done');mood=next;document.body.dataset.mood=mood;speak();}
+ if((mood==='transcribing')&&next!=='transcribing'&&next!=='away')world?.fire('done');mood=next;document.body.dataset.mood=mood;for(const k of ['due','renewing'])document.body.classList.toggle(k,!!n[k]);speak();}
 orb.on('now',told);orb.on('note',t=>{noted=Date.now()+3500;line.textContent=t;line.classList.add('on');setTimeout(()=>{line.classList.remove('on');speak();},3550);});
-if(!HAND)orb.on('setup',s=>{size=s.size;const st=document.documentElement.style;st.setProperty('--s',size+'px');st.setProperty('--w',Math.round(size*1.9)+'px');for(const k of ['x','y'])s.at?st.setProperty('--'+k,s.at[k]+'px'):st.removeProperty('--'+k);
+if(!HAND)orb.on('setup',s=>{size=s.size;const st=document.documentElement.style;st.setProperty('--s',size+'px');st.setProperty('--w',Math.round(size*1.9)+'px');if(s.thin){st.setProperty('--thin',s.thin+'px');st.setProperty('--wide',s.wide+'px');}for(const k of ['x','y'])s.at?st.setProperty('--'+k,s.at[k]+'px'):st.removeProperty('--'+k);
  document.body.classList.toggle('sizing',!!s.at);if(s.at){noted=Date.now()+600000;line.textContent=s.say;line.classList.add('on');}else if(noted>Date.now()+300000){noted=Date.now()+900;setTimeout(speak,950);}world?.fit();});
 // ---- the picture
 const TREE=['M12,30H9V28h3V15.5664L8.4854,13.4575l1.0292-1.7148,3.5147,2.1084A2.0115,2.0115,0,0,1,14,15.5664V28A2.0023,2.0023,0,0,1,12,30Z','M22,30H19a2.0024,2.0024,0,0,1-2-2V17h6a4.0008,4.0008,0,0,0,3.981-4.396A4.1489,4.1489,0,0,0,22.7853,9H21.2016L21.025,8.221C20.452,5.6961,18.0308,4,15,4A6.02,6.02,0,0,0,9.5585,7.4859L9.25,8.1531l-.863-.1143A2.771,2.771,0,0,0,8,8a4,4,0,1,0,0,8v2A6,6,0,1,1,8,6c.0264,0,.0525,0,.0786.001A8.0271,8.0271,0,0,1,15,2c3.6788,0,6.6923,1.9776,7.7516,5h.0337a6.1641,6.1641,0,0,1,6.1872,5.4141A6.0011,6.0011,0,0,1,23,19l-4,0v9h3Z'];
-const LOOK={idle:{c:0x8fdcb0,spin:.35,heat:.5,reach:1,link:.5},casual:{c:0x86c5f5,spin:.6,heat:.75,reach:1.08,link:.7},listening:{c:0x7cf2ae,spin:1.3,heat:1.9,reach:1.22,link:.95},pause:{c:0xe4ce9a,spin:.7,heat:.35,reach:.62,link:.9},transcribing:{c:0xffc766,spin:3.2,heat:.9,reach:.82,link:.8},away:{c:0x8d7a75,spin:.12,heat:.2,reach:.9,link:.25}};
+const RELOAD=['M12,10H6.78A11,11,0,0,1,27,16h2A13,13,0,0,0,6,7.68V4H4v8h8Z','M20,22h5.22A11,11,0,0,1,5,16H3a13,13,0,0,0,23,8.32V28h2V20H20Z'];
+const LOOK={idle:{c:0x8fdcb0,spin:.35,heat:.5,reach:1,link:.5},casual:{c:0x86c5f5,spin:.6,heat:.75,reach:1.08,link:.7},listening:{c:0x7cf2ae,spin:1.3,heat:1.9,reach:1.22,link:.95},pause:{c:0xe4ce9a,spin:.7,heat:.35,reach:.62,link:.9},transcribing:{c:0xffc766,spin:3.2,heat:.9,reach:.82,link:.8},due:{c:0xff7466,spin:.5,heat:.6,reach:1.05,link:.6},away:{c:0x8d7a75,spin:.12,heat:.2,reach:.9,link:.25}};
 function build(T){
  const cv=document.getElementById('c'),r=new T.WebGLRenderer({canvas:cv,alpha:true,antialias:true,powerPreference:'high-performance'}),scene=new T.Scene(),cam=new T.PerspectiveCamera(34,1,.1,60);r.setClearColor(0,0);
  // One unit is half the box.
  const draw=(n,f)=>{const c=document.createElement('canvas');c.width=c.height=n;f(c.getContext('2d'),n);return new T.CanvasTexture(c);};
  const dot=draw(64,(g,n)=>{const q=g.createRadialGradient(n/2,n/2,0,n/2,n/2,n/2);q.addColorStop(0,'#fff');q.addColorStop(.28,'#fffd');q.addColorStop(.5,'#fff4');q.addColorStop(1,'#fff0');g.fillStyle=q;g.fillRect(0,0,n,n);});
  const tree=draw(256,(g,n)=>{g.scale(n/32,n/32);g.fillStyle='#fff';for(const p of TREE)g.fill(new Path2D(p));});
+ const reload=draw(256,(g,n)=>{g.scale(n/32,n/32);g.fillStyle='#fff';for(const p of RELOAD)g.fill(new Path2D(p));});let face=false,flip=1;
  const logo=new T.Group(),leaves=[];for(let k=0;k<7;k++){const m=new T.Mesh(new T.PlaneGeometry(1.24,1.24),new T.MeshBasicMaterial({map:tree,transparent:true,depthWrite:false,side:T.DoubleSide,color:0xffffff,opacity:k===6?1:.16+.05*k}));m.position.z=(k-6)*.028+.08;logo.add(m);leaves.push(m);}scene.add(logo);
  const N=120,at=new Float32Array(N*3),go=new Float32Array(N*3),home=new Float32Array(N),tint=new Float32Array(N*4),rnd=()=>Math.random()*2-1,gauss=()=>rnd()+rnd()+rnd();
  for(let i=0;i<N;i++){home[i]=.5+Math.random()*.5;let x,y,z,l;do{x=rnd();y=rnd();z=rnd();l=Math.hypot(x,y,z);}while(l>1||l<.1);at.set([x/l*home[i],y/l*home[i],z/l*home[i]],i*3);}
@@ -106,7 +116,7 @@ function build(T){
    wake=Date.now()+3200;},
   fit(){const s=Math.round(size*1.9);r.setPixelRatio(Math.min(2,devicePixelRatio||1));r.setSize(s,s,false);const half=s/size;cam.position.z=half/Math.tan(17*Math.PI/180);cam.updateProjectionMatrix();}};
  function step(dt){
-   time+=dt;const L=document.body.classList.contains('drop')?LOOK.listening:LOOK[mood]||LOOK.idle,ease=1-Math.exp(-dt*3.2);for(const k of ['spin','heat','reach','link'])look[k]+=(L[k]-look[k])*ease;
+   time+=dt;const L=document.body.classList.contains('drop')?LOOK.listening:mood==='idle'&&now.due&&!now.renewing?LOOK.due:LOOK[mood]||LOOK.idle,ease=1-Math.exp(-dt*3.2);for(const k of ['spin','heat','reach','link'])look[k]+=(L[k]-look[k])*ease;
    let reach=look.reach;if(mood==='pause'&&now.doing?.pendant?.left!=null)reach=.45+.5*Math.min(1,now.doing.pendant.left/1.5);
    look.c.lerp(want.setHex(L.c),ease);jolt=Math.max(0,jolt-dt*1.6);twist=Math.max(0,twist-dt*1.1);pull=Math.max(0,pull-dt);hop=Math.max(0,hop-dt*1.3);burst=Math.max(0,burst-dt);if(fuse>0&&(fuse-=dt)<=0)boom();
    for(const s of shocks)s.r+=dt*4.2;while(shocks.length&&shocks[0].r>2.4)shocks.shift();
@@ -120,11 +130,14 @@ function build(T){
    points.material.size=.085*(1+glare*1.9);
    let n=0;const near=.44;for(let i=0;i<N&&n<MAX;i++)for(let j=i+1;j<N&&n<MAX;j++){const a=i*3,b=j*3,dx=at[a]-at[b],dy=at[a+1]-at[b+1],dz=at[a+2]-at[b+2],d=dx*dx+dy*dy+dz*dz;if(d>near*near)continue;const s=(1-Math.sqrt(d)/near)*look.link*.75,o=n*6,u=n++*8;for(let q=0;q<3;q++){seg[o+q]=at[a+q];seg[o+3+q]=at[b+q];shade[u+q]=shade[u+4+q]=tint[q];}shade[u+3]=tint[i*4+3]*s*1.25;shade[u+7]=tint[j*4+3]*s*1.25;}
    web.setDrawRange(0,n*2);for(const a of [dots.attributes.position,dots.attributes.color,web.attributes.position,web.attributes.color])a.needsUpdate=true;
-   turn+=dt*(.5+twist*9+(mood==='transcribing'?1.6:0));logo.rotation.y=twist>.02||mood==='transcribing'?turn:Math.sin(turn)*.62;if(!(twist>.02||mood==='transcribing')&&turn>1e3)turn=0;logo.rotation.x=Math.sin(time*.6)*.12;logo.position.y=Math.sin(time*.9)*.025+Math.sin(Math.min(1,1-hop)*Math.PI)*.35*(hop>0?1:0);logo.scale.setScalar(1+.05*Math.sin(time*(mood==='listening'?7:1.4))+jolt*.32-(pull?.35*pull:0));
+   turn+=dt*(.5+twist*9+(mood==='transcribing'?1.6:0));logo.rotation.y=twist>.02||mood==='transcribing'?turn:Math.sin(turn)*.62;if(!(twist>.02||mood==='transcribing')&&turn>1e3)turn=0;logo.rotation.x=Math.sin(time*.6)*.12;logo.position.y=Math.sin(time*.9)*.025+Math.sin(Math.min(1,1-hop)*Math.PI)*.35*(hop>0?1:0);logo.scale.setScalar(1+.05*Math.sin(time*(mood==='listening'?7:1.4))+jolt*.32-(pull?.35*pull:0)+(now.due&&!face?.05*Math.sin(time*2.6):0));
+   // Over the ring, and while everything is made again, the tree turns over into a reload sign.
+   const round=!!(now.renewing||now.due&&document.body.classList.contains('ring'));flip=round===face?Math.min(1,flip+dt*7):flip-dt*7;if(flip<=0){flip=0;face=round;logo.rotation.z=0;for(const m of leaves){m.material.map=face?reload:tree;m.material.needsUpdate=true;}}
+   logo.scale.x*=Math.max(.02,flip);if(face){logo.rotation.y*=.2;logo.rotation.z-=dt*(now.renewing?5:1.7);}
    for(const [k,m]of leaves.entries())m.material.color.copy(look.c).lerp(flash,k===6?.45+.5*jolt:jolt*.4);
    for(const m of rings){m.age+=dt;const t=m.age/.85;m.visible=t>=0&&t<1;if(!m.visible)continue;const e=1-Math.pow(1-t,3),q=m.way>0?.25+e*1.6:1.75-e*1.55;m.scale.setScalar(q);m.material.color.copy(look.c);m.material.opacity=(1-t)*.85;}
    r.render(scene,cam);}
- let last=performance.now(),wake=0;(function loop(t){requestAnimationFrame(loop);const busy=Date.now()<wake||document.body.matches('.hover,.sizing,.drop')||mood==='listening'||mood==='pause'||mood==='transcribing',gap=t-last;if(!busy&&gap<30)return;last=t;step(Math.min(.05,gap/1000));})(last);
+ let last=performance.now(),wake=0;(function loop(t){requestAnimationFrame(loop);const busy=Date.now()<wake||document.body.matches('.hover,.sizing,.drop,.ring,.renewing')||mood==='listening'||mood==='pause'||mood==='transcribing',gap=t-last;if(!busy&&gap<30)return;last=t;step(Math.min(.05,gap/1000));})(last);
  api.fit();addEventListener('resize',api.fit);cv.addEventListener('webglcontextrestored',api.fit);api.step=step;return api;}
 said.then(()=>{world=build(THREE);}).catch(e=>{line.textContent=e.message;line.classList.add('on');box.innerHTML='<svg viewBox="0 0 32 32" style="position:absolute;inset:22%" fill="#8fdcb0">'+TREE.map(d=>'<path d="'+d+'"/>').join('')+'</svg>';});
 </script></body></html>

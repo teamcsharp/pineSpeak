@@ -104,6 +104,8 @@ Clicking the title of Clipboard History opens PineNote too.
 
 **F5 rebuilds everything** (also **Ctrl+R**, F5 with the mouse on the desktop widget, and **Options > Rebuild everything** in the widget's right-click menu). The window falls apart into cubes and a terminal shows each step as it happens:
 
+**The red ring.** When something newer is there than what runs, the border of the desktop widget grows into a red ring that beats. Move the mouse over it and it grows further, and the tree turns into a reload sign. Click it to rebuild and restart everything, as F5 does. While you are speaking it waits until you have finished. The ring is gold during the rebuild and goes away after it.
+
 1. What you were writing is saved.
 2. Spark fetches the newest version, hands out the parts for the computers and restarts PineSpeak.
 3. This computer fetches those parts, and PineLink, its icon by the clock, the window and the widget are built and started again.

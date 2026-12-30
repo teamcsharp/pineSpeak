@@ -127,15 +127,17 @@ function showWidget() {
 // Where the hand lies: the box in the middle of the picture's window.
 function grip(b = widget.getBounds()) { return {x: Math.round(b.x + (b.width - state.size) / 2), y: Math.round(b.y + (b.height - state.size) / 2), width: state.size, height: state.size}; }
 // The hand reaches a little past the box, so the marks at its corners can be taken hold of as well.
-const PAST = 8;
-function palm(b) { const g = grip(b); return {x: g.x - PAST, y: g.y - PAST, width: g.width + 2 * PAST, height: g.height + 2 * PAST}; }
+// While an update waits it reaches as far as the red ring round the box, which can be clicked.
+const ringOf = s => ({thin: Math.max(10, Math.round(s * .12)), wide: Math.max(16, Math.round(s * .2))});
+const past = () => due && !renewing ? ringOf(state.size).wide + 2 : 8;
+function palm(b) { const g = grip(b), p = past(); return {x: g.x - p, y: g.y - p, width: g.width + 2 * p, height: g.height + 2 * p}; }
 function put(b) { if (!widget || widget.isDestroyed()) return; widget.setBounds(b); if (hand && !hand.isDestroyed()) hand.setBounds(palm(b)); }
 // These act on the first click even when a second one could follow: they can be taken back, or do no harm.
 const QUICK = new Set(['casual', 'none', 'notebook', 'document', 'sync']);
 let doubleClick = 500;  // as set in Windows; some people need more time than others
 if (process.platform === 'win32') require('node:child_process').execFile('reg', ['query', 'HKCU\\Control Panel\\Mouse', '/v', 'DoubleClickSpeed'], {windowsHide: true}, (e, out) => { const n = Number(/REG_SZ\s+(\d+)/.exec(out || '')?.[1]); if (n) { doubleClick = Math.min(1500, Math.max(200, n)); setup(); } });
 const setup = () => {
-  const s = {size: state.size, wait: doubleClick, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
+  const s = {size: state.size, past: past(), ring: due && !renewing, ...ringOf(state.size), wait: doubleClick, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
   for (const w of [widget, hand]) if (w && !w.isDestroyed()) w.webContents.send('setup', s);
 };
 let fetched = 0, keyed = false, onIt = null;
@@ -155,7 +157,7 @@ function over(on) {
   look({hover: on}); listen(on);
   if (on) { makePanel(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } }
 }
-const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('now', {...now, reached, locked: lockText()}); };
+const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('now', {...now, reached, locked: lockText(), due, renewing, soon: queued}); };
 // What screenshots are locked on to, for the line below the widget.
 let lock = null, lockAt = 0;
 const lockText = () => !lock ? '' : lock.kind === 'region' ? 'Locked on to a region' : lock.lost ? lock.name + ' is closed or minimized' : 'Locked on to ' + lock.name;
@@ -166,7 +168,8 @@ async function watch() {
   if (Date.now() - lockAt > 4000) { lockAt = Date.now(); void ask('/local/mute').then(lockFrom).catch(() => {}); }
   try { const got = await ask('/notebook/casual'); now = wanted === null ? got : {...got, on: wanted, devices: now.devices}; reached = true; missed = 0; } catch { reached = ++missed < 3; }  // one late answer is not worth a message
   if (!widget) return;
-  tell();
+  tell(); void lookForUpdate();
+  if (queued && reached && !speaking()) { queued = false; void rebuildAll(); }
   const busy = ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
   timer = setTimeout(watch, !reached ? 5000 : busy ? 200 : 600);
 }
@@ -354,6 +357,43 @@ function openPanel() {
   void refresh();
 }
 
+// ---- the red ring: something newer is there than what runs. Clicked, it does what F5 does.
+let due = false, renewing = false, queued = false, lookedAt = 0;
+// This program may have been replaced on the disk while it goes on running.
+const MINE = ['pinespeak-window.cjs', 'pinespeak-widget.html', 'pinespeak-widget-preload.cjs', 'pinespeak-voice.html', 'pinespeak-menu.html'];
+const mine = () => MINE.map(f => { try { return fs.readFileSync(path.join(__dirname, f), 'latin1'); } catch { return ''; } }).join('\0');
+const started = mine();
+const speaking = () => ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
+function ring(change) {
+  const was = past(); ({due, renewing} = {due, renewing, ...change});
+  if (!widget || widget.isDestroyed()) return;
+  if (was !== past() && hand && !hand.isDestroyed() && !sizing) hand.setBounds(palm());
+  if (!sizing) setup();
+  tell();
+}
+async function lookForUpdate() {
+  if (Date.now() - lookedAt < 15000 || renewing) return;
+  lookedAt = Date.now(); let found = false, replaced = '';
+  try { found = (await ask('/local/update')).waiting === true; } catch { if (due) return; }  // PineLink is older, or away
+  try { replaced = mine(); } catch {}
+  found ||= replaced !== started;
+  if (found !== due && !renewing) { ring({due: found}); if (found) note('An update is ready. Click the ring'); }
+}
+ipcMain.on('orb:renew', e => {
+  if (!from(e, hand) || !due || renewing) return;
+  if (speaking()) { queued = true; tell(); return; }
+  void rebuildAll();
+});
+// PineNote does the rebuild when it is open; the widget follows it.
+async function followRebuild() {
+  const began = Date.now(); ring({renewing: true});
+  while (Date.now() - began < 330000) {
+    await new Promise(r => setTimeout(r, 1500));
+    try { const r = await ask('/local/rebuild'); if (r.done && Date.now() - began > 5000) break; } catch {}
+  }
+  lookedAt = 0; ring({renewing: false});
+}
+
 // ---- F5: everything is fetched and made again. PineNote shows it when it is open, otherwise the widget does.
 let rebuilding = false, back = null;
 const BACK = path.join(HOME, 'window-back.json');
@@ -363,9 +403,9 @@ function restart(more) {
 }
 async function rebuildAll() {
   panel?.hide();
-  if (notebook) { if (notebook.isMinimized()) notebook.restore(); notebook.show(); notebook.webContents.send('rebuild'); return; }
+  if (notebook) { if (notebook.isMinimized()) notebook.restore(); notebook.show(); notebook.webContents.send('rebuild'); if (!renewing) void followRebuild(); return; }
   if (rebuilding) return;
-  rebuilding = true;
+  rebuilding = true; ring({renewing: true});
   const fire = kind => widget?.webContents.send('fire', kind);
   try {
     let now = await ask('/local/rebuild', {}), shown = 0, quiet = Date.now();
@@ -380,8 +420,8 @@ async function rebuildAll() {
     note(now.ok ? 'Everything was rebuilt' : 'Not everything could be rebuilt'); fire('drop');
     await new Promise(r => setTimeout(r, now.ok ? 1200 : 3500));
     if (!notebook) return restart([]);
-  } catch (e) { note(e.message); }
-  rebuilding = false;
+  } catch (e) { if (due && /still dictating/.test(e.message)) queued = true; else note(e.message); }
+  rebuilding = false; ring({renewing: false});
 }
 function optionsMenu(mutes, standing) {
   const mute = (label, key) => ({label, type: 'checkbox', checked: mutes[key] === true, click: m => void ask('/local/mute', {[key]: m.checked}).catch(e => note(e.message))});
@@ -433,7 +473,7 @@ ipcMain.handle('widget:state', e => from(e, notebook) ? shown() : null);
 ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', 'off', 'toggle'].includes(want)) switchWidget(want); return shown(); });
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });
 ipcMain.on('orb:over', (e, on) => { if (from(e, hand)) over(on === true); });
-ipcMain.on('orb:look', (e, l) => { if (from(e, hand)) look(typeof l?.down === 'boolean' ? {down: l.down} : {drop: l?.drop === true}); });
+ipcMain.on('orb:look', (e, l) => { if (from(e, hand)) look(typeof l?.down === 'boolean' ? {down: l.down} : typeof l?.ring === 'boolean' ? {ring: l.ring} : {drop: l?.drop === true}); });
 ipcMain.on('orb:fire', (e, kind) => { if (from(e, hand)) widget?.webContents.send('fire', kind); });
 ipcMain.on('orb:unread', e => { if (from(e, hand)) note('That could not be read'); });
 ipcMain.on('orb:undo', e => { if (from(e, hand) && before !== null) { const b = before; before = null; void casual(b).catch(x => note(x.message)); } });

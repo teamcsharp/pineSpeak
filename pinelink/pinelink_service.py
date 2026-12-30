@@ -3061,6 +3061,27 @@ class PineLinkService:
             return 200, self.voice_state()
         return 404, {"detail": "Not found"}
 
+    def update_state(self) -> dict[str, Any]:
+        """Is there something newer than what runs here? Looked up in the background, so that the answer comes at once."""
+        now = self.__dict__.setdefault("_update", {"parts": 0, "spark": False, "at": 0.0, "busy": False, "watch": None})
+
+        def look() -> None:
+            try:
+                if now["watch"] is None and (self.script_dir / "install-pinelink.ps1").is_file():  # an installed copy, not the project
+                    import pinelink_cli
+                    now["watch"] = pinelink_cli.Waiting(self.script_dir, pinelink_cli.share_dir())
+                now["parts"] = now["watch"].look() if now["watch"] else 0
+                status, spark = self.spark.get("/notebook/update", timeout=6.0)
+                now["spark"] = status == 200 and spark.get("waiting") is True
+            except Exception as exc:
+                log.debug("No look for an update: %s", exc)
+            finally:
+                now["at"], now["busy"] = time.monotonic(), False
+        if not now["busy"] and (not now["at"] or time.monotonic() - now["at"] > 12):
+            now["busy"] = True
+            threading.Thread(target=look, name="update-look", daemon=True).start()
+        return {"waiting": bool(now["parts"] or now["spark"]), "parts": now["parts"], "spark": now["spark"]}
+
     def rebuild_request(self, method: str) -> tuple[int, dict[str, Any]]:
         """Starts the rebuild of everything, or tells how far it is."""
         kept = pinelink_data_dir() / "rebuild.json"
@@ -4286,6 +4307,9 @@ def make_handler(service: PineLinkService):
                     return
                 if sub == "/local/widgets" and method == "GET":  # other small windows on the desktop, for making PineSpeak's as large
                     self._send_raw(200, json.dumps({"items": small_windows()}).encode("utf-8"))
+                    return
+                if sub == "/local/update" and method == "GET":  # the red ring round the widget
+                    self._send_raw(200, json.dumps(service.update_state()).encode("utf-8"))
                     return
                 if sub == "/local/rebuild":  # F5: this program is replaced as well, so a helper does it
                     status, answer = service.rebuild_request(method)

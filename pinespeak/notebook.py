@@ -939,6 +939,22 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             pass
         return {"lines": lines, "done": any(n["step"] == "done" for n in lines)}
 
+    # The program as it was read at the start, against the files as they are now. Pages are not part of it: they are read each time.
+    def program():
+        return {f.name: hashlib.sha256(f.read_bytes()).digest() for f in Path(__file__).parent.glob("*.py")}
+    running, looked = program(), {"at": time.monotonic(), "waiting": False}
+
+    @app.get(base + "/notebook/update")
+    def update_waiting(client=read):
+        """Does this service still run an older program than the one that lies here?"""
+        if time.monotonic() - looked["at"] > 10:
+            try:
+                looked["waiting"] = program() != running
+            except OSError:
+                pass  # being replaced right now
+            looked["at"] = time.monotonic()
+        return {"waiting": looked["waiting"]}
+
     @app.get(base + "/notebook/casual")
     async def casual_view(client=read):
         """Is casual speak on, and which document is being spoken?"""

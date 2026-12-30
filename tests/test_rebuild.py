@@ -138,3 +138,43 @@ def test_the_deploy_job_does_what_the_service_asked(tmp_path, busy):
     assert all(n[0] == "b" * 32 and len(n) == 4 for n in lines) and [n[1] for n in lines] == ["pull", "files", "done"]
     assert "newest version, 1234567" in lines[0][3]
     assert (tmp_path / "restarted").is_file() is not busy and ("left running" in lines[2][3]) is busy
+
+
+def test_the_ring_shows_when_spark_has_newer_parts(tmp_path):
+    installed, share = tmp_path / "installed", tmp_path / "share"
+    parts(installed, "same", flat=True)
+    parts(share, "same")
+    w = cli.Waiting(installed, share)
+    assert [w.look(), w.look()] == [0, 0]
+    (share / "pinelink/pinespeak-widget.html").write_text("# newer", "utf-8")
+    assert [w.look(), w.look()] == [0, 1]  # the first time Spark may still be writing
+    (share / "pinelink/pinelink_service.py").write_text("def broken(:\n", "utf-8")
+    assert [w.look(), w.look()] == [0, 0]  # the rebuild would not take it either
+    (share / "pinelink/pinelink_service.py").write_text("# fine", "utf-8")
+    assert [w.look(), w.look()] == [0, 2]
+    for name in cli.PARTS:  # rebuilt
+        (installed / Path(name).name).write_bytes((share / name).read_bytes())
+    assert w.look() == 0
+    (share / "pinelink/pinelink_service.py").unlink()
+    assert [w.look(), w.look()] == [0, 0]
+
+
+def test_pinelink_tells_of_an_update_on_either_computer(tmp_path, monkeypatch):
+    installed, share = tmp_path / "installed", tmp_path / "root/desktop"
+    parts(installed, "old", flat=True)
+    parts(share, "new")
+    monkeypatch.setenv("PINE_AGENT_ROOT", str(tmp_path / "root"))
+    clock, spark = [100.0], {"waiting": False}
+    monkeypatch.setattr(service.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(service.threading, "Thread", lambda target, **k: types.SimpleNamespace(start=target))
+    me = types.SimpleNamespace(script_dir=installed, spark=types.SimpleNamespace(get=lambda *a, **k: (200, spark)))
+
+    def ask():
+        clock[0] += 20
+        return service.PineLinkService.update_state(me)
+    ask()
+    assert ask() == {"waiting": True, "parts": len(cli.PARTS), "spark": False}
+    parts(installed, "new", flat=True)
+    assert not ask()["waiting"]
+    spark["waiting"] = True
+    assert ask() == {"waiting": True, "parts": 0, "spark": True}

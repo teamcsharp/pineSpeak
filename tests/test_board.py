@@ -117,6 +117,16 @@ def ask(service, method, path, body=None, **headers):
     return got.status, got.read(), got.headers
 
 
+def test_spark_tells_when_it_runs_an_older_program(pinelink, monkeypatch):
+    from pinespeak import notebook
+    assert json.loads(ask(pinelink, "GET", "/notebook/update")[1]) == {"waiting": False}
+    monkeypatch.setattr(notebook, "time", types.SimpleNamespace(monotonic=lambda: time.monotonic() + 60, time=time.time))
+    assert json.loads(ask(pinelink, "GET", "/notebook/update")[1]) == {"waiting": False}
+    monkeypatch.setattr(notebook, "time", types.SimpleNamespace(monotonic=lambda: time.monotonic() + 120, time=time.time))
+    monkeypatch.setattr(notebook, "hashlib", types.SimpleNamespace(sha256=lambda b: types.SimpleNamespace(digest=lambda: b"another")))
+    assert json.loads(ask(pinelink, "GET", "/notebook/update")[1]) == {"waiting": True}
+
+
 def test_from_one_computer_to_another_and_into_the_shared_folder(pinelink, config, tmp_path):
     film = os.urandom(9_000_000)  # more than PineLink holds for other requests
     assert ask(pinelink, "POST", "/notebook/board?name=x.mp4", b"x", Origin="http://elsewhere")[0] == 403

@@ -175,10 +175,62 @@ class Rebuild:
         return self.state["ok"]
 
 
+def share_dir() -> Path:
+    return Path(os.environ.get("PINE_AGENT_ROOT") or r"\\10.89.1.246\ehm_eckx\pinevoice-stack\spark-agent") / "desktop"
+
+
+class Waiting:
+    """Whether Spark hands out other parts than the ones installed here. A part is read again only after it changed."""
+
+    def __init__(self, installed: Path, share: Path):
+        self.installed, self.share, self.seen, self.last, self.sound = installed, share, {}, (), {}
+
+    def _other(self, name: str) -> bool:
+        new, old = self.share / name, self.installed / Path(name).name
+        a = new.stat()
+        b = old.stat() if old.is_file() else None
+        mark = (a.st_mtime_ns, a.st_size, b and b.st_mtime_ns, b and b.st_size)
+        if self.seen.get(name, (None,))[0] != mark:
+            self.seen[name] = mark, b is None or a.st_size != b.st_size or new.read_bytes() != old.read_bytes()
+        return self.seen[name][1]
+
+    def _whole(self) -> bool:
+        """The rebuild leaves parts alone that cannot run, so they are not an update either."""
+        for name in ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py"):
+            mark = self.seen[name][0]
+            if self.sound.get(name, (None,))[0] != mark:
+                try:
+                    compile((self.share / name).read_bytes(), name, "exec")
+                    good = True
+                except (SyntaxError, ValueError):
+                    good = False
+                self.sound[name] = mark, good
+            if not self.sound[name][1]:
+                return False
+        return True
+
+    def look(self) -> int:
+        """How many parts are new. They count once two looks in a row agree, as Spark may be writing them right now."""
+        found = []
+        try:
+            for name in PARTS:
+                try:
+                    if self._other(name):
+                        found.append((name, self.seen[name][0]))
+                except FileNotFoundError:
+                    if name in NEEDED:
+                        return 0
+            if found and not self._whole():
+                found = []
+        except OSError:  # Spark's folder cannot be reached: nothing could be fetched either
+            found = []
+        same, self.last = tuple(found) == self.last, tuple(found)
+        return len(found) if same else 0
+
+
 def rebuild(key: str) -> bool:
     local = Path(os.environ.get("LOCALAPPDATA") or Path.home())
-    share = Path(os.environ.get("PINE_AGENT_ROOT") or r"\\10.89.1.246\ehm_eckx\pinevoice-stack\spark-agent") / "desktop"
-    return Rebuild(key, data_dir(), local / "PineLink", [share]).run()
+    return Rebuild(key, data_dir(), local / "PineLink", [share_dir()]).run()
 
 
 def usage() -> None:
