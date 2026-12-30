@@ -1158,8 +1158,8 @@ let whenTurn=0;
 async function placeWhens(){const turn=++whenTurn,page=$('page'),doc=$('doc'),secs=[...doc.querySelectorAll('.sec')],c=when,bare=doc.classList.contains('plain')||document.body.classList.contains('sticky');
  for(const s of secs)if(!whenOn(s.dataset.id)||bare)s.querySelector('.when')?.remove();const want=c&&!bare?secs.filter(s=>whenOn(s.dataset.id)).slice(0,40):[];if(!want.length){page.style.paddingLeft=page.style.paddingRight=doc.style.marginLeft=doc.style.marginRight='';return;}
  await whenFonts(c);if(turn!==whenTurn)return;
- // The words move over by 20, the widget fills what is beside them and has the same space on either side.
- const z=recall('zoom',1),pad=16,room=page.clientWidth,beside=Math.round(Math.max(Math.max(34,(room-900*z)/2)+20,168*c.size/100+2*pad)),side=c.place!=='above'&&room-beside-34>=480,far=c.place==='right',W=Math.round(Math.min(beside-2*pad,240*c.size/100)/z);
+ // The words move over to make room. The widget has the same space on either side, and shrinks before the words get too narrow.
+ const z=recall('zoom',1),pad=28,room=page.clientWidth,fits=Math.min(258*c.size/100,room-34-480-2*pad),side=c.place!=='above'&&fits>=130,wide=side?fits:258*c.size/100,beside=Math.round(Math.max((room-900*z)/2+20,wide+2*pad)),far=c.place==='right',W=Math.round(wide/z);
  page.style.paddingLeft=side&&!far?beside+'px':'';page.style.paddingRight=side&&far?beside+'px':'';doc.style.marginLeft=side&&!far?'0':'';doc.style.marginRight=side&&far?'0':'';
  for(const s of want){let n=s.querySelector('.when');const id=s.dataset.id,fresh=!n;if(fresh){n=whenNode(items.get(id).spoken_at,c);n.title='Click to play it again. Right-click to change it';n.onclick=()=>whenStart(n,c,true);n.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();menu(e.clientX,e.clientY,[['&Play Again','play',()=>whenStart(n,c,true)],['Do Not Show on This &Page','x',()=>whenFor(id,false)],['&Edit...','rename',()=>whenEngine()]]);};s.querySelector('.head').prepend(n);}
   n.classList.toggle('above',!side);n.style.left=n.style.right='';if(side){n.style[far?'left':'right']='calc(100% + '+(beside/z-W)/2+'px)';n.style.top='4px';}

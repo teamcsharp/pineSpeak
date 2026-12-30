@@ -728,11 +728,11 @@ def transitions(page, app, shots):
     page.wait_for_timeout(300)
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-when.png"))
-    # In the middle of the space beside the words, which moved over by 20.
+    # In the middle of the space beside the words, which moved over for it and kept their width.
     box = page.evaluate("""() => { const r = s => document.querySelector(s).getBoundingClientRect(), p = r('#page'), w = r('#doc .when .in'), d = r('#doc .sec');
-        return {before: w.left - p.left, after: d.left - w.right, wide: w.width, beside: d.left - p.left, usual: (document.querySelector('#page').clientWidth - 900) / 2, top: w.top - d.top}; }""")
-    assert abs(box["before"] - box["after"]) < 3 and box["before"] >= 14, box
-    assert abs(box["beside"] - box["usual"] - 20) < 2 and box["wide"] > 150, box
+        return {before: w.left - p.left, after: d.left - w.right, wide: w.width, text: d.width, beside: d.left - p.left, usual: (document.querySelector('#page').clientWidth - 900) / 2, top: w.top - d.top}; }""")
+    assert abs(box["before"] - box["after"]) < 3 and box["before"] >= 26, box
+    assert 254 < box["wide"] < 262 and box["text"] > 895 and box["beside"] > box["usual"] + 20, box
     words = shown.get_attribute("aria-label")
     assert "12:00:00" in words and "PM" in words, words
     # Saving or typing does not play it again, opening another page does.
