@@ -105,6 +105,7 @@ def entry_menu(page, clip):
     choose(rows.first, "Paste")
     until(lambda: "Words from elsewhere" in names(), "pasted words")
     choose(rows.filter(has_text="Words from elsewhere"), "Delete")
+    assert page.locator("#doc .meta button", has_text="Remove").count() == 0
     page.click("#dialog >> text=Move to Removed instead")
     until(lambda: "Words from elsewhere" not in names(), "removed")
     deleting(page)
