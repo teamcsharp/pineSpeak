@@ -819,6 +819,8 @@ def transitions(page, app, shots):
     page.wait_for_timeout(300)
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-engine.png"))
+    box = page.evaluate("[document.querySelector('.engine').scrollHeight - document.querySelector('.engine').clientHeight, innerHeight]")
+    assert box[0] <= 0, box  # everything is in view, also the buttons
     page.click(".engine >> text=Save as default")
     until(lambda: page.locator("#dialog[open]").count() == 0, "engine closed")
     kept = page.evaluate("api('/notebook/transition').then(r => r.design)")
