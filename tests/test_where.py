@@ -122,3 +122,19 @@ def test_the_notebook_goes_by_its_new_name(title):
     from pinespeak import archive
     went = archive.where({"app": title, "pc": "PineBox@DESK", "source": "clip", "board": 0, "logged_at": 0, "delivered": "auto_inserted"})
     assert (went["app"], went["tab"], went["project"]) == ("PineNote", None, None) and archive.program_key(title) == "PineNote"
+
+
+def test_the_list_can_show_every_tag(tmp_path):
+    from pinespeak import archive
+    from pinespeak.store import Store
+    store = Store(tmp_path / "t.db")
+    store.save_capture("a", "nabu", [("a", "the lamp is too bright")], complete=True)
+    store.save_capture("b", "live_link", [("b", "the lamp is too dark")], complete=True)
+    with store.connection() as db:
+        found = archive.kinds(db)
+        assert {s["name"]: s["count"] for s in found["sources"]} == {"nabu": 1, "live_link": 1} and found["pcs"] == []
+        ids = lambda project: {i["id"] for i in archive.listing(db, project=project)["items"]}
+        assert ids("*source:nabu") == {"capture:a"} and ids("*source:nabu,live_link") == {"capture:a", "capture:b"}
+        assert ids("*pc:DESK") == ids("*program:Discord") == ids("*source:clip") == set()
+        for p in found["programs"]:
+            assert len(ids("*program:" + p["name"])) == p["count"]

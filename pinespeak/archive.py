@@ -296,6 +296,8 @@ def _ready(db):
 
 
 AWAY = "*away"  # in place of a product: what the pendant heard while no computer took it
+# The same for everything else entries are tagged with: *program:Discord, *project:vidBox, *pc:DESK, *source:clip,watch
+_TAGGED = re.compile(r"\*(program|project|pc|source):(.+)", re.S)
 
 
 def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False):
@@ -328,6 +330,15 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
         args += [term] * 4
     if project == AWAY:
         clauses.append(went("program") + "='on the go'")
+    elif tagged := _TAGGED.fullmatch(project or ""):
+        part, name = tagged[1], tagged[2].strip()
+        if part == "source":
+            names = name.split(",")
+            clauses.append("prompts.source IN (" + ",".join("?" * len(names)) + ")")
+            args += names
+        else:
+            clauses.append(went(part) + "=?")
+            args.append(name.casefold())
     elif project:
         clauses.append("(EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?) OR (projects_set=0 AND "
                        f"EXISTS(SELECT 1 FROM json_each(coalesce({went('product')},'[]')) WHERE value=?)))")
@@ -468,10 +479,10 @@ def days(db, **where):
 
 
 def kinds(db):
-    """Which programs, projects and products have entries, the most used first: what a list can be narrowed to."""
+    """Which programs, projects, products, computers and devices have entries, the most used first: what a list can be narrowed to."""
     _ready(db)
     sql, args = _where()
-    programs, folders, products = {}, {}, {}
+    programs, folders, products, pcs, sources = {}, {}, {}, {}, {}
 
     def count(into, name):
         if name:
@@ -480,13 +491,15 @@ def kinds(db):
     for row in db.execute(f"SELECT projects,projects_set,prompts.source,prompts.logged_at,prompts.board,{_PC} AS pc,{_APP} AS app,{_HOW} AS delivered" + sql, args):
         went = where(row) or {}
         count(programs, went.get("app") or app_name(row["app"]))
+        count(pcs, went.get("pc"))
+        count(sources, row["source"])
         about = spoken_for(went)
         if not about:  # a project that is a product is found under the product
             count(folders, went.get("project"))
         for pid in dict.fromkeys([*([] if row["projects_set"] else about), *json.loads(row["projects"])]):
             count(products, pid)
     most = lambda found: [{"name": name, "count": n} for name, n in sorted(found.values(), key=lambda x: (-x[1], x[0].casefold()))]
-    return {"programs": most(programs), "projects": most(folders), "products": most(products),
+    return {"programs": most(programs), "projects": most(folders), "products": most(products), "pcs": most(pcs), "sources": most(sources),
             "views": {v: db.execute("SELECT count(*)" + _where(v)[0]).fetchone()[0] for v in ("all", "ideas", "reminders", "requests", "commands", "board")}}
 
 

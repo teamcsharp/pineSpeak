@@ -2953,7 +2953,7 @@ def main():
             tops = page.locator(".listhead > :visible").evaluate_all("all => all.map(n => n.getBoundingClientRect()).map(r => (r.top + r.bottom) / 2)")
             assert len(tops) == 7 and max(tops) - min(tops) < 3, tops  # one row
             page.click("#productBy")
-            tiles = page.locator("#pop.tiles button")
+            tiles = page.locator("#pop.tiles .tile")
             assert tiles.count() == page.locator("#product option").count() and tiles.locator("img").count() == tiles.count() - 2
             assert tiles.nth(1).get_attribute("aria-label").startswith("On the go")
             if shots:
@@ -2969,6 +2969,28 @@ def main():
             page.click("#productBy")
             page.get_by_label("Every product", exact=True).click()
             until(lambda: page.locator("#rows .row").count() > 1, "every product")
+            # The second tab: everything entries are tagged with, each with as many entries as it says.
+            page.click("#productBy")
+            page.get_by_role("tab", name="All", exact=True).click()
+            until(lambda: page.locator("#pop.tiles .sub").count() >= 3, "the sections")
+            assert page.locator("#pop.tiles .sub").first.inner_text() == "Programs"
+            if shots:
+                page.screenshot(path=shots[0].replace(".png", "-tags.png"))
+            for name in tiles.evaluate_all("all => all.slice(1).map(n => n.getAttribute('aria-label'))"):
+                if not page.locator("#pop").is_visible():
+                    page.click("#productBy")
+                before, many = page.locator("#productBy").get_attribute("title"), int(name.rsplit(", ", 1)[1].split()[0].replace(",", ""))
+                page.get_by_label(name, exact=True).click()
+                until(lambda: page.locator("#productBy").get_attribute("title") != before, name)
+                until(lambda: page.evaluate("fetched.length") == many, name + " lists as many")
+            page.click("#productBy")
+            page.get_by_label("Everything", exact=True).click()
+            page.click("#productBy")
+            assert page.get_by_role("tab", name="All", exact=True).get_attribute("aria-selected") == "true"  # remembered
+            page.keyboard.press("ArrowUp")
+            page.keyboard.press("ArrowLeft")
+            assert tiles.first.get_attribute("aria-label") == "Every product"
+            page.keyboard.press("Escape")
             page.click("#sortBy")
             page.get_by_role("menuitem", name="By product").click()
             page.locator("#rows .group", has_text="BoxCutter").wait_for()
