@@ -888,6 +888,13 @@ def test_entries_say_which_pc_and_program_they_went_to(store):
         assert find('program:"Visual Studio Code" longer') == ["three"] and find('program:"Visual') == []
         assert find(view="projects") == ["four", "one", "three"] and find(view="requests") == ["two"]
         assert archive.days(db, view="projects")["counts"]["projects"] == 3
+        # What the widget's list offers as icons, and each finds as many as it says.
+        got = archive.kinds(db)
+        assert got["programs"] == [{"name": "PineSpeak", "count": 2}, {"name": "Visual Studio Code", "count": 2}]
+        assert {"name": "vidbox", "count": 2} in got["products"] and "vidBox" not in [p["name"] for p in got["projects"]]
+        assert got["views"]["all"] == 4 and got["views"]["requests"] == 1
+        assert all(len(find(f'program:"{p["name"]}"')) == p["count"] for p in got["programs"])
+        assert all(len(find(project=p["name"])) == p["count"] for p in got["products"])
         archive.update(db, "capture:three", {"projects": []}, "test")
         assert archive.get(db, "capture:three")["projects"] == [] and find(project="vidbox") == ["four"]
     alone = {"app": None, "pc": None, "delivered": None, "board": 0, "source": "clip", "logged_at": time.time() - 60}

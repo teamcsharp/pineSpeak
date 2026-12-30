@@ -460,6 +460,29 @@ def days(db, **where):
     return {"items": items, "counts": counts, "reminded": newest or 0, "changed": changed, "books": books(db), "products": products_changed(db)}
 
 
+def kinds(db):
+    """Which programs, projects and products have entries, the most used first: what a list can be narrowed to."""
+    _ready(db)
+    sql, args = _where()
+    programs, folders, products = {}, {}, {}
+
+    def count(into, name):
+        if name:
+            into.setdefault(name.casefold(), [name, 0])[1] += 1
+
+    for row in db.execute(f"SELECT projects,projects_set,prompts.source,prompts.logged_at,prompts.board,{_PC} AS pc,{_APP} AS app,{_HOW} AS delivered" + sql, args):
+        went = where(row) or {}
+        count(programs, went.get("app") or app_name(row["app"]))
+        about = spoken_for(went)
+        if not about:  # a project that is a product is found under the product
+            count(folders, went.get("project"))
+        for pid in dict.fromkeys([*([] if row["projects_set"] else about), *json.loads(row["projects"])]):
+            count(products, pid)
+    most = lambda found: [{"name": name, "count": n} for name, n in sorted(found.values(), key=lambda x: (-x[1], x[0].casefold()))]
+    return {"programs": most(programs), "projects": most(folders), "products": most(products),
+            "views": {v: db.execute("SELECT count(*)" + _where(v)[0]).fetchone()[0] for v in ("all", "ideas", "reminders", "requests", "commands", "board")}}
+
+
 def books(db):
     """Notebooks made by hand. A page can be in several, and stays under its day as well."""
     return [dict(r) for r in db.execute(

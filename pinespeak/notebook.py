@@ -454,6 +454,12 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         with store.connection() as db:
             return {**archive.days(db, view=view, q=q, project=project, book=book), "page": app.state.notebook_version}
 
+    @app.get(base + "/notebook/kinds")
+    def kinds(client=read):
+        """What the widget's list can be narrowed to."""
+        with store.connection() as db:
+            return archive.kinds(db)
+
     @app.get(base + "/notebook/pages")
     def pages(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
               day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), order: Literal["newest", "oldest"] = "newest",

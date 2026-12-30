@@ -8,7 +8,7 @@ if (location.pathname.endsWith('/pinespeak-voice.html')) contextBridge.exposeInM
 // The list of the last entries, on a right-click.
 else if (location.pathname.endsWith('/pinespeak-menu.html')) contextBridge.exposeInMainWorld('list', {
   on: (what, told) => { if (['list', 'open'].includes(what)) ipcRenderer.on(what, (e, data) => told(data)); },
-  size: (w, h) => ipcRenderer.send('list:size', w, h), copy: id => ipcRenderer.send('list:copy', String(id)), options: (x, y) => ipcRenderer.send('list:options', x, y),
+  size: (w, h) => ipcRenderer.send('list:size', w, h), copy: id => ipcRenderer.send('list:copy', String(id)), more: (by, offset) => ipcRenderer.invoke('list:more', by, offset), options: (x, y) => ipcRenderer.send('list:options', x, y),
   close: () => ipcRenderer.send('list:close'), rebuild: () => ipcRenderer.send('list:rebuild')
 });
 else contextBridge.exposeInMainWorld('orb', {

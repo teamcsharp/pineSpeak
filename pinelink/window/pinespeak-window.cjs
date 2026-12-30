@@ -207,17 +207,27 @@ async function copyEntry(item) {
   widget?.webContents.send('fire', 'copy');
   note('Copied');
 }
-// The last 20 entries, seven at a time, in a window of its own: a menu of Windows can neither scroll by the row nor
-// let words run by. Options stays a menu of Windows.
-let entries = [], panel = null, chosen = false, faces = {programs: {}, products: [], at: 0}, box = {width: 380, height: 276};
+// The entries, seven at a time, in a window of its own: a menu of Windows can neither scroll by the row nor let words
+// run by. More are fetched while it scrolls, down to the first one. Options stays a menu of Windows.
+const BLOCK = 60;
+let first = {items: [], next: 0, end: true}, kinds = null, panel = null, chosen = false, faces = {programs: {}, products: [], at: 0}, box = {width: 380, height: 316};
+const given = new Map();  // every entry the list was given, for copying
 const soon = (route, ms = 600) => Promise.race([ask(route).catch(() => null), new Promise(r => setTimeout(r, ms, null))]);
-const send = () => { if (panel && !panel.isDestroyed() && !panel.webContents.isLoading()) panel.webContents.send('list', {items: entries, faces: {programs: faces.programs, products: faces.products}}); };
+let loaded = null;  // the list that is ready to be told something
+const send = () => { if (panel && !panel.isDestroyed() && loaded === panel) panel.webContents.send('list', {...first, kinds, faces: {programs: faces.programs, products: faces.products}}); };
+const NARROW = {view: id => '&view=' + encodeURIComponent(id), product: id => '&project=' + encodeURIComponent(id),
+  program: id => '&q=' + encodeURIComponent('program:"' + id.replace(/["\\]/g, '\\$&') + '"'), project: id => '&q=' + encodeURIComponent('project:"' + id.replace(/["\\]/g, '\\$&') + '"')};
+async function block(by, offset) {
+  const got = await ask('/notebook/pages?limit=' + BLOCK + '&offset=' + offset + (by ? NARROW[by.kind](by.id) : ''));
+  const items = got.items.filter(i => !i.failed).map(i => ({id: i.id, title: i.title, text: i.text, app: i.where?.app || i.app, folder: i.where?.project || '', projects: i.projects, idea: !!i.idea, reminder: !!i.reminder}));
+  for (const i of items) given.set(i.id, i);
+  return {items, next: offset + got.items.length, end: !got.items.length || offset + got.items.length >= got.total};
+}
 async function refresh() {
-  const [last] = await Promise.all([soon('/notebook/pages?limit=20'), Date.now() - faces.at < 300000 ? null : Promise.all([soon('/notebook/programs', 4000), soon('/notebook/projects', 4000)]).then(([programs, products]) => {
-    if (programs?.items && products?.items) faces = {programs: programs.items, products: products.items.map(p => ({id: p.id, name: p.name, icon: p.icon || ''})), at: Date.now()};
-    send();
-  })]);
-  if (last?.items) { entries = last.items.slice(0, 20).map(i => ({id: i.id, title: i.title, text: i.text, app: i.app, projects: i.projects, idea: !!i.idea, reminder: !!i.reminder})); send(); }
+  await Promise.all([block(null, 0).then(got => { first = got; }).catch(() => {}), ask('/notebook/kinds').then(k => { kinds = k; }).catch(() => {}),
+    Date.now() - faces.at < 300000 ? null : Promise.all([soon('/notebook/programs', 4000), soon('/notebook/projects', 4000)]).then(([programs, products]) => {
+      if (programs?.items && products?.items) faces = {programs: programs.items, products: products.items.map(p => ({id: p.id, name: p.name, icon: p.icon || ''})), at: Date.now()};
+    })].map(p => p?.then(send)));
 }
 const LIST = path.join(__dirname, 'pinespeak-menu.html');
 function makePanel() {
@@ -227,7 +237,7 @@ function makePanel() {
   w.setAlwaysOnTop(true, 'pop-up-menu');
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
-  w.webContents.on('did-finish-load', send);
+  w.webContents.on('did-finish-load', () => { loaded = w; send(); });
   w.on('blur', () => { if (!chosen) w.hide(); });
   w.on('closed', () => { if (panel === w) panel = null; });
   void w.loadFile(LIST);
@@ -240,7 +250,7 @@ let pressedAt = {x: 0, y: 0};
 function openPanel() {
   makePanel(); pressedAt = screen.getCursorScreenPoint();
   const show = () => { if (!panel || panel.isDestroyed()) return; panel.webContents.send('open'); putPanel(pressedAt); panel.show(); panel.focus(); };
-  if (panel.webContents.isLoading()) panel.webContents.once('did-finish-load', () => setTimeout(show, 60)); else show();
+  if (loaded !== panel) panel.webContents.once('did-finish-load', () => setTimeout(show, 60)); else show();
   void refresh();
 }
 
@@ -345,8 +355,12 @@ ipcMain.on('list:size', (e, w, h) => {
   if (panel.isVisible()) putPanel(pressedAt); else panel.setBounds({...panel.getBounds(), ...box});
 });
 ipcMain.on('list:copy', (e, id) => {
-  const item = from(e, panel) && entries.find(i => i.id === id);
+  const item = from(e, panel) && given.get(id);
   if (item) { panel.hide(); void copyEntry(item).catch(x => note(x.message)); }
+});
+ipcMain.handle('list:more', (e, by, offset) => {
+  if (!from(e, panel) || !Number.isInteger(offset) || offset < 0 || by && (!Object.hasOwn(NARROW, by.kind) || typeof by.id !== 'string' || by.id.length > 300)) return null;
+  return block(by || null, offset).catch(() => null);
 });
 ipcMain.on('list:close', e => { if (from(e, panel)) panel.hide(); });
 ipcMain.on('list:rebuild', e => { if (from(e, panel)) void rebuildAll(); });
