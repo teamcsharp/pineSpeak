@@ -55,7 +55,20 @@ dialog{width:min(940px,94vw);max-height:88vh;background:var(--list);color:var(--
 @media(prefers-reduced-motion:reduce){.deck,.cols>.page,.deck .reel{transition:none!important}.deck .name span.long{animation:none}}
 .correct{display:grid;gap:9px}.correct label{display:grid;grid-template-columns:96px 1fr;align-items:center;gap:10px}.correct label.tickbox{grid-template-columns:auto auto 1fr;justify-content:start}.correct .tickbox .muted{text-align:right}.correct .pickLogo{display:flex;gap:8px;align-items:center}.correct .pickLogo select{flex:1;min-width:0}.correct .face{width:24px;height:24px;display:grid;place-items:center}.correct p{margin:0}.fixes{margin-top:12px;max-height:180px;overflow:auto}.fixes h3{font-size:12px;color:var(--muted);margin:0 0 4px}.fix{display:flex;align-items:center;gap:8px;padding:3px 0}.fix svg{width:12px;height:12px;flex:none}.fix b{flex:1}.fix button{padding:3px 6px}
 .hearing{grid-column:5;grid-row:1;align-self:end;justify-self:center;z-index:6;margin:0 14px 16px;max-width:calc(100% - 28px);display:flex;align-items:center;gap:10px;padding:8px 10px 8px 14px;border:1px solid #47614f;border-radius:22px;background:#1d2a23;box-shadow:0 10px 28px #0009}.hearing .dev{color:var(--green);display:grid}.hearing .dev svg{width:18px;height:18px}.hearing button{padding:4px 12px;border-radius:14px}
+/*rebuilding*/#rebuild{position:fixed;inset:0;z-index:100;background:var(--bg)}#rebuildCubes{position:absolute;inset:0;width:100%;height:100%}.term{position:absolute;left:50%;top:50%;width:min(680px,88vw);height:min(400px,70vh);transform:translate(-50%,-50%);display:flex;flex-direction:column;background:#0a0f0cf2;border:1px solid #4d966d;border-radius:10px;box-shadow:0 24px 80px #000c,0 0 40px #8fdcb022;overflow:hidden;animation:termin .35s .3s cubic-bezier(.2,.9,.3,1.2) backwards}#rebuild.again .term{animation:none}@keyframes termin{from{opacity:0;transform:translate(-50%,-50%) scale(.6)}}.term header{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#16211b;border-bottom:1px solid var(--line);font-weight:600}.term header span{color:var(--muted);font-weight:400}.term header i{width:8px;height:14px;background:var(--green);animation:blink 1s steps(2) infinite}@keyframes blink{50%{opacity:0}}#rebuildLines{flex:1;overflow:hidden;padding:12px 14px;font:13px/1.6 "Cascadia Mono",Consolas,monospace;color:#c6d5cb;white-space:pre-wrap;overflow-wrap:anywhere}#rebuildLines .ask{color:#fff}#rebuildLines .good{color:var(--green)}#rebuildLines .warn{color:#e6c46a}#rebuildLines .bad{color:var(--bad)}#rebuild.whole .term{transition:opacity .3s,transform .3s;opacity:0;transform:translate(-50%,-50%) scale(.9)}#rebuild.fade{transition:opacity .3s;opacity:0}@media print{#rebuild{display:none}}@media(prefers-reduced-motion:reduce){.term,.term header i{animation:none}}
 </style></head><body>
+<div id="rebuild" hidden><canvas id="rebuildCubes"></canvas><section class="term" role="log" aria-label="Rebuilding the Notebook"><header><i></i>PineSpeak Notebook <span>rebuilding</span></header><div id="rebuildLines"></div></section></div>
+<script>
+// Before anything else: after F5 the terminal is already there when the new window first shows.
+const term={lines:[],began:0,box:document.getElementById('rebuild'),
+ draw(l){const n=document.createElement('div');n.className=l.kind||'';n.textContent=l.text;const all=document.getElementById('rebuildLines');all.append(n);all.scrollTop=all.scrollHeight;},
+ line(text,kind){const l={text,kind};this.lines.push(l);this.draw(l);},
+ open(began,again){this.began=began;document.getElementById('rebuildLines').replaceChildren();this.box.className=again?'again':'';this.box.hidden=false;this.lines.forEach(l=>this.draw(l));},
+ keep(){try{sessionStorage.setItem('notebook.rebuild',JSON.stringify({at:Date.now(),began:this.began,lines:this.lines}));}catch{}},
+ async close(whole){this.box.classList.add(whole?'whole':'fade');await new Promise(r=>setTimeout(r,320));this.gone();},
+ gone(){this.box.hidden=true;this.box.className='';}};
+try{const r=JSON.parse(sessionStorage.getItem('notebook.rebuild'));sessionStorage.removeItem('notebook.rebuild');if(r&&Date.now()-r.at<30000){term.lines=r.lines;term.open(r.began,true);term.back=true;setTimeout(()=>{if(term.back)term.gone();},25000);}}catch{}
+</script>
 <form id="connect" hidden><h1>PineSpeak Notebook</h1><label for="token">PineSpeak access token</label><input id="token" type="password" required autocomplete="off"><button class="primary">Open</button><p class="muted">On a computer with PineLink, open Notebook from the pine tree by the clock; no token is needed. A token typed here is forgotten when the page closes.</p></form>
 <div id="app" style="display:contents" hidden>
 <div class="tabs" id="tabs" role="tablist" aria-label="Ribbon"></div><div class="ribbon" id="ribbon" role="toolbar"></div>
@@ -1016,17 +1029,70 @@ function startStatus(){void watchSync();$('status').hidden=false;paintDay();cons
  $('logLines').value=recall('log.lines',300);$('logLines').onchange=guard(async()=>{remember('log.lines',+$('logLines').value);const own=logged.filter(l=>l.from==='window');logged.length=0;logged.push(...own);logAt=localAt='';await readLog();});
  $('logCopy').onclick=guard(async()=>{await navigator.clipboard.writeText(wanted().map(asLine).join('\n'));say('Log copied');});
  open(recall('log.open',false));paintLog();void readLog();void readDevices();setInterval(()=>{if(!document.hidden)void readLog();},3000);setInterval(()=>{if(!document.hidden)void readDevices();},10000);}
+// ---- F5: the window falls apart into cubes, a terminal shows the rebuild, and the new window comes back out of them
+const CUBE=32,calm=()=>matchMedia('(prefers-reduced-motion: reduce)').matches,rest=ms=>new Promise(r=>setTimeout(r,ms));
+// A picture of the window as it is now, drawn by Edge itself from a copy of the page.
+async function snapshot(){const w=innerWidth,h=innerHeight,k=Math.min(2,devicePixelRatio||1),copy=document.body.cloneNode(true),from=[...document.body.querySelectorAll('*')],to=[...copy.querySelectorAll('*')];
+ from.forEach((n,at)=>{const c=to[at];if(n.scrollTop||n.scrollLeft){c.style.overflow='hidden';for(const x of c.children)x.style.transform='translate('+-n.scrollLeft+'px,'+-n.scrollTop+'px)';}
+  if(n.tagName==='INPUT')c.setAttribute('value',n.value);else if(n.tagName==='SELECT')[...n.options].forEach((o,j)=>c.options[j].toggleAttribute('selected',o.selected));else if(n.tagName==='CANVAS'&&n.width){try{const i=document.createElement('img');i.src=n.toDataURL();i.className=n.className;c.replaceWith(i);}catch{}}});
+ for(const n of copy.querySelectorAll('script,video,audio,#rebuild'))n.remove();copy.style.cssText='margin:0;width:'+w+'px;height:'+h+'px';
+ const css=document.createElement('style');css.textContent=[...document.querySelectorAll('style')].map(s=>s.textContent).join('\n');const text=new XMLSerializer(),xml=(text.serializeToString(css)+text.serializeToString(copy)).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'');
+ const pic=new Image();pic.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'"><foreignObject x="0" y="0" width="'+w+'" height="'+h+'">'+xml+'</foreignObject></svg>');
+ await Promise.race([pic.decode(),rest(4000).then(()=>{throw Error('slow');})]);const c=el('canvas',{width:w*k,height:h*k}),g=c.getContext('2d');g.fillStyle='#0f1512';g.fillRect(0,0,c.width,c.height);g.drawImage(pic,0,0,c.width,c.height);return c;}
+const CUBE_AT=`#version 300 es
+in vec3 p;in vec3 n;in vec3 at;uniform vec2 size;uniform float s,t;uniform int way;out vec2 uv;out vec2 mid;out vec3 nn;out float fade;
+mat3 turn(vec3 a){vec3 c=cos(a),d=sin(a);return mat3(c.y*c.z,c.y*d.z,-d.y,d.x*d.y*c.z-c.x*d.z,d.x*d.y*d.z+c.x*c.z,d.x*c.y,c.x*d.y*c.z+d.x*d.z,c.x*d.y*d.z-d.x*c.z,c.x*c.y);}
+float r(float k){return fract(sin(at.z*91.7+k*47.3)*43758.5);}
+void main(){vec2 half_=size*.5;vec3 home=vec3(at.xy,-s*.5),pos=home,rot=vec3(0);float big=1.;fade=1.;
+ if(way==0){float late=(1.-at.y/size.y)*.55+r(1.)*.35,q=max(0.,t-late);pos.x+=(r(2.)-.5)*420.*q;pos.y+=-(120.+r(3.)*220.)*q+1300.*q*q;pos.z+=(r(4.)-.25)*520.*q;rot=(vec3(r(5.),r(6.),r(7.))-.5)*11.*q;big=1.-smoothstep(.35,1.05,q);}
+ else{float far=length((at.xy-half_)/size)*.7,q=clamp((t-far*.75-r(1.)*.35)/.85,0.,1.),e=1.-pow(1.-q,3.),a=r(2.)*6.283+(1.-e)*3.;vec2 out_=half_+vec2(cos(a),sin(a))*(60.+r(3.)*200.);pos.xy=mix(out_,home.xy,e);pos.z+=sin(q*3.1416)*(140.+r(4.)*320.);rot=(vec3(r(5.),r(6.),r(7.))-.5)*14.*(1.-e);big=mix(.12,1.,e);fade=step(.0001,q);}
+ vec3 v=pos+turn(rot)*(p*s*big);nn=turn(rot)*n;float w=max(.15,(1400.-v.z)/1400.);vec2 at2=(v.xy-half_)/half_;gl_Position=vec4(at2.x,-at2.y,-v.z/3000.*w,w);uv=(at.xy+p.xy*s)/size;mid=at.xy/size;if(abs(n.z)<.5||n.z<0.)uv=vec2(-1.);}`;
+const CUBE_LOOK=`#version 300 es
+precision mediump float;in vec2 uv;in vec2 mid;in vec3 nn;in float fade;uniform sampler2D pic;uniform float lit;out vec4 c;
+void main(){if(fade<.5)discard;float l=mix(1.,.62+.38*max(0.,dot(normalize(nn),normalize(vec3(-.3,-.5,.85)))),lit);if(uv.x<-.5)c=vec4((texture(pic,mid).rgb+vec3(.09,.2,.145))*l,1.);else c=vec4(texture(pic,uv).rgb*l,1.);}`;
+function cubes(picture){const cv=$('rebuildCubes'),w=innerWidth,h=innerHeight,g=cv.getContext('webgl2',{alpha:true,antialias:true,premultipliedAlpha:false});if(!g)return null;cv.width=picture.width;cv.height=picture.height;
+ const made=(kind,text)=>{const x=g.createShader(kind);g.shaderSource(x,text);g.compileShader(x);if(!g.getShaderParameter(x,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(x));return x;},run=g.createProgram();g.attachShader(run,made(g.VERTEX_SHADER,CUBE_AT));g.attachShader(run,made(g.FRAGMENT_SHADER,CUBE_LOOK));g.linkProgram(run);if(!g.getProgramParameter(run,g.LINK_STATUS))throw Error(g.getProgramInfoLog(run));g.useProgram(run);
+ const shape=[];for(const [ax,s]of [[2,1],[2,-1],[0,1],[0,-1],[1,1],[1,-1]])for(const [a,b]of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]){const p=[0,0,0],n=[0,0,0];p[ax]=s/2;p[(ax+1)%3]=a/2;p[(ax+2)%3]=b/2;n[ax]=s;shape.push(...p,...n);}
+ const spots=[];for(let y=0;y<h;y+=CUBE)for(let x=0;x<w;x+=CUBE)spots.push(x+CUBE/2,y+CUBE/2,Math.random());
+ const feed=(data,step,list)=>{g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array(data),g.STATIC_DRAW);for(const [name,off,each]of list){const l=g.getAttribLocation(run,name);g.enableVertexAttribArray(l);g.vertexAttribPointer(l,3,g.FLOAT,false,step,off);g.vertexAttribDivisor(l,each);}};feed(shape,24,[['p',0,0],['n',12,0]]);feed(spots,12,[['at',0,1]]);
+ g.bindTexture(g.TEXTURE_2D,g.createTexture());g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,picture);for(const [k,v]of [[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,v);
+ const u=n=>g.getUniformLocation(run,n);g.uniform2f(u('size'),w,h);g.uniform1f(u('s'),CUBE);g.enable(g.DEPTH_TEST);g.viewport(0,0,cv.width,cv.height);const T=u('t'),W=u('way'),L=u('lit');
+ const draw=(way,t,lit)=>{g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);g.uniform1i(W,way);g.uniform1f(T,t);g.uniform1f(L,lit);g.drawArraysInstanced(g.TRIANGLES,0,36,spots.length/3);};
+ return {count:spots.length/3,draw,play:(way,long)=>new Promise(done=>{const began=performance.now(),step=now=>{const t=Math.max(0,now-began)/1000,end=t>=long||skipped;draw(way,end?long:t,way?Math.min(1,(long-t)*2.5):Math.min(1,t*4));if(end)done();else requestAnimationFrame(step);};draw(way,0,way?1:0);requestAnimationFrame(step);}),clear:()=>g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)};}
+let rebuilding=false,skipped=false;
+const markPlace=()=>{try{sessionStorage.setItem('notebook.back',JSON.stringify({ids:[...selected],view,book,day,q,tab,held,sort:$('sort').value,product:$('product').value,open:[...open],top:$('page').scrollTop}));}catch{}};
+async function rebuild(){if(rebuilding){location.reload();return;}
+ if(sending||mic){say((mic?'You are still dictating':'Files are still being sent')+'. Press F5 again after that',true);return;}
+ rebuilding=true;skipped=false;const began=Date.now(),unsaved=drafts.size,pace=calm()?0:110,tell=async(text,kind)=>{term.line(text,kind);await rest(pace);};let blocks=null,fell=null;
+ $('menu').hidden=true;$('pop').hidden=true;if($('dialog').open)$('dialog').close();
+ if(!calm())try{blocks=cubes(await snapshot());}catch(e){console.warn('No cubes: '+e.message);}
+ term.lines=[];term.open(began);if(blocks){blocks.draw(0,0,0);fell=blocks.play(0,2).then(()=>blocks.clear());await rest(350);}
+ try{await tell('> rebuild PineSpeak Notebook','ask');if(blocks)await tell('Taking the window apart: '+blocks.count.toLocaleString()+' cubes');
+  await flush();if(drafts.size)throw Error('Your last changes could not be saved, so this window stays open');await tell(unsaved?'Saved what you were writing':'Everything was already saved','good');
+  let t=performance.now();const got=await fetch(location.pathname,{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!got.ok)throw Error('PineLink answered '+got.status+' for the window');const text=await got.text();if(!text.includes('id="rebuild"'))throw Error('PineLink sent something that is not the Notebook');
+  const sum=[...new Uint8Array(await crypto.subtle.digest('SHA-1',new TextEncoder().encode(text)))].map(b=>b.toString(16).padStart(2,'0')).join('').slice(0,8),was=recall('build','');await tell('Fetched the window: '+Math.round(text.length/1000)+' KB in '+Math.round(performance.now()-t)+' ms');
+  await tell('Build '+sum+(was===sum?', the one you already had':was?', new (was '+was+')':''),was&&was!==sum?'good':'');remember('build',sum);
+  t=performance.now();const r=await api('/notebook/days');await tell('Spark answered in '+Math.round(performance.now()-t)+' ms: '+(r.counts.all||0).toLocaleString()+' entries, '+(r.counts.ideas||0)+(r.counts.ideas===1?' idea':' ideas'));
+  const devices=await Promise.race([api('/notebook/devices').then(d=>d.items).catch(()=>null),rest(1500)]);if(devices)for(const d of devices)await tell('  '+d.name+': '+d.summary,d.state==='on'?'good':d.state==='off'?'warn':'');
+  await fell;await tell('Starting the new window');markPlace();term.keep();location.reload();
+ }catch(e){term.line(e.message,'bad');term.line('Putting this window back');await fell;await rest(900);if(blocks&&!skipped)await blocks.play(1,2.3);await term.close(!!blocks);rebuilding=false;}}
+// In the new window: out of the terminal, and into place.
+async function reassemble(problem){rebuilding=true;try{if(problem)term.line(problem,'bad');else{term.line('The new window is running');const open=chosen();await rest(calm()?0:150);term.line('Loaded '+items.size.toLocaleString()+' entries'+(open.length===1?' and reopened "'+open[0].title.slice(0,60)+'"':open.length?' and reopened '+open.length+' pages':''));}
+  let blocks=null;if(!calm()&&!skipped)try{await rest(120);blocks=cubes(await snapshot());}catch(e){console.warn('No cubes: '+e.message);}
+  if(blocks){term.line('Putting '+blocks.count.toLocaleString()+' cubes together');await blocks.play(1,2.3);}
+  term.line('Ready in '+((Date.now()-term.began)/1000).toFixed(1)+' s','good');await rest(skipped||calm()?0:problem?2500:350);await term.close(!!blocks);}finally{term.gone();rebuilding=false;}}
+document.addEventListener('keydown',e=>{if(!LOCAL||$('app').hidden||document.body.classList.contains('sticky')||e.altKey||e.shiftKey)return;if(rebuilding&&e.key==='Escape'){skipped=true;return;}
+ if(e.key==='F5'&&!e.ctrlKey||e.ctrlKey&&e.key.toLowerCase()==='r'){e.preventDefault();if(!e.repeat)void guard(rebuild)();}},true);
 // ---- after an update: reload once nothing is being typed, recorded or saved, and come back to the same place
 let version=null,typed=0,beats=0;for(const e of ['keydown','input','pointerdown'])document.addEventListener(e,()=>typed=Date.now(),true);
-async function renew(now){if(version===null||now===version){version=now;return;}
+async function renew(now){if(rebuilding)return;if(version===null||now===version){version=now;return;}
  if(!LOCAL){version=now;say('The Notebook was updated. Refresh this page to get the new version.');return;}
  const busy=()=>mic||sending||(playing&&!player.paused)||brush||$('dialog').open||!$('menu').hidden||!$('pop').hidden||Date.now()-typed<15000||/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName);
  if(busy())return;await flush();if(drafts.size||busy())return;
- try{sessionStorage.setItem('notebook.back',JSON.stringify({ids:[...selected],view,book,day,q,tab,held,sort:$('sort').value,product:$('product').value,open:[...open],top:$('page').scrollTop}));}catch{}
- location.reload();}
+ markPlace();location.reload();}
 async function comeBack(){let b;try{b=JSON.parse(sessionStorage.getItem('notebook.back'));sessionStorage.removeItem('notebook.back');}catch{}if(!b)return false;
  view=b.view;book=b.book;day=b.day;q=b.q;held=b.held;$('search').value=q;$('sort').value=b.sort==='oldest'?'oldest':'newest';$('product').value=b.product;b.open.forEach(d=>open.add(d));tab=b.tab in RIBBON?b.tab:'Home';drawTabs();drawRibbon();
- keep((await Promise.all(b.ids.map(id=>api(path(id)).catch(()=>null)))).filter(Boolean));b.ids.forEach(id=>items.has(id)&&selected.add(id));await load();show();$('page').scrollTop=b.top;say('The Notebook was updated');return true;}
+ keep((await Promise.all(b.ids.map(id=>api(path(id)).catch(()=>null)))).filter(Boolean));b.ids.forEach(id=>items.has(id)&&selected.add(id));await load();show();$('page').scrollTop=b.top;if(!term.back)say('The Notebook was updated');return true;}
 async function note(id){document.body.classList.add('sticky');document.title='Sticky note';keep([await api(path(id))]);selected.add(id);show();void getFonts().catch(()=>{});const b=$('doc').querySelector('.body');b.focus();if(b.innerText.trim()==='New note')getSelection().selectAllChildren(b);
  setInterval(async()=>{if(document.hidden||drafts.size)return;try{if(++beats%15===0)await renew((await api('/notebook/days')).page??'');const i=await api(path(id));if(i.updated_at===items.get(id).updated_at||drafts.size)return;items.set(id,i);if(!$('doc').contains(document.activeElement))show();}catch{}},4000);}
 window.addEventListener('hashchange',()=>{const m=/^#page=(.+)$/.exec(location.hash);if(m&&!$('app').hidden)void guard(goTo)(m[1].split(',').map(decodeURIComponent));});
@@ -1036,5 +1102,5 @@ async function start(){await loadProducts();$('connect').hidden=true;$('app').hi
 async function showSent(){if(!LOCAL||$('app').hidden)return;let id;try{const r=await fetch(API+'/local/goto',{cache:'no-store'});if(r.ok)id=(await r.json()).id;}catch{}if(id)await guard(goTo)([id]);}
 window.addEventListener('focus',()=>void showSent());
 $('connect').onsubmit=guard(async e=>{e.preventDefault();token=$('token').value.trim();$('token').value='';await start();});
-if(LOCAL)void guard(start)();else{try{token=location.hash.startsWith('#sticky=')&&opener?.notebookKey?.()||'';}catch{}if(token)void guard(start)();else $('connect').hidden=false;}
+if(LOCAL)void start().then(()=>null,e=>{say(e.message||'That did not work',true);return e.message;}).then(problem=>{if(term.back){term.back=false;return reassemble(problem);}});else{try{token=location.hash.startsWith('#sticky=')&&opener?.notebookKey?.()||'';}catch{}if(token)void guard(start)();else $('connect').hidden=false;}
 </script></body></html>

@@ -18,6 +18,8 @@ Media dragged over a page can be dropped anywhere in it: lines show the places, 
 
 The Notebook's list is set apart by day and hour, and can be sorted by 15 minutes, day, PC, application, command, product, length or name. The headings can be turned off.
 
+F5 takes the Notebook window apart into cubes, shows the rebuild in a terminal, and puts the new window together again.
+
 A dot at the top of the Notebook's list shows failed captures (silence, noises, stray words) by kind, to look over and delete at once. Clear noises stay out of the other lists.
 
 Fewer accidental captures: silence ends a recording only after 3 seconds when hardly anything was said yet, noises are never typed, a lost "stopped" message no longer leaves a recording open, and closing the bar over a recording keeps liveSpeak on. Pendant firmware 1.0.6 no longer starts a second recording when you hold the button to stop one that silence just ended.

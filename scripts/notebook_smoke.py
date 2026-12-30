@@ -547,6 +547,44 @@ def sections(page, shots):
     choose("By hour")
 
 
+def rebuild(page, shots):
+    """F5: cubes and a terminal with what really happens, then the same place in the new window."""
+    lines, box = page.locator("#rebuildLines"), page.locator("#rebuild")
+    page.locator("#rows .row").nth(2).click()
+    title = page.locator("#doc .title").input_value()
+    page.locator("#doc .body").click()
+    page.keyboard.press("Control+End")
+    page.keyboard.type(" and one more thing")
+    page.evaluate("window.old = true")
+    page.keyboard.press("F5")
+    until(lambda: "Taking the window apart" in lines.inner_text(), "taken apart into cubes")
+    if shots:
+        for n in range(3):
+            page.screenshot(path=shots[0].replace(".png", f"-fall{n}.png"))
+    until(lambda: page.evaluate("!window.old"), "a new window")
+    until(lambda: "The new window is running" in lines.inner_text(), "the terminal is still there")
+    if shots:
+        until(lambda: "cubes together" in lines.inner_text(), "coming together")
+        for n in range(6):
+            page.wait_for_timeout(150)
+            page.screenshot(path=shots[0].replace(".png", f"-rise{n}.png"))
+    said = lines.text_content()
+    for part in ("Saved what you were writing", "Fetched the window", "Build ", "Spark answered", "Starting the new window"):
+        assert part in said, said
+    until(lambda: not box.is_visible(), "all in place")
+    assert "cubes together" in lines.text_content() and "Ready in" in lines.text_content(), lines.text_content()
+    assert page.locator("#doc .title").input_value()[:20] == title[:20] and "and one more thing" in page.locator("#doc .body").inner_text()
+    # When the window cannot be fetched, the one that is open stays.
+    page.route("**/notebook", lambda r: r.fulfill(status=502, body="no"))
+    page.evaluate("window.old = true")
+    page.keyboard.press("F5")
+    until(lambda: "answered 502" in (lines.text_content() or ""), "it says why")
+    page.keyboard.press("Escape")
+    until(lambda: not box.is_visible(), "put back")
+    assert page.evaluate("window.old") and page.locator("#doc .title").input_value()[:20] == title[:20]
+    page.unroute("**/notebook")
+
+
 def insertion_lines(page, shots):
     """Drag media over a page: lines show where it can go, and it lands there."""
     said, body = page.locator("#say"), page.locator("#doc .body").first
@@ -658,6 +696,8 @@ def quick_board(browser, port, root, shots, problems):
     rows, quick, said = page.locator("#rows .row"), page.locator("#quick"), page.locator("#say")
     until(lambda: rows.count() == 5, "the newest day")
     if "--lines" in sys.argv:
+        rebuild(page, shots)
+        problems[:] = [p for p in problems if "status of 502" not in p]  # refused on purpose
         insertion_lines(page, shots)
         context.close()
         front.shutdown()
