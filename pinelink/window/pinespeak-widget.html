@@ -62,7 +62,7 @@ orb.on('look',l=>{if('hover'in l)document.body.classList.toggle('hover',l.hover)
 orb.on('fire',kind=>world?.fire(kind));
 // ---- what is going on
 const words=n=>n.toLocaleString('en-US')+(n===1?' word':' words');
-function speak(){if(Date.now()<noted)return;const p=now.doing?.pendant?.step,t=now.reached===false?'PineLink is not answering':p==='pause'?'Silence heard':mood==='listening'?'Listening':mood==='transcribing'?'Transcribing':now.on?'Casual speak: '+words(now.words||0):'';line.textContent=t||line.textContent;line.classList.toggle('on',!!t);}
+function speak(){if(Date.now()<noted)return;const p=now.doing?.pendant?.step,t=now.reached===false?'PineLink is not answering':p==='pause'?'Silence heard':mood==='listening'?'Listening':mood==='transcribing'?'Transcribing':[now.on?'Casual speak: '+words(now.words||0):'',now.locked].filter(Boolean).join(' \u00B7 ');line.textContent=t||line.textContent;line.classList.toggle('on',!!t);}
 function told(n){now=n;const p=n.doing?.pendant||{},b=n.doing?.nabu||{},nabu=b.age<75&&['listening','transcribing'].includes(b.step)?b.step:null;
  const next=n.reached===false?'away':p.step==='pause'?'pause':p.step==='listening'||nabu==='listening'?'listening':p.step==='transcribing'&&p.age<60||nabu==='transcribing'?'transcribing':n.on?'casual':'idle';
  if((mood==='transcribing')&&next!=='transcribing'&&next!=='away')world?.fire('done');mood=next;document.body.dataset.mood=mood;speak();}

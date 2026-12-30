@@ -5,6 +5,8 @@ if (location.pathname.endsWith('/pinespeak-voice.html')) contextBridge.exposeInM
   on: (what, told) => { if (what === 'voice') ipcRenderer.on(what, (e, data) => told(data)); },
   song: () => ipcRenderer.invoke('stand:song'), status: s => ipcRenderer.send('stand:status', s), level: bars => ipcRenderer.send('stand:level', bars), ready: () => ipcRenderer.send('stand:ready')
 });
+// The veil over the screens on which a window or region is chosen.
+else if (location.protocol === 'data:') contextBridge.exposeInMainWorld('area', {done: a => ipcRenderer.send('area:done', a)});
 // The list of the last entries, on a right-click.
 else if (location.pathname.endsWith('/pinespeak-menu.html')) contextBridge.exposeInMainWorld('list', {
   on: (what, told) => { if (['list', 'open'].includes(what)) ipcRenderer.on(what, (e, data) => told(data)); },

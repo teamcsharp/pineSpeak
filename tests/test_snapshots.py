@@ -39,6 +39,7 @@ def make():
                               lambda page, file: s.did.append(("open", page, file)), allowed)
         s.did, s.spark, s.window = [], spark, 77
         s.pause, s.settle = 0.05, 0.02
+        s.borders = lambda *_: []
         s.grab = lambda: s.did.append("grab") or (0, 0, 3, 2, PIXELS)
         s.flash = lambda *at: s.did.append("flash")
         s.clip = lambda png: s.did.append("clipboard") or True
@@ -137,3 +138,33 @@ def test_a_screen_that_cannot_be_read_does_not_stop_the_words(make):
     s.hold("pinebox", 6)
     assert until(lambda: not s._shots) and s.delivered("s1", "inserted", 77) == "none"
     assert threading.active_count() < 50
+
+
+def test_a_picture_carries_where_windows_were_and_still_fits_the_clipboard():
+    plain, marked = service.screen_png(3, 2, PIXELS), service.screen_png(3, 2, PIXELS, [[0, 0, 2, 2, 15]])
+    assert b"tEXtPineSpeak windows\0[[0, 0, 2, 2, 15]]" in marked and b"tEXt" not in plain
+    assert service.png_as_dib(marked) == service.png_as_dib(plain)
+
+
+def test_a_locked_capture_stays_with_its_window(make, monkeypatch):
+    one = lambda hwnd, path, w, title="t": {"hwnd": hwnd, "path": path, "title": title, "left": 0, "top": 0, "width": w, "height": 100}
+    monkeypatch.setattr(service, "minimized", lambda hwnd, path: hwnd == 9)
+    area = {"kind": "window", "hwnd": 1, "path": "C:\\b.exe", "title": "t"}
+    here = [one(5, "C:\\a.exe", 900), one(1, "c:\\B.exe", 200), one(2, "C:\\b.exe", 800, "other")]
+    assert service.find_window(area, here)["hwnd"] == 1
+    assert service.find_window({**area, "hwnd": 7}, here)["hwnd"] == 1  # closed and opened again: the one with its title
+    assert service.find_window({**area, "hwnd": 7, "title": "x"}, here)["hwnd"] == 2  # or the largest of that program
+    assert service.find_window({**area, "hwnd": 9}, here) is None  # minimized: nothing else instead
+    assert service.find_window(area, here[:1]) is None
+    monkeypatch.setattr(service, "open_windows", lambda: here[:1])
+    s = service.Snapshots(True, "keep", None, None, None)
+    s.area = area
+    with pytest.raises(OSError):
+        s._grab()
+    assert s.locked()["lost"] is True
+
+
+def test_sides_behind_other_windows_are_known():
+    a, b = ({"left": 0, "top": 0, "width": 100, "height": 100}, {"left": 50, "top": 10, "width": 100, "height": 50})
+    service.visible_sides([a, b])
+    assert a["sides"] == [True] * 4 and b["sides"] == [False, True, True, True]

@@ -14,15 +14,17 @@ app.setName('PineSpeak');
 
 const STORE = path.join(HOME, 'widget.json');
 const PRESS = {click: 'Click', double: 'Double-click', triple: 'Triple-click', shift: 'Shift+Click', ctrl: 'Ctrl+Click', alt: 'Alt+Click'};
-const TASKS = [['casual', 'Casual speak on or off'], ['notebook', 'Open PineNote'], ['document', 'Open the casual speak document'], ['new', 'Start a new document'],
+const TASKS = [['capture', 'Repeat capture'], ['casual', 'Casual speak on or off'], ['notebook', 'Open PineNote'], ['document', 'Open the casual speak document'], ['new', 'Start a new document'],
   ['watch', 'Watch mode on or off'], ['dictation', 'Nabu dictation on or off'], ['sync', 'Fetch new recordings'], ['none', 'Nothing']];
 const SIZES = [[72, 'Small'], [104, 'Medium'], [144, 'Large'], [196, 'Extra large']];
 const LEAST = 40, MOST = 420;  // a corner can be dragged to any size between
 const NEW = {on: false, startup: true, size: 104, top: true, x: null, y: null, seen: 0,
-  tasks: {click: {do: 'casual'}, double: {do: 'none'}, triple: {do: 'none'}, shift: {do: 'notebook'}, ctrl: {do: 'document'}, alt: {do: 'new'}}};
+  tasks: {click: {do: 'casual'}, double: {do: 'none'}, triple: {do: 'none'}, shift: {do: 'capture'}, ctrl: {do: 'document'}, alt: {do: 'new'}}};
 function read() {
   let kept = {};
   try { kept = JSON.parse(fs.readFileSync(STORE, 'utf8')) || {}; } catch {}
+  if (kept.tasks?.shift?.do === 'notebook' && !kept.capture) kept.tasks = {...kept.tasks, shift: {do: 'capture'}};  // once: Repeat capture came with Shift+Click
+  kept.capture = true;
   const s = {...NEW, ...kept, tasks: {...NEW.tasks, ...kept.tasks}};
   if (!Number.isFinite(s.size)) s.size = NEW.size;
   s.size = Math.round(Math.min(MOST, Math.max(LEAST, s.size)));
@@ -153,10 +155,15 @@ function over(on) {
   look({hover: on}); listen(on);
   if (on) { makePanel(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } }
 }
-const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('now', {...now, reached}); };
+const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('now', {...now, reached, locked: lockText()}); };
+// What screenshots are locked on to, for the line below the widget.
+let lock = null, lockAt = 0;
+const lockText = () => !lock ? '' : lock.kind === 'region' ? 'Locked on to a region' : lock.lost ? lock.name + ' is closed or minimized' : 'Locked on to ' + lock.name;
+const lockFrom = m => { lock = m?.screenshot ? m.area || null : null; lockAt = Date.now(); };
 async function watch() {
   clearTimeout(timer);
   if (!widget) return;
+  if (Date.now() - lockAt > 4000) { lockAt = Date.now(); void ask('/local/mute').then(lockFrom).catch(() => {}); }
   try { const got = await ask('/notebook/casual'); now = wanted === null ? got : {...got, on: wanted, devices: now.devices}; reached = true; missed = 0; } catch { reached = ++missed < 3; }  // one late answer is not worth a message
   if (!widget) return;
   tell();
@@ -212,10 +219,65 @@ async function casual(on) {
     if (now.on && now.devices?.length === 1) note('Casual speak: only ' + (now.devices[0] === 'nabu' ? 'Nabu' : 'the pendant'));
   } catch (x) { wanted = null; void watch(); throw x; } finally { switching = false; }
 }
+// ---- repeat capture: every screenshot is of one window or one region, until it is stopped
+const AREA = data => `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline'"><style>
+html,body{margin:0;height:100%;overflow:hidden;cursor:crosshair;user-select:none;font:13px "Segoe UI",sans-serif;color:#e9f1eb;background:#080e0b59}
+#b{position:fixed;display:none;box-sizing:border-box;border:2px solid #8fdcb0;background:#8fdcb01f}#b.on{display:block}#b.drawn{background:none;box-shadow:0 0 0 9999px #080e0b66}
+.t{position:fixed;padding:6px 11px;background:#161e19;border:1px solid #47614f;border-radius:6px;white-space:nowrap;pointer-events:none}#n{display:none}#h{top:24px;left:50%;transform:translateX(-50%);font-size:14px;padding:10px 16px}
+</style><div id="b"></div><div class="t" id="n"></div><div class="t" id="h"></div><script>
+const D=${JSON.stringify(data).replace(/</g, '\\u003c')},b=document.getElementById('b'),n=document.getElementById('n'),h=document.getElementById('h'),R=10;let from=null,over=null,drawn=null;
+h.textContent='Click a window to lock on to it, or draw a region. '+(D.locked?'Esc stops the repeat capture of '+D.locked:'Esc closes this');
+const lines=k=>[0,k?innerHeight:innerWidth].concat(...D.items.map(o=>k?[o.sides[1]?o.y:null,o.sides[3]?o.y+o.h:null]:[o.sides[0]?o.x:null,o.sides[2]?o.x+o.w:null])).filter(v=>v!==null);
+const snap=(v,k,free)=>free?v:lines(k).reduce((best,l)=>Math.abs(l-v)<Math.min(R,Math.abs(best-v)||R)||best===v&&Math.abs(l-v)<R?l:best,v);
+const show=(x,y,w,t,text,cls)=>{b.className='on '+cls;Object.assign(b.style,{left:x+'px',top:y+'px',width:w+'px',height:t+'px'});n.style.display='block';n.textContent=text;const s=n.getBoundingClientRect();n.style.left=Math.max(6,Math.min(innerWidth-s.width-6,x+8))+'px';n.style.top=Math.max(6,Math.min(innerHeight-s.height-6,y+8))+'px';};
+const hide=()=>{b.className='';n.style.display='none';},size=(w,t)=>Math.round(w*D.scale)+' \u00D7 '+Math.round(t*D.scale);
+const find=e=>D.items.find(o=>e.clientX>=o.x&&e.clientX<o.x+o.w&&e.clientY>=o.y&&e.clientY<o.y+o.h);
+onpointermove=e=>{if(!from){over=find(e);if(over)show(over.x,over.y,over.w,over.h,over.name+'  '+size(over.w,over.h),'');else hide();return;}
+ if(!drawn&&Math.hypot(e.clientX-from.x,e.clientY-from.y)<6)return;const x0=snap(from.x,0,e.altKey),y0=snap(from.y,1,e.altKey),x1=snap(Math.max(0,Math.min(innerWidth,e.clientX)),0,e.altKey),y1=snap(Math.max(0,Math.min(innerHeight,e.clientY)),1,e.altKey);
+ drawn={x:Math.min(x0,x1),y:Math.min(y0,y1),w:Math.abs(x1-x0),h:Math.abs(y1-y0)};show(drawn.x,drawn.y,drawn.w,drawn.h,'Region  '+size(drawn.w,drawn.h),'drawn');};
+onpointerdown=e=>{if(e.button){area.done(null);return;}document.documentElement.setPointerCapture(e.pointerId);over=find(e);from={x:e.clientX,y:e.clientY};drawn=null;};
+onpointerup=e=>{if(!from)return;from=null;if(drawn){if(drawn.w>=16&&drawn.h>=16)area.done({region:drawn});else{drawn=null;hide();}}else if(over)area.done({hwnd:over.hwnd});};
+onpointerleave=()=>{if(!from)hide();};onkeydown=e=>{if(e.key==='Escape')area.done(null);};oncontextmenu=e=>e.preventDefault();
+</script>`;
+let picking = null;
+async function setArea(area) {
+  const m = await ask('/local/mute', area ? {area, screenshot: true} : {area: false});
+  lockFrom(m); tell(); note(area ? lockText() : 'Repeat capture is off');
+}
+async function pickArea() {
+  if (picking) return picking(null);
+  const [{items}, mutes] = await Promise.all([ask('/local/windows'), ask('/local/mute')]);
+  if (picking) return;
+  const veils = screen.getAllDisplays().map(d => {
+    const w = new BrowserWindow({...d.bounds, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, enableLargerThanScreen: true, skipTaskbar: true, alwaysOnTop: true, title: 'PineSpeak repeat capture', backgroundColor: '#00000000',
+      webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
+    w.setAlwaysOnTop(true, 'screen-saver');
+    w.webContents.on('will-navigate', e => e.preventDefault());
+    const here = items.map(o => { const r = screen.screenToDipRect(null, {x: o.left, y: o.top, width: o.width, height: o.height}); return {hwnd: o.hwnd, name: o.name, sides: o.sides, x: r.x - d.bounds.x, y: r.y - d.bounds.y, w: r.width, h: r.height}; });
+    w.webContents.once('did-finish-load', () => { if (w.isDestroyed()) return; w.setBounds(d.bounds); w.show(); if (d.id === screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id) w.focus(); });
+    void w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(AREA({items: here, scale: d.scaleFactor, locked: mutes.area ? mutes.area.name || 'a region' : ''})));
+    return {w, d};
+  });
+  const got = await new Promise(done => {
+    picking = done;
+    globalShortcut.register('Escape', () => done(null));
+    for (const {w, d} of veils) w.webContents.ipc.on('area:done', (e, a) => {
+      if (Number.isInteger(a?.hwnd)) return done({kind: 'window', hwnd: a.hwnd});
+      const r = a?.region;
+      if (!r || ![r.x, r.y, r.w, r.h].every(Number.isFinite)) return done(null);
+      const p = screen.dipToScreenRect(w, {x: Math.round(d.bounds.x + r.x), y: Math.round(d.bounds.y + r.y), width: Math.round(r.w), height: Math.round(r.h)});
+      done({kind: 'region', left: p.x, top: p.y, width: p.width, height: p.height});
+    });
+  });
+  picking = null; globalShortcut.unregister('Escape');
+  for (const {w} of veils) if (!w.isDestroyed()) w.destroy();
+  if (got || mutes.area) await setArea(got);
+}
 async function perform(task) {
   before = null;
   if (task.do === 'none') return;
   if (task.do === 'notebook') { if (!notebook) note('Opening PineNote'); return openNotebook(); }
+  if (task.do === 'capture') return pickArea();
   if (task.do === 'casual') { before = !!now.on; return casual(!now.on); }
   note({new: 'Starting a new document', watch: 'Switching watch mode', dictation: 'Switching Nabu dictation', sync: 'Fetching new recordings', command: 'Sending: ' + task.text}[task.do] || 'Working');
   if (task.do === 'document') {
@@ -237,7 +299,7 @@ function chooser(press) {
     {label: 'Voice commands', submenu: spoken.length ? spoken : [{label: 'No voice commands yet', enabled: false}]}];
 }
 const taskName = t => t.do === 'command' ? t.text : TASKS.find(x => x[0] === t.do)?.[1] || '';
-const STANDINS = [['off', 'Off'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['chorus', 'Ambient chorus'], ['tinkle', 'Tinkle'], ['chord', 'HiChord'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
+const STANDINS = [['off', 'Off'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['chorus', 'Ambient chorus'], ['tinkle', 'Tinkle'], ['chord', 'HiChord'], ['lofi', 'Lo-fi beat'], ['hiphop', 'Hip-hop beat'], ['dubstep', 'Dubstep beat'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
 // An entry of PineNote on the clipboard: its words, or its files.
 async function copyEntry(item) {
   if (item.text?.trim()) clipboard.writeText(item.text);
@@ -336,7 +398,7 @@ function optionsMenu(mutes, standing) {
     {label: 'Size', submenu: [...SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)})), {type: 'separator'}, {label: 'Now ' + state.size + ' × ' + state.size + '. Drag a corner for any size', enabled: false}]},
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); hand?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
-    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, ...[['paste', 'Paste it right after the words'], ['copy', 'Leave it on the clipboard'], ['keep', 'Only keep it on the page'], ['draw', 'Open it to crop and draw']].map(([k, label]) =>
+    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, {label: 'Repeat capture: choose a window or region...', click: () => void pickArea().catch(e => note(e.message))}, ...(mutes.area ? [{label: 'Stop repeat capture: ' + plain(mutes.area.name || 'a region'), click: () => void setArea(false).catch(e => note(e.message))}] : []), {type: 'separator'}, ...[['paste', 'Paste it right after the words'], ['copy', 'Leave it on the clipboard'], ['keep', 'Only keep it on the page'], ['draw', 'Open it to crop and draw']].map(([k, label]) =>
       ({label, type: 'radio', checked: mutes.screenshot_then === k, click: () => void ask('/local/mute', {screenshot_then: k}).catch(e => note(e.message))}))]}] : []), mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(typeof mutes.document === 'boolean' ? [mute('Speak into the open document', 'document')] : []), ...(standing?.supported ? [{label: 'Others hear instead', submenu: [...(typeof standing.settings.talkback === 'boolean' ? [{label: 'Talkback: I hear it too', type: 'checkbox', checked: standing.settings.talkback, click: m => void ask('/local/voice', {talkback: m.checked}).catch(e => note(e.message))}] : []), ...(typeof standing.settings.tinkle === 'boolean' ? [{label: 'Add tinkling to the sound', type: 'checkbox', checked: standing.settings.tinkle || standing.settings.style === 'tinkle', enabled: !['off', 'silence', 'tinkle'].includes(standing.settings.style), click: m => void ask('/local/voice', {tinkle: m.checked}).catch(e => note(e.message))}] : []), {label: 'In every program', type: 'checkbox', checked: standing.settings.everywhere === true, click: m => void ask('/local/voice', {everywhere: m.checked}).catch(e => note(e.message))}, {type: 'separator'}, ...STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))]}] : [])] : []),
     {type: 'separator'}, {label: 'Rebuild everything', accelerator: 'F5', registerAccelerator: false, click: () => void rebuildAll()},
     {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}];

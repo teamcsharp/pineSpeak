@@ -127,6 +127,8 @@ def test_from_one_computer_to_another_and_into_the_shared_folder(pinelink, confi
     status, raw, headers = ask(pinelink, "GET", "/notebook/files/" + fid, Range="bytes=8999990-")
     assert status == 206 and raw == film[-10:] and headers["Content-Type"] == "video/mp4" and "Access-Control-Allow-Origin" not in headers
     # Copied on another computer: the file itself is ready to paste.
+    assert ask(pinelink, "POST", "/local/copy", json.dumps({"id": page["id"], "files": ["0" * 32]}))[0] == 404 and not pinelink.copied
+    assert ask(pinelink, "POST", "/local/copy", json.dumps({"id": page["id"], "files": [fid]}))[0] == 200 and len(pinelink.copied.pop()) == 1
     assert ask(pinelink, "POST", "/local/copy", json.dumps({"id": page["id"]}))[0] == 200
     file = Path(pinelink.copied[0][0])
     assert file.name == "Fly through \u00e9.mp4" and file.read_bytes() == film

@@ -1491,6 +1491,130 @@ def what_others_hear(page, shots):
     page.evaluate("() => { document.querySelector('#dialog').close(); api = wasApi; }")
 
 
+def copy_icon(page, img, shots):
+    """The copy icon in the top left corner of what is selected: a picture, several, words with a picture, and ink."""
+    page.evaluate("""() => { window.taken = []; navigator.clipboard.write = async list => { for (const i of list) taken.push(Object.fromEntries(await Promise.all(i.types.map(async t => { const b = await i.getType(t); return [t, t.startsWith('text') ? await b.text() : b.size]; })))); };
+        document.addEventListener('copy', e => { if (!e.defaultPrevented) { taken.push({plain: getSelection().toString()}); e.preventDefault(); } }); }""")
+    icon = page.locator(".copysel")
+
+    def near(dx=20, dy=20):
+        r = img.first.bounding_box()
+        page.mouse.move(r["x"] + 300, r["y"] + 90)
+        page.wait_for_timeout(60)
+        assert icon.is_hidden(), "only near the corner"
+        page.mouse.move(r["x"] + dx, r["y"] + dy)
+        until(icon.is_visible, "the icon in the corner")
+        return r
+
+    r = near()
+    b = icon.bounding_box()
+    assert abs(b["x"] - r["x"] - 12) < 3 and abs(b["y"] - r["y"] - 12) < 3, (b, r)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-copy.png"))
+    icon.click()
+    until(lambda: page.evaluate("taken.length") == 1, "one picture is copied")
+    assert page.evaluate("taken[0]['image/png']") > 50 and page.locator(".picedges").count() == 1, "as a picture, and it stays selected"
+    page.wait_for_timeout(1300)
+    # Several: the second one stands in the text for a moment.
+    page.evaluate("() => { const n = document.querySelector('#doc .body img[data-file]'), c = n.cloneNode(); c.classList.remove('picked'); c.id = 'twin'; n.after(c); }")
+    page.locator("#twin").click(modifiers=["Control"])
+    assert page.locator("#doc .body img.picked").count() == 2, "Ctrl with a click adds a picture"
+    near()
+    icon.click()
+    until(lambda: page.evaluate("taken.length") == 2, "both are copied")
+    assert page.evaluate("taken[1]['text/html'].split('data:image/').length") == 3, page.evaluate("taken[1]")
+    page.locator("#twin").click(modifiers=["Shift"])  # not Ctrl again: pressed twice over a picture, Edge magnifies it and takes the mouse
+    assert page.locator("#doc .body img.picked").count() == 0 and page.locator(".picbar").count() == 1, "and takes it away again"
+    page.keyboard.press("Escape")
+    page.mouse.move(700, 300)  # not over it as it goes
+    page.evaluate("document.querySelector('#twin').remove()")
+    # Words together with the picture.
+    page.evaluate("() => { const b = document.querySelector('#doc .body'); b.focus(); getSelection().selectAllChildren(b); document.querySelector('#page').scrollTop = 0; }")
+    page.wait_for_timeout(700)
+    q = page.evaluate("() => { const l = [...getSelection().getRangeAt(0).getClientRects()].filter(q => q.width > 1 && q.height > 1); return [Math.min(...l.map(q => q.left)), Math.min(...l.map(q => q.top))]; }")
+    page.mouse.move(q[0] + 200, q[1] + 90)
+    page.mouse.move(q[0] + 8, q[1] + 8)
+    try:
+        until(icon.is_visible, "the icon beside the selected words")
+    except AssertionError:
+        raise AssertionError(str(page.evaluate("(q) => { const c = chosenNow(), p = $('page').getBoundingClientRect(); return [q, !!picked, !!lasso, c?.box, [p.left, p.top, p.bottom], getSelection().toString().slice(0, 60), $('menu').hidden, $('dialog').open, document.body.className, mouseAt && [mouseAt.clientX, mouseAt.clientY, mouseAt.buttons]]; }", q)))
+    icon.click()
+    until(lambda: page.evaluate("taken.length") == 3, "words and picture are copied")
+    got = page.evaluate("taken[2]")
+    assert "data:image/" in got["text/html"] and "Look at the button" in got["text/plain"], str(got)[:300]
+    page.evaluate("getSelection().removeAllRanges()")
+    page.mouse.move(q[0] + 9, q[1] + 9)
+    page.wait_for_timeout(80)
+    assert icon.is_hidden(), "nothing is selected"
+    img.click()
+    page.wait_for_timeout(300)
+
+
+def clock_rows(page, shots):
+    """Rows of the page's clock that were given another order never lie on each other, whatever a page has to show."""
+    bad = page.evaluate("""async () => {
+        const c = structuredClone(WHEN); c.month = 'date'; c.parts.month.on = true; await whenFonts(c); const host = document.createElement('div'); host.id = 'clocks'; host.style = 'position:fixed;inset:0;z-index:99;background:#1b2420;display:flex;flex-wrap:wrap;gap:40px;padding:40px'; document.body.append(host);
+        const bad = [], icon = () => svg('idea'), said = {seconds: 36, text: 'one two three'};
+        // The icons and the numbers change places, by exactly the room each of them takes with these fonts.
+        const plain = whenNode(1798633332, c, [icon()], said); host.append(plain); whenFit(plain, 258); const gap = parseFloat(plain.firstChild.style.rowGap), by = e => Math.round((e.offsetHeight + gap) * 1000 / plain.em);
+        c.parts.icons.y = by(plain.counts); c.parts.spoken.y = c.parts.words.y = -by(plain.signs); plain.remove();
+        for (const [name, signs, what] of [['all', 1, said], ['no icons', 0, said], ['eight icons', 8, said], ['not spoken', 2, {}], ['nothing', 0, {}]]) {
+            const n = whenNode(1798633332, c, Array.from({length: signs}, icon), what); n.style.position = 'relative'; host.append(n); whenFit(n, 258); whenShift(n, c); for (const a of whenMotion(n, c)) a.finish();
+            const rows = Object.entries({month: n.month, clock: n.row, line: n.bar, day: n.day, counts: n.spoken, icons: n.signs}).filter(([, e]) => e).map(([k, e]) => [k, e.getBoundingClientRect()]).sort((a, b) => a[1].top - b[1].top);
+            const order = rows.map(r => r[0]).join(), want = ['month', 'clock', 'line', 'day', 'counts', 'icons'].filter(k => rows.some(r => r[0] === k)).join();
+            if (order !== want) bad.push([name, 'order', order]);
+            for (let k = 1; k < rows.length; k++) { const gap = rows[k][1].top - rows[k - 1][1].bottom; if (gap < -3 || gap > 40) bad.push([name, rows[k - 1][0], rows[k][0], Math.round(gap)]); }
+        }
+        return bad; }""")
+    if shots:
+        page.locator("#clocks").screenshot(path=shots[0].replace(".png", "-clocks.png"))
+    page.evaluate("document.querySelector('#clocks').remove()")
+    assert bad == [], bad
+
+
+def repeat_capture(page, shots):
+    """The veil on which a window or a region is chosen for every screenshot to come."""
+    import json
+    import subprocess
+    code = """const t = require('fs').readFileSync('pinelink/window/pinespeak-window.cjs', 'utf8'), a = t.indexOf('const AREA = '), b = t.indexOf('</script>`;', a) + 11;
+        process.stdout.write(new Function(t.slice(a, b) + ';return AREA')()(JSON.parse(process.argv[1])));"""
+    side = [True] * 4
+    data = {"scale": 1, "locked": "Blender", "items": [{"hwnd": 7, "name": "Blender <4>", "sides": side, "x": 100, "y": 80, "w": 400, "h": 300}, {"hwnd": 8, "name": "Discord", "sides": side, "x": 300, "y": 200, "w": 600, "h": 400}]}
+    html = subprocess.run(["node", "-e", code, json.dumps(data)], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    veil = page.context.new_page()
+    veil.set_viewport_size({"width": 1200, "height": 800})
+    veil.add_init_script("window.got = []; window.area = {done: a => got.push(a)};")
+    veil.goto("about:blank")
+    veil.set_content(html)
+    box = lambda: veil.evaluate("(() => { const r = b.getBoundingClientRect(); return b.className ? [r.x, r.y, r.width, r.height] : null; })()")
+    assert "Esc stops the repeat capture of Blender" in veil.locator("#h").inner_text()
+    veil.mouse.move(350, 250)  # where both lie, the front one counts
+    assert box() == [100, 80, 400, 300] and "Blender <4>" in veil.locator("#n").inner_text()
+    if shots:
+        veil.screenshot(path=shots[0].replace(".png", "-veil.png"))
+    veil.mouse.click(350, 250)
+    veil.mouse.move(600, 500)
+    veil.mouse.click(600, 500)
+    veil.mouse.move(1000, 700)
+    assert box() is None
+    veil.mouse.click(1000, 700)
+    assert veil.evaluate("got") == [{"hwnd": 7}, {"hwnd": 8}]
+    veil.mouse.move(106, 74)  # near a corner of the first window, to near the far corner of the second
+    veil.mouse.down()
+    veil.mouse.move(500, 400)
+    veil.mouse.move(894, 607)
+    veil.mouse.up()
+    assert veil.evaluate("got.pop()") == {"region": {"x": 100, "y": 80, "w": 800, "h": 520}}
+    veil.mouse.move(20 + 30, 30)
+    veil.mouse.down()
+    veil.mouse.move(250, 150)
+    veil.mouse.up()
+    assert veil.evaluate("got.pop()") == {"region": {"x": 50, "y": 30, "w": 200, "h": 120}}
+    veil.keyboard.press("Escape")
+    assert veil.evaluate("got.pop()") is None
+    veil.close()
+
+
 def touch_up(page, app, shots):
     """A picture and a film of a page: cropped, drawn on, copied and kept beside the original."""
     import base64
@@ -1568,7 +1692,7 @@ def touch_up(page, app, shots):
     assert "500 × 250" in status.inner_text(), status.inner_text()
     tool = lambda name: page.locator(f'#dialog button[aria-label^="{name}"]').click()
     for name in ("Crop", "Pen", "Highlighter", "Arrow", "Line", "Rectangle", "Ellipse", "Text"):
-        assert page.locator(f'#dialog .seg button[aria-label^="{name}"] svg').evaluate("n => n.children.length && n.getBBox().width > 4"), name
+        until(lambda: page.locator(f'#dialog .seg button[aria-label^="{name}"] svg').evaluate("n => n.children.length && n.getBBox().width > 4"), "the icon of " + name)
     page.locator('#dialog .dot[title="Colour #ffee00"]').click()
     for name, at in (("Rectangle", (250, 130, 330, 200)), ("Arrow", (600, 300, 420, 180)), ("Ellipse", (500, 150, 650, 250)), ("Pen", (220, 300, 320, 320)), ("Highlighter", (450, 320, 650, 320))):
         tool(name)
@@ -1667,11 +1791,17 @@ def touch_up(page, app, shots):
         page.mouse.down()
         page.mouse.move(x + dx / 2, y + dy / 2)
         page.mouse.move(x + dx, y + dy)
-        until(lambda: page.locator(".livecrop .cut").count() == 1, "the picture is trimmed as the line moves")
+        try:
+            until(lambda: page.locator(".livecrop .cut").count() == 1, "the picture is trimmed as the line moves")
+        except AssertionError:
+            raise AssertionError(str((side, g, page.evaluate("([x, y]) => [document.elementFromPoint(x, y)?.outerHTML.slice(0, 200), trimming, $('say').textContent]", [x, y]))))
         if shots and name:
             page.screenshot(path=shots[0].replace(".png", name))
         page.mouse.up()
         until(lambda: page.locator(".livecrop").count() == 0 and lines_.count() == 4, "the new picture, still chosen: " + str(size()), 12)
+        moved = page.evaluate("""async () => { const out = []; for (let k = 0; k < 45; k++) { const r = document.querySelector('.picedges')?.getBoundingClientRect(); const v = r ? Math.round(r.top) : null; if (!out.length || out.at(-1)[1] !== v) out.push([k, v]); await new Promise(requestAnimationFrame); } return out; }""")
+        assert len(moved) == 1, "the page stays where it is after a trim: " + str((side, moved))
+    copy_icon(page, img, shots)
     r = img.bounding_box()
     trim("e", -r["width"] / 4, 0, "-trim.png")
     assert size()[1:] == [300, 100], size()
@@ -1704,6 +1834,15 @@ def touch_up(page, app, shots):
     page.mouse.dblclick(r["x"] + 30, y + 30)
     page.keyboard.type("Last")
     assert page.evaluate("document.querySelector('#doc .body').lastElementChild.textContent") == "Last" and count() == n + 3
+    # Near the border of a window in the screenshot, a side of the crop snaps to it: by what the file says, or by what is seen.
+    snapped = page.evaluate("""async () => {
+        const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 900; c.height = 600; g.fillStyle = '#2a7d99'; g.fillRect(0, 0, 900, 600); g.fillStyle = '#333'; g.fillRect(203, 101, 400, 300); g.fillStyle = '#eee'; for (let k = 0; k < 9; k++) g.fillText('Some words in a window', 215, 130 + k * 20);
+        const blob = await new Promise(r => c.toBlob(r)), seen = await snapsOf(blob, c, 900, 600), raw = new Uint8Array(await blob.arrayBuffer()), text = new TextEncoder().encode('PineSpeak windows\\0[[50,60,700,500,15],[10,10,890,590,3]]'), part = new Uint8Array(12 + text.length), v = new DataView(part.buffer);
+        v.setUint32(0, text.length); v.setUint32(4, 0x74455874); part.set(text, 8);
+        const told = await snapsOf(new Blob([raw.slice(0, 33), part, raw.slice(33)]), c, 900, 600);
+        return {seen: seen.crop([197, 108, 596, 408], 'nesw', 12, 16), far: seen.crop([160, 60, 660, 460], 'nesw', 12, 16), told: told.crop([55, 66, 694, 505], 'nesw', 12, 16), one: told.crop([55, 66, 694, 505], 'n', 12, 16), at: told.windowAt(300, 300), none: seen.windowAt(300, 300)};
+    }""")
+    assert snapped == {"seen": [203, 101, 603, 401], "far": [160, 60, 660, 460], "told": [50, 60, 700, 500], "one": [55, 60, 694, 505], "at": [50, 60, 700, 500], "none": None}, snapped
     # Esc asks before it throws a crop away, and Cancel changes nothing.
     page.wait_for_timeout(300)
     img.dblclick()
@@ -2340,6 +2479,22 @@ def written_again(page, app, shots):
         page.screenshot(path=shots[0].replace(".png", "-variants.png"))
     names.nth(0).click()
     until(lambda: body.inner_text().strip() == spoken, "as spoken")
+    # The same versions are at the top of the robot's list, which stays open to go back and forth.
+    box = page.locator("#page").bounding_box()
+    page.mouse.move(box["x"] + box["width"] - 90, box["y"] + 40)
+    choose.click()
+    entry = lambda n: page.locator("#menu button").nth(n)
+    until(lambda: page.locator("#menu .mhead").count() == 2, "the versions at the top")
+    assert [entry(n).locator(".t").inner_text() for n in range(3)] == ["Original, as spoken", "Professional", "Presentation"]
+    entry(1).click()
+    until(lambda: "without delay" in body.inner_text() and page.locator("#menu").is_visible(), "the professional version, the list still open")
+    if shots:
+        page.wait_for_timeout(200)
+        page.screenshot(path=shots[0].replace(".png", "-versions.png"))
+    entry(0).click()
+    until(lambda: body.inner_text().strip() == spoken and page.locator("#menu").is_visible(), "and back to the original")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
     # Only the selected words, in the middle of a sentence.
     answers.append([{"kind": "paragraph", "text": "the DocBox menu <quickly>", "items": []}])
     page.evaluate("""() => { const w = document.createTreeWalker(document.querySelector('#doc .body'), 4), n = w.nextNode(), at = n.data.indexOf('the DocBox menu'); getSelection().setBaseAndExtent(n, at, n, at + 15); }""")
@@ -2372,7 +2527,8 @@ def written_again(page, app, shots):
     until(lambda: page.locator("#dialog").is_hidden(), "saved")
     choose.click()
     until(lambda: page.locator("#menu button", has_text="Pirate").count() == 1, "in the list")
-    assert page.locator("#menu button", has_text="Professional").count() == 0
+    listed = page.locator("#menu .t, #menu .mhead").all_inner_texts()
+    assert "Professional" not in listed[listed.index("Write it again as"):], listed
     page.keyboard.press("Escape")
     # The eye: on every tab at the same place, above the arrow, and for every page.
     places = set()
@@ -2482,6 +2638,8 @@ def main():
                 return
             if "--touch" in sys.argv:
                 said_once(page, app)
+                clock_rows(page, shots)
+                repeat_capture(page, shots)
                 into_the_document(page, app, shots)
                 what_others_hear(page, shots)
                 touch_up(page, app, shots)

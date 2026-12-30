@@ -305,6 +305,7 @@ def load_config() -> dict[str, Any]:
                     "screenshot",
                     "screenshot_then",
                     "speak_into_document",
+                    "screenshot_area",
                 ):
                     if key in saved and saved[key] not in (None, ""):
                         cfg[key] = saved[key]
@@ -1496,7 +1497,7 @@ class StandIn:
     PineSpeak's window program passes your microphone on to a virtual one, which Discord listens to, and swaps
     the sound during a recording. This keeps the choices, says when something is recorded, and hands out songs."""
 
-    STYLES = ("off", "wah", "brr", "robot", "melody", "chorus", "tinkle", "chord", "songs", "file", "silence")
+    STYLES = ("off", "wah", "brr", "robot", "melody", "chorus", "tinkle", "chord", "lofi", "hiphop", "dubstep", "songs", "file", "silence")
     SONGS = r"\\10.89.1.125\QuickSwap\PineBoxRecordings\Live Events"
     VIRTUAL = re.compile(r"steam streaming microphone|vb-audio|voicemeeter", re.I)
     KINDS = {".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac"}
@@ -1763,30 +1764,16 @@ class EveryProgram:
             log.warning("The microphone for every program could not be put back: %s", exc)
 
 
-def grab_screen() -> tuple[int, int, int, int, bytes]:
-    """The screen the mouse is on, as (left, top, width, height, rows of blue-green-red-unused)."""
+def _pixels(wide: int, high: int, draw: Any) -> bytes:
+    """What `draw` puts on an empty picture, as rows of blue-green-red-unused. It is given the picture and the screen."""
     w = ctypes.wintypes
     u32, g32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
-
-    class MonitorInfo(ctypes.Structure):
-        _fields_ = [("size", w.DWORD), ("all", w.RECT), ("work", w.RECT), ("flags", w.DWORD)]
-
-    _whole_pixels(u32)
-    u32.MonitorFromPoint.argtypes, u32.MonitorFromPoint.restype = [w.POINT, w.DWORD], ctypes.c_void_p
-    u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MonitorInfo)]
     u32.GetDC.argtypes, u32.GetDC.restype, u32.ReleaseDC.argtypes = [w.HWND], w.HDC, [w.HWND, w.HDC]
     g32.CreateCompatibleDC.argtypes, g32.CreateCompatibleDC.restype = [w.HDC], w.HDC
     g32.CreateDIBSection.argtypes = [w.HDC, ctypes.c_void_p, w.UINT, ctypes.POINTER(ctypes.c_void_p), w.HANDLE, w.DWORD]
     g32.CreateDIBSection.restype = w.HBITMAP
     g32.SelectObject.argtypes, g32.SelectObject.restype = [w.HDC, w.HGDIOBJ], w.HGDIOBJ
     g32.DeleteObject.argtypes, g32.DeleteDC.argtypes = [w.HGDIOBJ], [w.HDC]
-    g32.BitBlt.argtypes = [w.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.HDC, ctypes.c_int, ctypes.c_int, w.DWORD]
-    at, info = w.POINT(), MonitorInfo(size=ctypes.sizeof(MonitorInfo))
-    u32.GetCursorPos(ctypes.byref(at))
-    if not u32.GetMonitorInfoW(u32.MonitorFromPoint(at, 2), ctypes.byref(info)):
-        raise OSError("no screen")
-    r = info.all
-    wide, high = r.right - r.left, r.bottom - r.top
     head = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, wide, -high, 1, 32, 0, 0, 0, 0, 0, 0), 40)
     screen, bits = u32.GetDC(None), ctypes.c_void_p()
     memory = g32.CreateCompatibleDC(screen)
@@ -1795,8 +1782,8 @@ def grab_screen() -> tuple[int, int, int, int, bytes]:
         if not bitmap:
             raise OSError("no room for the picture")
         before = g32.SelectObject(memory, bitmap)
-        done = g32.BitBlt(memory, 0, 0, wide, high, screen, r.left, r.top, 0x40CC0020)  # with see-through windows
-        ctypes.WinDLL("gdi32").GdiFlush()
+        done = draw(memory, screen)
+        g32.GdiFlush()
         raw = ctypes.string_at(bits, wide * high * 4) if done else b""
         g32.SelectObject(memory, before)
     finally:
@@ -1806,7 +1793,164 @@ def grab_screen() -> tuple[int, int, int, int, bytes]:
         u32.ReleaseDC(None, screen)
     if not raw:
         raise OSError("the screen could not be read")
-    return r.left, r.top, wide, high, raw
+    return raw
+
+
+def grab_region(left: int, top: int, wide: int, high: int) -> tuple[int, int, int, int, bytes]:
+    w, g32 = ctypes.wintypes, ctypes.WinDLL("gdi32")
+    _whole_pixels(ctypes.WinDLL("user32"))
+    g32.BitBlt.argtypes = [w.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.HDC, ctypes.c_int, ctypes.c_int, w.DWORD]
+    # with see-through windows
+    return left, top, wide, high, _pixels(wide, high, lambda memory, screen: g32.BitBlt(memory, 0, 0, wide, high, screen, left, top, 0x40CC0020))
+
+
+def grab_screen() -> tuple[int, int, int, int, bytes]:
+    """The screen the mouse is on, as (left, top, width, height, rows of blue-green-red-unused)."""
+    w, u32 = ctypes.wintypes, ctypes.WinDLL("user32")
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("all", w.RECT), ("work", w.RECT), ("flags", w.DWORD)]
+
+    _whole_pixels(u32)
+    u32.MonitorFromPoint.argtypes, u32.MonitorFromPoint.restype = [w.POINT, w.DWORD], ctypes.c_void_p
+    u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MonitorInfo)]
+    at, info = w.POINT(), MonitorInfo(size=ctypes.sizeof(MonitorInfo))
+    u32.GetCursorPos(ctypes.byref(at))
+    if not u32.GetMonitorInfoW(u32.MonitorFromPoint(at, 2), ctypes.byref(info)):
+        raise OSError("no screen")
+    r = info.all
+    return grab_region(r.left, r.top, r.right - r.left, r.bottom - r.top)
+
+
+_NAMES: dict[str, str] = {}
+
+
+def program_name(path: str) -> str:
+    """What a program calls itself, such as "Visual Studio Code" for Code.exe."""
+    if path not in _NAMES:
+        name = Path(path).stem
+        try:
+            ver = ctypes.WinDLL("version")
+            size = ver.GetFileVersionInfoSizeW(ctypes.c_wchar_p(path), None)
+            data, at, n = ctypes.create_string_buffer(size or 1), ctypes.c_void_p(), ctypes.c_uint()
+            if size and ver.GetFileVersionInfoW(ctypes.c_wchar_p(path), 0, size, data):
+                if ver.VerQueryValueW(data, ctypes.c_wchar_p("\\VarFileInfo\\Translation"), ctypes.byref(at), ctypes.byref(n)) and n.value >= 4:
+                    lang, page = struct.unpack("<HH", ctypes.string_at(at, 4))
+                    if ver.VerQueryValueW(data, ctypes.c_wchar_p(f"\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription"), ctypes.byref(at), ctypes.byref(n)) and n.value > 1:
+                        name = ctypes.wstring_at(at).strip()[:80] or name
+        except (OSError, ValueError, struct.error):
+            pass
+        _NAMES[path] = name
+    return _NAMES[path]
+
+
+def open_windows() -> list[dict[str, Any]]:
+    """The windows that can be seen, the front one first, in real pixels and without their invisible borders."""
+    w, u32, dwm = ctypes.wintypes, ctypes.WinDLL("user32"), ctypes.WinDLL("dwmapi")
+    _whole_pixels(u32)
+    proc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    u32.EnumWindows.argtypes = [proc, w.LPARAM]
+    for name in ("IsWindowVisible", "IsIconic"):
+        getattr(u32, name).argtypes = [w.HWND]
+    u32.GetWindowLongW.argtypes, u32.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.c_int], [w.HWND, ctypes.c_void_p]
+    u32.GetWindowTextW.argtypes = u32.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+    dwm.DwmGetWindowAttribute.argtypes = [w.HWND, w.DWORD, ctypes.c_void_p, w.DWORD]
+    found: list[dict[str, Any]] = []
+
+    def each(hwnd: Any, _more: int) -> bool:
+        hidden, r, pid, title, kind = ctypes.c_int(), w.RECT(), w.DWORD(), ctypes.create_unicode_buffer(300), ctypes.create_unicode_buffer(80)
+        if not u32.IsWindowVisible(hwnd) or u32.IsIconic(hwnd) or u32.GetWindowLongW(hwnd, -20) & 0xA0 or not u32.GetWindowTextW(hwnd, title, 300):
+            return True  # hidden, minimized, a tool window, or one the mouse goes through
+        dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(hidden), 4)
+        u32.GetClassNameW(hwnd, kind, 80)
+        if hidden.value or kind.value in ("Progman", "WorkerW") or dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)):
+            return True
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        path = Win32Bridge._program(pid.value, True)
+        mine = Path(path).stem.lower() == "pinespeak" and not (title.value.startswith("PineNote") and title.value != "PineNote entries")
+        if r.right - r.left >= 80 and r.bottom - r.top >= 60 and not mine:
+            found.append({"hwnd": int(hwnd), "path": path, "title": title.value, "left": r.left, "top": r.top, "width": r.right - r.left, "height": r.bottom - r.top})
+        return True
+    u32.EnumWindows(proc(each), 0)
+    return visible_sides(found[:80])
+
+
+def visible_sides(windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Which sides (left, top, right, bottom) of each window are not wholly behind the ones before it."""
+    for n, one in enumerate(windows):
+        l, t, r, b = one["left"], one["top"], one["left"] + one["width"] - 1, one["top"] + one["height"] - 1
+        along = lambda a, z: [a + (z - a) * k / 24 for k in range(1, 24)]
+        free = lambda points: any(not any(o["left"] <= x < o["left"] + o["width"] and o["top"] <= y < o["top"] + o["height"] for o in windows[:n]) for x, y in points)
+        one["sides"] = [free([(l, y) for y in along(t, b)]), free([(x, t) for x in along(l, r)]), free([(r, y) for y in along(t, b)]), free([(x, b) for x in along(l, r)])]
+    return windows
+
+
+def window_borders(left: int, top: int, wide: int, high: int) -> list[list[int]]:
+    """Where windows lie in a screenshot, as [left, top, right, bottom, sides that are seen], for a crop to snap to. No names."""
+    out = []
+    for o in open_windows():
+        l, t = o["left"] - left, o["top"] - top
+        r, b = l + o["width"], t + o["height"]
+        if any(o["sides"]) and r > 0 and b > 0 and l < wide and t < high:
+            out.append([l, t, r, b, sum(1 << k for k, s in enumerate(o["sides"]) if s)])
+    return out[:40]
+
+
+def find_window(area: dict[str, Any], windows: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """The window a capture is locked on to. When it was closed, the largest one of the same program."""
+    windows = open_windows() if windows is None else windows
+    same = [o for o in windows if o["path"].lower() == str(area.get("path") or "").lower()]
+    exact = next((o for o in same if o["hwnd"] == area.get("hwnd")), None)
+    if exact or not same:
+        return exact
+    if minimized(area.get("hwnd"), str(area.get("path") or "")):
+        return None
+    return max(same, key=lambda o: (o["title"] == area.get("title"), o["width"] * o["height"]))
+
+
+def minimized(hwnd: Any, path: str) -> bool:
+    w, u32 = ctypes.wintypes, ctypes.WinDLL("user32")
+    u32.IsWindow.argtypes = u32.IsIconic.argtypes = [w.HWND]
+    u32.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.c_void_p]
+    pid = w.DWORD()
+    if not isinstance(hwnd, int) or not u32.IsWindow(hwnd) or not u32.IsIconic(hwnd):
+        return False
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return Win32Bridge._program(pid.value, True).lower() == path.lower()
+
+
+def grab_window(one: dict[str, Any]) -> tuple[int, int, int, int, bytes]:
+    """Only this window, also where others lie over it."""
+    w, u32 = ctypes.wintypes, ctypes.WinDLL("user32")
+    _whole_pixels(u32)
+    u32.GetWindowRect.argtypes, u32.PrintWindow.argtypes = [w.HWND, ctypes.POINTER(w.RECT)], [w.HWND, w.HDC, w.UINT]
+    r, left, top, wide, high = w.RECT(), one["left"], one["top"], one["width"], one["height"]
+    if not u32.GetWindowRect(one["hwnd"], ctypes.byref(r)):
+        raise OSError("that window is gone")
+    row = (r.right - r.left) * 4
+    x, y = max(0, left - r.left), max(0, top - r.top)
+    wide, high = min(wide, r.right - r.left - x), min(high, r.bottom - r.top - y)
+    raw = _pixels(r.right - r.left, r.bottom - r.top, lambda memory, _screen: u32.PrintWindow(one["hwnd"], memory, 2))
+    raw = b"".join(raw[(y + n) * row + x * 4:(y + n) * row + (x + wide) * 4] for n in range(high))
+    if not any(raw[k::4096 + 4].strip(b"\0") for k in range(3)):  # a program that does not draw itself for others
+        return grab_region(left, top, wide, high)
+    return left, top, wide, high, raw
+
+
+def clean_area(asked: Any) -> dict[str, Any] | None:
+    """What a repeated capture is locked on to: a window by its number, or a region of the screens."""
+    if not isinstance(asked, dict):
+        return None
+    if asked.get("kind") == "region":
+        box = [asked.get(k) for k in ("left", "top", "width", "height")]
+        if all(isinstance(n, int) and not isinstance(n, bool) and abs(n) < 100000 for n in box) and 16 <= box[2] <= 20000 and 16 <= box[3] <= 20000:
+            return {"kind": "region", **dict(zip(("left", "top", "width", "height"), box))}
+    elif asked.get("kind") == "window" and isinstance(asked.get("hwnd"), int):
+        if asked.get("path"):  # kept from before
+            return {"kind": "window", "hwnd": asked["hwnd"], "path": str(asked["path"])[:1000], "title": str(asked.get("title") or "")[:300]}
+        one = next((o for o in open_windows() if o["hwnd"] == asked["hwnd"]), None)
+        return {"kind": "window", **{k: one[k] for k in ("hwnd", "path", "title")}} if one else None
+    return None
 
 
 def _whole_pixels(u32: Any) -> None:
@@ -1818,14 +1962,15 @@ def _whole_pixels(u32: Any) -> None:
         pass
 
 
-def screen_png(wide: int, high: int, raw: bytes) -> bytes:
+def screen_png(wide: int, high: int, raw: bytes, borders: list[list[int]] | None = None) -> bytes:
     rgb = bytearray(wide * high * 3)
     rgb[0::3], rgb[1::3], rgb[2::3] = raw[2::4], raw[1::4], raw[0::4]
     row = wide * 3
     lines = b"".join(b"\0" + rgb[y * row:(y + 1) * row] for y in range(high))
     part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0))
-            + part(b"IDAT", zlib.compress(lines, 4)) + part(b"IEND", b""))
+            + part(b"IDAT", zlib.compress(lines, 4))
+            + (part(b"tEXt", b"PineSpeak windows\0" + json.dumps(borders).encode()) if borders else b"") + part(b"IEND", b""))
 
 
 def png_as_dib(png: bytes) -> bytes:
@@ -1941,7 +2086,9 @@ class Snapshots:
     def __init__(self, on: bool, then: Any, ask: Any, upload: Any, show: Any, allowed: Any = lambda source: True) -> None:
         self.on, self.then = on, then if then in self.THEN else "paste"
         self.ask, self.upload, self.show, self.allowed = ask, upload, show, allowed
-        self.grab, self.flash, self.clip, self.paste = grab_screen, flash_screen, picture_to_clipboard, press_paste
+        self.area: dict[str, Any] | None = None  # what every picture is of; without it, the screen the mouse is on
+        self.borders = window_borders
+        self.grab, self.flash, self.clip, self.paste = self._grab, flash_screen, picture_to_clipboard, press_paste
         self.pause, self.settle = 1.5, 0.6
         self._holds: dict[str, float] = {}
         self._shots: list[Shot] = []
@@ -1966,6 +2113,24 @@ class Snapshots:
         with self._lock:
             return any(until > time.monotonic() for until in self._holds.values())
 
+    def _grab(self) -> tuple[int, int, int, int, bytes]:
+        area = self.area
+        if not area:
+            return grab_screen()
+        if area["kind"] == "region":
+            return grab_region(area["left"], area["top"], area["width"], area["height"])
+        one = find_window(area)
+        if one is None:  # never something else instead
+            raise OSError("the window it is locked on to is closed or minimized")
+        return grab_window(one)
+
+    def locked(self) -> dict[str, Any] | None:
+        area = self.area
+        if not area or area["kind"] == "region":
+            return area
+        one = find_window(area)
+        return {"kind": "window", "name": program_name(area["path"]), "lost": one is None}
+
     def _take(self, shot: Shot) -> None:
         try:
             left, top, wide, high, raw = self.grab()
@@ -1975,7 +2140,11 @@ class Snapshots:
             shot.ready.set()
             return
         threading.Thread(target=self.flash, args=(left, top, wide, high), daemon=True).start()
-        shot.png = screen_png(wide, high, raw)
+        try:
+            borders = self.borders(left, top, wide, high)
+        except Exception:
+            borders = []
+        shot.png = screen_png(wide, high, raw, borders)
         del raw
         shot.ready.set()
         try:
@@ -2500,6 +2669,7 @@ class PineLinkService:
             self._spoken, self._keep_screenshot, self._draw_on_screenshot,
             # A question to Nabu is not a prompt, and a dictation is for one computer.
             lambda source: source != "nabu" or self.nabu_mode == "dictation" and self._nabu_here)
+        self.snapshots.area = clean_area(config.get("screenshot_area")) if self.win32.is_win else None
         self.every_program = EveryProgram(self.stand_in, pinelink_data_dir() / "microphone-before.json")
         self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
                                     kind=lambda: StandInMicrophones(self.stand_in), partner=Together(self.stand_in, self.snapshots))
@@ -2937,6 +3107,12 @@ class PineLinkService:
         if body.get("screenshot_then") in Snapshots.THEN:
             save_config_values({"screenshot": True, "screenshot_then": body["screenshot_then"]})
             self.snapshots.then, self.snapshots.on = body["screenshot_then"], self.win32.is_win
+        if "area" in body:
+            area = clean_area(body["area"]) if body["area"] else None
+            if body["area"] and area is None:
+                raise ValueError("That window is no longer there")
+            self.snapshots.area = area
+            save_config_values({"screenshot_area": area})
         if isinstance(body.get("document"), bool):  # PineNote itself puts the words into the page the cursor is in
             save_config_values({"speak_into_document": body["document"]})
             self.config["speak_into_document"] = body["document"]
@@ -2948,7 +3124,7 @@ class PineLinkService:
         elif body.get("recording") is False:
             self.capture_mute.release("pinebox")
         return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled,
-                "screenshot": self.snapshots.on, "screenshot_then": self.snapshots.then,
+                "screenshot": self.snapshots.on, "screenshot_then": self.snapshots.then, "area": self.snapshots.locked() if self.win32.is_win else None,
                 "talkback": self.stand_in.settings["talkback"], "document": self.config.get("speak_into_document") is True, "supported": self.win32.is_win}
 
     def _spoken(self, asked: dict[str, Any]) -> dict[str, Any]:
@@ -3110,7 +3286,7 @@ class PineLinkService:
         finally:
             partial.unlink(missing_ok=True)
 
-    def copy_board_files(self, page_id: Any, only: Any = None) -> tuple[int, dict[str, Any]]:
+    def copy_board_files(self, page_id: Any, only: Any = None, some: Any = None) -> tuple[int, dict[str, Any]]:
         """Put a page's files on this PC's clipboard, ready to paste into a folder or program."""
         if not re.fullmatch(r"(?:recording|capture|note):[A-Za-z0-9_-]{1,80}", str(page_id or "")):
             return 422, {"detail": "Unknown page"}
@@ -3121,6 +3297,8 @@ class PineLinkService:
         chosen = next((i for i in items if i.get("id") == only), None)
         if only:  # one file, or the folder it stands for
             items = [i for i in items if i is chosen or chosen and chosen.get("top") and i.get("top") == chosen["top"]]
+        elif isinstance(some, list) and some:  # the pictures chosen on the page, in their order there
+            items = sorted((i for i in items if i.get("id") in some), key=lambda i: some.index(i.get("id")))
         home, got = pinelink_data_dir() / "board", {}
         for old in home.glob("*") if home.is_dir() else []:  # copies made for earlier pastes
             if re.fullmatch(r"[0-9a-f]{32}", old.name) and time.time() - old.stat().st_mtime > 2 * 86400:
@@ -4081,7 +4259,7 @@ def make_handler(service: PineLinkService):
                     return
                 if sub == "/local/copy" and method == "POST":
                     asked = self._read_json()
-                    status, answer = service.copy_board_files(asked.get("id"), asked.get("file"))
+                    status, answer = service.copy_board_files(asked.get("id"), asked.get("file"), asked.get("files"))
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
                 if (method == "POST" and sub == "/notebook/board") or (method == "GET" and re.fullmatch(r"/notebook/files/[0-9a-f]{32}", sub)):
@@ -4096,8 +4274,15 @@ def make_handler(service: PineLinkService):
                     return
                 if sub == "/local/mute":  # what goes quiet on this PC while the pendant or Nabu records; the same switches as in the bubble
                     asked = self._read_json() if method == "POST" else {}
-                    answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "talkback", "document") if k in asked})
+                    try:
+                        answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "talkback", "document", "area") if k in asked})
+                    except ValueError as exc:
+                        self._send_raw(409, json.dumps({"detail": str(exc)}).encode("utf-8"))
+                        return
                     self._send_raw(200, json.dumps(answer).encode("utf-8"))
+                    return
+                if sub == "/local/windows" and method == "GET":  # what a repeated capture can be locked on to
+                    self._send_raw(200, json.dumps({"items": [{**{k: o[k] for k in ("hwnd", "left", "top", "width", "height", "sides")}, "name": program_name(o["path"])} for o in open_windows()]}).encode("utf-8"))
                     return
                 if sub == "/local/widgets" and method == "GET":  # other small windows on the desktop, for making PineSpeak's as large
                     self._send_raw(200, json.dumps({"items": small_windows()}).encode("utf-8"))
