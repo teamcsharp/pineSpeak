@@ -1237,6 +1237,24 @@ def reminders_and_clipboard(page, app, shots):
         page.screenshot(path=shots[0].replace(".png", "-where.png"))
     page.locator("#unfind").click()
     until(lambda: page.locator("#rows .row").count() == everything and page.locator("#unfind").is_hidden(), "the whole list")
+    # The same for each part of the date and time, and for the icon of the device.
+    page.set_viewport_size({"width": 1630, "height": 900})
+    until(lambda: page.locator("#doc .said-at").is_visible(), "the date, which a narrow window folds away")
+    told, asked = page.locator("#doc .said-at").text_content().split(), page.evaluate("dayName(items.get(order[0]).day, true) + ' ' + time(items.get(order[0]).spoken_at)").split()
+    assert told == asked, (told, asked)
+    rows = page.evaluate("[...document.querySelectorAll('#doc .said-at .find')].map(b => Math.round(b.getBoundingClientRect().top))")
+    assert len(rows) == 6 and len(set(rows)) == 1, rows  # all of it on one line
+    wanted = page.evaluate("""async () => { const o = items.get(order[0]), all = (await api('/notebook/pages?limit=2000')).items, h = i => new Date(i.spoken_at * 1000).getHours(), w = i => new Date(i.day + 'T12:00').getDay();
+        return {weekday: all.filter(i => w(i) === w(o)).length, month: all.filter(i => i.day.slice(0, 7) === o.day.slice(0, 7)).length, day: all.filter(i => i.day === o.day).length,
+                year: all.filter(i => i.day.slice(0, 4) === o.day.slice(0, 4)).length, hour: all.filter(i => i.day === o.day && h(i) === h(o)).length,
+                half: all.filter(i => i.spoken_at > Date.now() / 1000 - 43200).length, device: all.filter(i => i.source === o.source).length}; }""")
+    for part, count in wanted.items():
+        page.locator(f"#doc .meta .by-{part}").click()
+        until(lambda: page.locator("#asked").inner_text() == page.locator(f"#doc .meta .by-{part}").get_attribute("aria-label"), "the list for the " + part)
+        until(lambda: page.evaluate("listed.length") == count, f"{count} for the {part}")
+    page.locator("#unfind").click()
+    until(lambda: page.locator("#rows .row").count() == everything and page.locator("#unfind").is_hidden(), "the whole list")
+    page.set_viewport_size({"width": 1400, "height": 860})
     # A title that is cut short scrolls after two seconds, and goes on with the rest.
     row = page.locator("#rows .row", has_text="filament")
     row.hover()

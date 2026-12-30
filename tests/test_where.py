@@ -138,3 +138,28 @@ def test_the_list_can_show_every_tag(tmp_path):
         assert ids("*pc:DESK") == ids("*program:Discord") == ids("*source:clip") == set()
         for p in found["programs"]:
             assert len(ids("*program:" + p["name"])) == p["count"]
+
+
+def test_the_list_answers_by_device_date_and_time(tmp_path):
+    import time
+    from datetime import datetime
+
+    from pinespeak import archive
+    from pinespeak.store import Store
+    store, now = Store(tmp_path / "db"), time.time()
+    at = datetime(2026, 12, 30, 15, 11).timestamp()  # a Wednesday
+    for name, source, when in (("a", "clip", at), ("b", "nabu", at + 1800), ("c", "watch", at + 3600), ("d", "nabu", at - 7 * 86400),
+                               ("e", "clip", at - 40 * 86400), ("f", "clip", at - 365 * 86400), ("g", "nabu", now - 3600)):
+        store.save_capture(name, source, [(name, "words number " + name)], started_at=when)
+
+    def ask(q):
+        with store.connection() as db:
+            found = {i["id"][-1] for i in archive.listing(db, q=q)["items"]}
+            assert sum(d["count"] for d in archive.days(db, q=q)["items"]) == len(found)
+        return found - ({"g"} if "last" not in q else set())  # it moves with the clock
+    assert ask('time:"2026-12-30 15"') == {"a", "b"} and ask('date:"2026-12-30"') == {"a", "b", "c"}
+    assert ask('date:"2026-12"') == {"a", "b", "c", "d"} and ask('date:"2025"') == {"f"}
+    assert ask('date:"Wednesday"') >= {"a", "b", "c", "d"} and "e" not in ask('date:"wednesday"')
+    assert ask('device:"Pendant"') == {"a", "c", "e", "f"} and ask('device:"Nabu" date:"2026-12-30"') == {"b"}
+    assert "g" in ask('time:"last 12 hours"') and "f" not in ask('time:"last 12 hours"')
+    assert ask('date:"someday"') == set() and ask('date:"2026-12" number c') == {"c"}

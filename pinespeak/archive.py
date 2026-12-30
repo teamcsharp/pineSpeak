@@ -267,6 +267,29 @@ def follows(db, spoken_at):
 _WENT = re.compile(r'(?<!\S)(program|project|tab|pc):"((?:[^"\\]|\\.)*)"', re.I)
 
 
+# When and into what it was said: device:"Pendant" date:"Wednesday" date:"2026-12" time:"2026-12-30 15" time:"last 12 hours"
+_WHEN = re.compile(r'(?<!\S)(device|date|time):"([^"\\]*)"', re.I)
+_HEARD = {"pendant": ("clip", "watch"), "watch mode": ("watch",), "nabu": ("nabu",), "live link": ("live_link",), "quick clipboard": ("quick_clipboard",),
+          "pinevoice": ("pinevoice",), "pine box": ("pinebox",)}
+_WEEK = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
+
+
+def _when(part, said):
+    """(clause, arguments) for one of these; something it does not know finds nothing."""
+    said = " ".join(said.casefold().split())
+    if part == "device" and said in _HEARD:
+        return "prompts.source IN (" + ",".join("?" * len(_HEARD[said])) + ")", list(_HEARD[said])
+    if part == "date" and said in _WEEK:
+        return f"CAST(strftime('%w',{DAY}) AS INTEGER)=?", [_WEEK.index(said)]
+    if part == "date" and re.fullmatch(r"\d{4}(-\d\d){0,2}", said):
+        return f"substr({DAY},1,?)=?", [len(said), said]
+    if part == "time" and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d", said):
+        return f"{DAY}||strftime(' %H',spoken_at,'unixepoch','localtime')=?", [said]
+    if part == "time" and (hours := re.fullmatch(r"last (\d{1,4}) hours?", said)):
+        return "spoken_at>=?", [time.time() - int(hours[1]) * 3600]
+    return "0", []
+
+
 def _went(part, app, pc, source, logged_at, board, delivered):
     if part in ("project", "product") and not app:
         return None
@@ -302,6 +325,7 @@ _TAGGED = re.compile(r"\*(program|project|pc|source):(.+)", re.S)
 
 def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False):
     went = lambda part: f"went('{part}',{_APP},{_PC},prompts.source,prompts.logged_at,prompts.board,{_HOW})"
+    whole, q = q, _WHEN.sub(" ", q)  # a day or a device is a list like any other, only words are a search
     in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
     clauses += {"ideas": ["idea=1"], "reminders": ["reminder=1"], "projects": [in_project], "commands": ["run.id IS NOT NULL"],
@@ -315,6 +339,10 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
     # What was sent to the radio station is no prompt: it has its place under Commands.
     if not failures and not q.strip() and not book and view in ("all", "projects"):
         clauses.append("(run.id IS NULL OR run.state='late' OR run.target NOT IN (" + ",".join(f"'{t}'" for t in ON_AIR) + "))")
+    for m in _WHEN.finditer(whole):
+        clause, more = _when(m[1].lower(), m[2])
+        clauses.append(clause)
+        args += more
     for m in _WENT.finditer(q):
         part, name = m[1].lower(), re.sub(r"\\(.)", r"\1", m[2]).strip()
         clause = went(part) + "=?"
