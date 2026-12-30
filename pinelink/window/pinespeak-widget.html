@@ -9,19 +9,17 @@ body[data-mood=listening] #box{border-color:#7cf2ae;box-shadow:0 5px 18px #0008,
 body[data-mood=pause] #box,body[data-mood=transcribing] #box{border-color:#e4ce9a;box-shadow:0 5px 18px #0008,0 0 20px #e4ce9a77}
 body[data-mood=away] #box{border-color:#6b4a45}
 body.drop #box{border-color:#d9ffe9;box-shadow:0 5px 18px #0008,0 0 30px #7cf2aecc;transform:translate(-50%,-50%) scale(1.07)}
-/* An update waits: the border grows into a ring that beats, and grows further under the mouse. */
+/* An update waits, or is being made: with the mouse on the widget the border grows into a ring that beats, and grows further under the mouse. */
 #ring{position:absolute;left:var(--x,50%);top:var(--y,50%);--t:0px;width:calc(var(--s,104px) + 2*var(--t));height:calc(var(--s,104px) + 2*var(--t));border-radius:calc(var(--s,104px)*.24 + var(--t));transform:translate(-50%,-50%);background:linear-gradient(160deg,#f2574b,#b8261f);box-shadow:0 0 0 1px #5c1310,inset 0 1px 0 #ffffff40;opacity:0;pointer-events:none;transition:width .2s cubic-bezier(.3,1.5,.5,1),height .2s cubic-bezier(.3,1.5,.5,1),border-radius .2s,opacity .3s}
-body:is(.due,.renewing) #ring{--t:var(--thin,12px);opacity:1;animation:beat 2.4s ease-in-out infinite}body.due.ring #ring{--t:var(--wide,20px);animation:none;background:linear-gradient(160deg,#ff7d70,#d8332a);box-shadow:0 0 0 1px #5c1310,inset 0 1px 0 #ffffff59,0 0 22px #ff5a4eaa}
+body.hover:is(.due,.renewing) #ring{--t:var(--thin,12px);opacity:1;animation:beat 2.4s ease-in-out infinite}body.due.ring #ring{--t:var(--wide,20px);animation:none;background:linear-gradient(160deg,#ff7d70,#d8332a);box-shadow:0 0 0 1px #5c1310,inset 0 1px 0 #ffffff59,0 0 22px #ff5a4eaa}
 body.renewing #ring{background:linear-gradient(160deg,#f0dcae,#b8965a);animation-duration:1.1s}body.sizing #ring{opacity:0;animation:none}body.due #box{border-color:#7d211c}
 @keyframes beat{0%,100%{transform:translate(-50%,-50%) scale(1);filter:brightness(.92)}50%{transform:translate(-50%,-50%) scale(1.045);filter:brightness(1.22)}}@media(prefers-reduced-motion:reduce){#ring{animation:none!important}}
 canvas{position:absolute;left:var(--x,50%);top:var(--y,50%);width:var(--w,198px);height:var(--w,198px);transform:translate(-50%,-50%);pointer-events:none}
-#grips{position:absolute;left:var(--x,50%);top:var(--y,50%);width:calc(var(--s,104px) + 6px);height:calc(var(--s,104px) + 6px);transform:translate(-50%,-50%);pointer-events:none;opacity:0;transition:opacity .15s}body:is(.hover,.sizing) #grips{opacity:1}body.ring #grips{opacity:0}
-#grips i{position:absolute;width:13px;height:13px;border:2px solid #7cf2ae}#grips i:nth-child(1){left:0;top:0;border-width:2px 0 0 2px;border-top-left-radius:7px}#grips i:nth-child(2){right:0;top:0;border-width:2px 2px 0 0;border-top-right-radius:7px}#grips i:nth-child(3){right:0;bottom:0;border-width:0 2px 2px 0;border-bottom-right-radius:7px}#grips i:nth-child(4){left:0;bottom:0;border-width:0 0 2px 2px;border-bottom-left-radius:7px}
 body.sizing #box,body.sizing canvas{transition:none}
 /* The window that takes the mouse shows nothing itself; one step above invisible, so that every point of it counts. */
 body.hand{background:#00000003}body.hand>*{display:none}
-#say{position:absolute;left:var(--x,50%);top:calc(var(--y,50%) + var(--s,104px)/2 + 18px);transform:translateX(-50%);width:186px;text-align:center;font:600 11px/14px "Segoe UI",sans-serif;color:#e9f1eb;text-shadow:0 1px 3px #000,0 0 6px #000,0 0 2px #000;pointer-events:none;opacity:0;transition:opacity .3s}#say.on{opacity:1}body:is(.due,.renewing) #say{top:calc(var(--y,50%) + var(--s,104px)/2 + max(18px,var(--wide,20px) + 6px))}
-</style></head><body><div id="ring"></div><div id="box" role="button" aria-label="PineSpeak"></div><canvas id="c"></canvas><div id="grips"><i></i><i></i><i></i><i></i></div><div id="say"></div>
+#say{position:absolute;left:var(--x,50%);top:calc(var(--y,50%) + var(--s,104px)/2 + 18px);transform:translateX(-50%);width:186px;text-align:center;font:600 11px/14px "Segoe UI",sans-serif;color:#e9f1eb;text-shadow:0 1px 3px #000,0 0 6px #000,0 0 2px #000;pointer-events:none;opacity:0;transition:opacity .3s}#say.on{opacity:1}body.hover:is(.due,.renewing) #say{top:calc(var(--y,50%) + var(--s,104px)/2 + max(18px,var(--wide,20px) + 6px))}
+</style></head><body><div id="ring"></div><div id="box" role="button" aria-label="PineSpeak"></div><canvas id="c"></canvas><div id="say"></div>
 <script>
 // Two windows show this page. The hand is exactly as large as the box, takes the mouse and what is dropped, and draws
 // nothing, so a click is taken at once whatever the picture is doing. The picture lets every click through.
@@ -34,9 +32,12 @@ if(HAND){document.body.className='hand';
  // Between the rounded edge of the box and the outer edge of the ring.
  const atRing=e=>{if(!wide)return false;const s=innerWidth-2*past,r=s*.24,x=Math.abs(e.clientX-innerWidth/2)-(s/2-r),y=Math.abs(e.clientY-innerHeight/2)-(s/2-r),d=Math.hypot(Math.max(x,0),Math.max(y,0))+Math.min(Math.max(x,y),0)-r;return d>0&&d<=wide+2;};
  // The corners of the box are round: all of each curve counts, not only the empty tip beside it.
- const corner=e=>{if(atRing(e))return null;const n=past+(innerWidth-2*past)*.3,x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';return x&&y?y+x:null;};
+ const corner=e=>{if(atRing(e))return null;const n=past+(innerWidth-2*past)*.3,x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';if(x&&y)return y+x;
+  // Along the edges too: the corner nearest to the mouse goes along.
+  const m=past+Math.max(6,(innerWidth-2*past)*.08),l=e.clientX<m,r=e.clientX>innerWidth-m,t=e.clientY<m,b=e.clientY>innerHeight-m;return l||r||t||b?(t||!b&&e.clientY<innerHeight/2?'n':'s')+(l||!r&&e.clientX<innerWidth/2?'w':'e'):null;};
+ const arrow=(e,c)=>{const n=past+(innerWidth-2*past)*.3,x=e.clientX<n||e.clientX>innerWidth-n,y=e.clientY<n||e.clientY>innerHeight-n;return x&&y?c==='nw'||c==='se'?'nwse-resize':'nesw-resize':x?'ew-resize':'ns-resize';};
  const over=on=>{clearTimeout(rest);if(on!==at||on&&Date.now()-told>1000){told=Date.now();orb.over(at=on);}if(on)rest=setTimeout(()=>{if(!down){orb.over(at=false);ring(false);}},15000);};  // F5 belongs to the widget only while the mouse is really used here
- addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);ring(atRing(e));root.style.cursor=onRing?'pointer':c?(c==='nw'||c==='se'?'nwse-resize':'nesw-resize'):'default';}});
+ addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);ring(atRing(e));root.style.cursor=onRing?'pointer':c?arrow(e,c):'default';}});
  root.addEventListener('mouseleave',()=>{if(!down){over(false);ring(false);}});
  addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),ring:atRing(e),far:0,moving:false};root.setPointerCapture(e.pointerId);orb.down(true);});
  addEventListener('pointermove',e=>{if(!down)return;down.far=Math.max(down.far,Math.hypot(e.screenX-down.x,e.screenY-down.y));if(!down.moving&&down.far>(down.corner?3:7)){down.moving=true;orb.down(false);const by=[e.screenX-down.x,e.screenY-down.y];down.corner?orb.size(down.corner,...by):orb.drag(true,...by);}});

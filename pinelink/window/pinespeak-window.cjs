@@ -126,10 +126,10 @@ function showWidget() {
 }
 // Where the hand lies: the box in the middle of the picture's window.
 function grip(b = widget.getBounds()) { return {x: Math.round(b.x + (b.width - state.size) / 2), y: Math.round(b.y + (b.height - state.size) / 2), width: state.size, height: state.size}; }
-// The hand reaches a little past the box, so the marks at its corners can be taken hold of as well.
-// While an update waits it reaches as far as the red ring round the box, which can be clicked.
+// The hand reaches a little past the box, so its edges and corners are easy to take hold of.
+// While an update waits and the mouse is on the widget, it reaches as far as the red ring round the box, which can be clicked.
 const ringOf = s => ({thin: Math.max(10, Math.round(s * .12)), wide: Math.max(16, Math.round(s * .2))});
-const past = () => due && !renewing ? ringOf(state.size).wide + 2 : 8;
+const past = () => due && !renewing && hovered ? ringOf(state.size).wide + 2 : 8;
 function palm(b) { const g = grip(b), p = past(); return {x: g.x - p, y: g.y - p, width: g.width + 2 * p, height: g.height + 2 * p}; }
 function put(b) { if (!widget || widget.isDestroyed()) return; widget.setBounds(b); if (hand && !hand.isDestroyed()) hand.setBounds(palm(b)); }
 // These act on the first click even when a second one could follow: they can be taken back, or do no harm.
@@ -137,7 +137,7 @@ const QUICK = new Set(['casual', 'none', 'notebook', 'document', 'sync']);
 let doubleClick = 500;  // as set in Windows; some people need more time than others
 if (process.platform === 'win32') require('node:child_process').execFile('reg', ['query', 'HKCU\\Control Panel\\Mouse', '/v', 'DoubleClickSpeed'], {windowsHide: true}, (e, out) => { const n = Number(/REG_SZ\s+(\d+)/.exec(out || '')?.[1]); if (n) { doubleClick = Math.min(1500, Math.max(200, n)); setup(); } });
 const setup = () => {
-  const s = {size: state.size, past: past(), ring: due && !renewing, ...ringOf(state.size), wait: doubleClick, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
+  const s = {size: state.size, past: past(), ring: due && !renewing && hovered, ...ringOf(state.size), wait: doubleClick, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
   for (const w of [widget, hand]) if (w && !w.isDestroyed()) w.webContents.send('setup', s);
 };
 let fetched = 0, keyed = false, onIt = null;
@@ -154,6 +154,7 @@ function listen(on) {
 }
 const look = l => { if (widget && !widget.isDestroyed()) widget.webContents.send('look', l); };
 function over(on) {
+  if (on !== hovered) ring({hovered: on});
   look({hover: on}); listen(on);
   if (on) { makePanel(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } }
 }
@@ -358,14 +359,14 @@ function openPanel() {
 }
 
 // ---- the red ring: something newer is there than what runs. Clicked, it does what F5 does.
-let due = false, renewing = false, queued = false, lookedAt = 0;
+let due = false, renewing = false, hovered = false, queued = false, lookedAt = 0;
 // This program may have been replaced on the disk while it goes on running.
 const MINE = ['pinespeak-window.cjs', 'pinespeak-widget.html', 'pinespeak-widget-preload.cjs', 'pinespeak-voice.html', 'pinespeak-menu.html'];
 const mine = () => MINE.map(f => { try { return fs.readFileSync(path.join(__dirname, f), 'latin1'); } catch { return ''; } }).join('\0');
 const started = mine();
 const speaking = () => ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
 function ring(change) {
-  const was = past(); ({due, renewing} = {due, renewing, ...change});
+  const was = past(); ({due, renewing, hovered} = {due, renewing, hovered, ...change});
   if (!widget || widget.isDestroyed()) return;
   if (was !== past() && hand && !hand.isDestroyed() && !sizing) hand.setBounds(palm());
   if (!sizing) setup();
@@ -377,7 +378,7 @@ async function lookForUpdate() {
   try { found = (await ask('/local/update')).waiting === true; } catch { if (due) return; }  // PineLink is older, or away
   try { replaced = mine(); } catch {}
   found ||= replaced !== started;
-  if (found !== due && !renewing) { ring({due: found}); if (found) note('An update is ready. Click the ring'); }
+  if (found !== due && !renewing) { ring({due: found}); if (found) note('An update is ready'); }
 }
 ipcMain.on('orb:renew', e => {
   if (!from(e, hand) || !due || renewing) return;

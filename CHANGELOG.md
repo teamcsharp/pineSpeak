@@ -10,7 +10,7 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 Talkback plays the sound that replaces your voice on this computer too. Words dictated while PineNote's list is in front no longer appear twice.
 
-When an update waits, the desktop widget has a red ring that beats. A click on it rebuilds and restarts PineSpeak.
+When an update waits, the tree on the desktop widget turns red, and with the mouse on it a red ring appears. A click on the ring rebuilds and restarts PineSpeak. Any edge or corner of the widget resizes it, without marks.
 
 The clock beside a page keeps its rows in order when a page has no icons. The robot's list starts with the versions of the page. A copy icon appears in the corner of whatever is selected, and several pictures can be chosen. Three beats build up with your voice, and music fades out gently at the end of a recording.
 
