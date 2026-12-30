@@ -883,6 +883,69 @@ def transitions(page, app, shots):
     page.keyboard.press("Escape")
     until(lambda: page.locator(".engine .wpick").count() == 0, "let go")
     assert page.locator("#dialog[open]").count() == 1
+    # Shift picks several, an arrow is dragged along its line only, and what is in the way goes above or below.
+    page.click(".engine .wtold >> text=Put everything back")
+    part = {"month": ".wword.over", "time": ".clock", "line": ".wbar", "day": ".in > .wword:not(.over)", "spoken": ".wcount >> nth=0", "words": ".wcount >> nth=1"}
+    where = lambda name: page.locator(".engine .wstage .when " + part[name]).bounding_box()  # noqa: E731
+    apart = lambda p, q: p["y"] + p["height"] <= q["y"] + 1 or q["y"] + q["height"] <= p["y"] + 1 or p["x"] + p["width"] <= q["x"] + 1 or q["x"] + q["width"] <= p["x"] + 1  # noqa: E731
+    middle = lambda b: (b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)  # noqa: E731
+
+    def press(name, **how):
+        page.locator(".engine .wstage .when " + part[name]).click(position={k: v / 2 for k, v in {"x": where(name)["width"], "y": where(name)["height"]}.items()}, force=True, **how)
+    page.wait_for_timeout(200)
+    rest = {k: where(k) for k in part}
+    press("words")
+    grip = page.locator(".engine .wpick button[title*='Move left']").bounding_box()
+    page.mouse.move(*middle(grip))
+    page.mouse.down()
+    page.mouse.move(middle(grip)[0] - 40, middle(grip)[1] - 60, steps=4)
+    page.wait_for_timeout(220)
+    now = {k: where(k) for k in part}
+    assert abs(now["words"]["x"] - rest["words"]["x"] + 40) < 2 and abs(now["words"]["y"] - rest["words"]["y"]) < 1, ("stays on its line", rest, now)
+    page.mouse.move(middle(rest["spoken"])[0] - middle(rest["words"])[0] + middle(grip)[0], middle(grip)[1], steps=6)  # right on the time spoken
+    page.wait_for_timeout(220)
+    now = {k: where(k) for k in part}
+    assert abs(now["words"]["y"] - rest["words"]["y"]) < 1 and all(apart(now["words"], now[k]) for k in part if k != "words"), now
+    assert now["spoken"]["y"] > now["words"]["y"] and all(abs(now[k]["y"] - rest[k]["y"]) < 1 for k in ("month", "time", "line", "day")), ("only the one in the way, to where there is room", now)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-makeway.png"))
+    page.mouse.move(*middle(grip), steps=6)  # away again: what made way is back
+    page.wait_for_timeout(220)
+    assert all(abs(where(k)["y"] - rest[k]["y"]) < 1.5 for k in part), "back in place"
+    page.mouse.up()
+    # The month taken down through the time and the line: they go above it, in their order.
+    press("month")
+    down = page.locator(".engine .wpick button[title*='Move down']").bounding_box()
+    page.mouse.move(*middle(down))
+    page.mouse.down()
+    page.mouse.move(middle(down)[0] + 25, middle(down)[1] + middle(rest["day"])[1] - middle(rest["month"])[1] - 4, steps=10)
+    page.mouse.up()
+    page.wait_for_timeout(250)
+    now = {k: where(k) for k in part}
+    assert abs(now["month"]["x"] - now["time"]["x"]) < 1.5 and now["time"]["y"] < now["line"]["y"] < now["month"]["y"] < now["day"]["y"], now
+    assert all(apart(now[p], now[q]) for p in part for q in part if p < q), now
+    page.click(".engine .wtold >> text=Put everything back")
+    until(lambda: abs(where("day")["y"] - where("time")["y"] - rest["day"]["y"] + rest["time"]["y"]) < 1.5, "all put back")
+    # Two at once: with the keys, and by taking hold of either.
+    press("spoken")
+    press("words", modifiers=["Shift"])
+    until(lambda: page.locator(".engine .wpart").count() == 2 and "Time spoken, Words spoken" in page.locator(".engine .wtold").inner_text(), "two picked")
+    was = [where("spoken"), where("words"), where("time")]
+    page.keyboard.press("Shift+ArrowRight")
+    until(lambda: all(abs((where(k)["x"] - where("time")["x"]) - (w["x"] - was[2]["x"]) - 10) < 1.2 for k, w in zip(("spoken", "words"), was)), "both by ten")
+    at = middle(where("spoken"))
+    page.mouse.move(*at)
+    page.mouse.down()
+    page.mouse.move(at[0] - 10, at[1], steps=4)
+    page.mouse.up()
+    until(lambda: all(abs((where(k)["x"] - where("time")["x"]) - (w["x"] - was[2]["x"])) < 1.5 for k, w in zip(("spoken", "words"), was)), "both back by dragging one")
+    press("words", modifiers=["Shift"])
+    until(lambda: page.locator(".engine .wpart").count() == 0 and page.locator(".engine .wpick").count() == 1, "one let go")
+    page.keyboard.press("Escape")
+    until(lambda: page.locator(".engine .wpick").count() == 0, "let go of all")
+    press("month")
+    page.keyboard.press("Shift+ArrowUp")
+    page.keyboard.press("Escape")
     # The wheel over a field changes it: the next font, choice or size.
     def wheel(field, by):
         field.hover()

@@ -12,6 +12,8 @@ F5 in PineNote or over the desktop widget rebuilds everything: Spark fetches the
 
 The bubble names the song or sound that others hear while you dictate, in a random font. All large buttons in the ribbon stand on one level.
 
+In the transition engine several parts can be picked with Shift, the arrows can be dragged to move along one line, and parts in the way go above or below by themselves.
+
 PineNote switches between lists about five times faster: a list seen before appears at once, dates and icons are made once, and Spark sends long lists without checking every value.
 
 The PineSpeak Notebook is now called PineNote, and the Quick Board is called PineShare. Anything dropped on the desktop widget goes to PineShare. The widget also takes double and triple clicks, and its right-click menu starts with the last 20 entries, ready to copy.
