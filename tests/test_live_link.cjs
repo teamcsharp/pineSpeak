@@ -412,6 +412,19 @@ test('physical liveSpeak arms only this computer and never starts RTC or changes
   await a.link.setLiveSpeakEnabled(false);assert.equal(a.posts.at(-1).route,BUTTON_BASE+'/lease1/stop');
   assert.equal(a.link.status().live_speak_enabled,false);
 });
+test('a pause runs out on the bubble until speech or the end of the recording',async()=>{
+  const f=fixture();await f.link.setLiveSpeakEnabled(true);f.advance(1000);
+  f.responses.push({...buttonBatch([buttonEvent(1,'recording.started','sd1',{started_at:10.7})],{time:11}),pause:null});await f.link.tick();
+  assert.equal(f.link.status().pause,null);
+  const pause={session_id:'sd1',since:11,seconds:1.5,remaining:1.2};
+  f.responses.push({...buttonBatch([],{time:11.3}),pause});await f.link.tick();
+  assert.deepEqual(f.link.status().pause,{key:'sd1:11',remaining_ms:1200,total_ms:1500});
+  f.advance(200);assert.equal(f.link.status().pause.remaining_ms,1000);
+  f.responses.push({...buttonBatch([],{time:11.5}),pause:null});await f.link.tick();assert.equal(f.link.status().pause,null);
+  for(const bad of [{...pause,remaining:9},{...pause,seconds:'x'},{...pause,session_id:'other'}]){f.responses.push({...buttonBatch([],{time:11.6}),pause:bad});await f.link.tick();assert.equal(f.link.status().pause,null);}
+  f.responses.push({...buttonBatch([buttonEvent(2,'recording.stopped','sd1')],{time:12}),pause});await f.link.tick();
+  assert.equal(f.link.status().state,'transcribing');assert.equal(f.link.status().pause,null);await f.link.stop();
+});
 test('physical start pins a field at the observed button time and inserts its saved transcript once',async()=>{
   const f=fixture();await f.link.setLiveSpeakEnabled(true);f.advance(1000);
   f.responses.push(buttonBatch([buttonEvent(1,'recording.started','sd1',{started_at:10.7})],{time:11}));await f.link.tick();

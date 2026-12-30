@@ -269,7 +269,7 @@ class LiveLink {
     try{this.silenceSeconds=silenceValue(readSilence(),true);}catch{this.silenceSeconds=1.5;}this.settingsChain=Promise.resolve();
     this.enabled=false;this.finishing=false;this.mode=null;this.state='disabled';this.reason='';this.progress='';this.copied=false;this.focusCode='';this.focusReason='';
     this.epoch=0;this.cursor=0;this.lease=null;this.timer=null;this.busyTurn=null;this.uiBlocked=false;this.blockers=new Set();
-    this.targets=new Map();this.seen=new Set();this.held=[];this.parts=[];this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.lastFocus=null;
+    this.targets=new Map();this.seen=new Set();this.held=[];this.parts=[];this.inserted=0;this.errorSeen=false;this.noWordsDetected=false;this.lastFocus=null;this.pause=null;
     this.projects=[];this.historyGestures=new Set();this.lastHistoryGestureAt=-Infinity;this.lastFieldPoint=null;this.captureGeneration=0;
     this.observerInstance=crypto.randomUUID();this.historyWakeEnabled=historyWake===true;this.rememberHistory=rememberHistory;this.historyWakeTimer=null;this.historyWakeBusy=false;this.historyWakeClosed=false;this.historyWakeSerial=0;this.claimBusy=false;this.lastClaimAt=0;this.activateBusy=false;this.lastActivateSyncAt=0;
     this.isServerRecipient=null;this.userWasIdle=false;this.transferredAwayAt=0;this.presenceTimer=null;this.presenceClosed=false;
@@ -284,6 +284,7 @@ class LiveLink {
       state:this.state,reason:this.reason||(!support.supported&&this.mode!=='clipboard'&&this.mode!=='button'?support.reason:''),progress:this.progress,copied:this.copied,
       silence_seconds:this.silenceSeconds,finishing:this.finishing,history_warning:this.historyWarning,
       capture_generation:this.captureGeneration,
+      pause:this.mode==='button'&&this.buttonRecording&&this.pause&&this.targets.get(this.pause.sid)?.recording?{key:this.pause.key,remaining_ms:Math.max(0,this.pause.until-this.clock()),total_ms:this.pause.total}:null,
       delivery_diagnostic:this.deliveryDiagnostic?{...this.deliveryDiagnostic}:null,
       live_speak_enabled:this.mode==='button'&&this.enabled,live_speak_active:this.mode==='button'&&this.buttonActive,
       activity_visible:this.mode==='button'?((this.buttonActive&&this.buttonWatchState!=='waiting')||this.clock()<this.buttonReceiptUntil):false,
@@ -867,7 +868,10 @@ class LiveLink {
       }
       if(events.closed||events.state==='closed'||(events.items||[]).some(event=>event.event==='error'))throw Object.assign(Error('Physical-button link closed.'),{terminal:true,reason:events.reason});
       this.buttonPollFailedAt=null;
-      const serverTime=Number(events.server_time),items=events.items||[];
+      const serverTime=Number(events.server_time),items=events.items||[],pause=events.pause;
+      // The pause Spark is timing. The bubble shows it as a ring that runs out.
+      const left=Number(pause?.remaining)*1000,total=Number(pause?.seconds)*1000;
+      this.pause=pause&&Number.isFinite(left)&&total>0&&total<=10000&&left>=0&&left<=total?{key:String(pause.session_id)+':'+pause.since,sid:String(pause.session_id),until:this.clock()+left,total}:null;
       const needsAfterFocus=this.targets.size>0||items.some(event=>Number(event.id)>this.cursor&&event.event==='recording.started');
       const after=needsAfterFocus?await this.probeFocus():before;
       if(turn!==this.epoch||!this.enabled)return;

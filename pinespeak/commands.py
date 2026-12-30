@@ -53,6 +53,7 @@ STARTERS = (
 )
 BUILT_IN = {"ideas": "Idea board", "reminders": "Reminders", "djs": "Pine Box radio: the DJs", "radio": "Pine Box radio: next topic", "pinebox": "Pine Box: spoken command",
             "repair": "Pine Box: repair the station"}
+_ASKED = re.compile(r"^\W*(?:(?:so|alright|all right|well|also|and|hey|ok|okay|um|uh|please|(?:can|could|would|will) you|i (?:need|want) you to)\b\W*)+(?=remind me\b)", re.I)
 _CALL = r"^\W*(?:(?P<hey>hey|ok|okay)\b\W*|(?:um|uh|please)\b\W*)*"
 _ORDERS = frozenset("add ask bring broadcast build change check clear close connect copy create cut delete download export find fix get "
                     "give go help install launch list load make mute open pause play prepare print put queue read rebuild record "
@@ -142,7 +143,7 @@ def _after(text, trigger, by_name):
 
 def match(items, text):
     """The enabled command with the longest matching trigger, and the words after it."""
-    text = _DJS.sub("DJs", str(text or ""))
+    text = _ASKED.sub("", _DJS.sub("DJs", str(text or "")))
     spoken = next((i for i in items if i["id"] == "command" and i["enabled"]), None)
     if spoken:  # "Command, ..." goes to whichever command the rest starts, or else to Pine Box
         rest = next((r for t in spoken["triggers"] if (r := _after(text, t, False))), None)

@@ -1040,13 +1040,25 @@ def reminders_and_clipboard(page, app, shots):
     assert abs(talk["x"] + talk["width"] / 2 - 700) < 2, talk
     names = page.locator("#views .t").all_inner_texts()
     assert names[:3] == ["All requests", "Reminders", "Idea board"], names
+    until(lambda: page.locator("#views .fresh").count() == 1, "the reminders icon pulses")
+    assert page.locator("#views .fresh .t").inner_text() == "Reminders" and page.locator("#views .fresh .sys").evaluate("n => getComputedStyle(n).animationName") == "fresh"
     page.locator("#views .row", has_text="Reminders").click()
+    until(lambda: page.locator("#views .fresh").count() == 0, "seen, so it rests")
     heads = lambda: page.locator("#rows .group .t").all_inner_texts()
     until(lambda: heads() == ["Overdue", "Tomorrow", "No time set"], "reminders by time")
     assert page.locator("#rows .row.late").count() == 1 and page.locator("#rows .row .sys[title=Reminder]").count() == 3
     assert "3:00" in page.locator("#rows .row", has_text="filament").locator(".n").inner_text()
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-remind.png"))
+    # A reminder is a to-do list. Ticking a box is kept.
+    page.locator("#rows .row", has_text="filament").click()
+    boxes = page.locator("#doc .body [data-tag=todo]")
+    until(lambda: boxes.count() == 2, "two things to do")
+    assert not page.locator("#doc .title").input_value().lower().startswith("remind")
+    boxes.nth(1).click(position={"x": 8, "y": 10})
+    until(lambda: any('data-done="1"' in (i["page"] or "") for i in page.evaluate("api('/notebook/pages?view=reminders')")["items"]), "the tick is kept")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-list.png"))
     # Under the heading: the program, project and tab the words went to, also when the report comes later.
     page.locator("#rows .row", has_text="oven").click()
     until(lambda: page.locator("#doc .sec").count() == 1 and "oven" in page.locator("#doc .body").inner_text(), "the oven page")

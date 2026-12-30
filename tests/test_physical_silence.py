@@ -162,11 +162,19 @@ def test_button_pause_requests_one_guarded_stop_and_remains_armed(tmp_path):
             await link.poll(link.current)
             began=journal.events[-1]['observed_at']
             audio.update(session_id=SID,connection_epoch=1,voice_seen=True,observed_at=time.time(),quiet_since=began+.001)
+            link.current['silence_seconds']=2;await link.poll(link.current)
+            shown=link.events(start['id'],'pinebox',0)['pause']  # the ring on the computer
+            assert shown['session_id']==SID and shown['seconds']==2 and 1.5<shown['remaining']<=2 and not stops
+            audio['quiet_since']=None;await link.poll(link.current)
+            assert link.events(start['id'],'pinebox',0)['pause'] is None  # speaking again
+            audio.update(observed_at=time.time(),quiet_since=began+.001);link.current['silence_seconds']=.02
             await asyncio.sleep(.025);await link.poll(link.current)
+            assert link.events(start['id'],'pinebox',0)['pause']['remaining']==0
             assert len(stops)==1 and stops[0]['silence_seconds']==.02
             await link.poll(link.current);assert len(stops)==1
             journal.state='IDLE';journal.add('recording.stopped')
             await link.poll(link.current);complete(store);await link.poll(link.current)
+            assert link.events(start['id'],'pinebox',0)['pause'] is None
             assert len(finals(link,start['id']))==1 and link.current['state']=='armed'
             assert link.settings(start['id'],'pinebox',4)['silence_seconds']==4
             with pytest.raises(PermissionError):link.settings(start['id'],'other',1.5)

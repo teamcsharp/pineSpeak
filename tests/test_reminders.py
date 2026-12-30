@@ -87,6 +87,56 @@ def test_reminders_are_a_list_of_their_own_and_come_up_once(tmp_path):
     assert due.claim(1) == []
 
 
+@pytest.mark.parametrize("said,head,items", [
+    ("Check the oven.", None, ["Check the oven"]), ("Buy milk, eggs and bread.", None, ["Buy milk", "Buy eggs", "Buy bread"]),
+    ("Call mom and buy milk", None, ["Call mom", "Buy milk"]), ("Groceries: milk, eggs, chicken and rice", "Groceries", ["Milk", "Eggs", "Chicken", "Rice"]),
+    ("First, fix the door. Second, wash the car. Then call Tom.", None, ["Fix the door", "Wash the car", "Call Tom"]),
+    ("1. Fix the sink 2. Paint the wall", None, ["Fix the sink", "Paint the wall"]),
+    ("Order the green filament, and to measure the drawer", None, ["Order the green filament", "Measure the drawer"]),
+    ("Email Bob about the U.S. trip", None, ["Email Bob about the U.S. trip"]), ("Pick up the kids and Sarah", None, ["Pick up the kids and Sarah"]),
+    ("Go to the store, because we are out of milk", None, ["Go to the store, because we are out of milk"]),
+    ("Tell Tom, Bob and Ann that dinner is late", None, ["Tell Tom, Bob and Ann that dinner is late"])])
+def test_what_was_said_becomes_a_to_do_list(said, head, items):
+    assert reminders.steps(said) == {"head": head, "items": items}
+
+
+def test_titles_do_not_say_remind_me():
+    assert [reminders.titled(t) for t in ("Remind Me to Check Oven", "Reminder: Oven Check", "Reminder System Design", "Reminder")] == ["Check Oven", "Oven Check", "Reminder System Design", "Reminder"]
+
+
+def test_a_models_list_only_counts_with_the_words_that_were_said():
+    said = "get the car washed and also the kitchen needs milk and eggs"
+    good = {"head": "", "items": ["Get the car washed", "the kitchen needs milk", "the kitchen needs eggs"]}
+    assert reminders.checked(said, good)["items"][1] == "The kitchen needs milk"
+    assert reminders.checked(said, {"head": "", "items": ["Get the car washed"]}) is None  # left out the kitchen
+    assert reminders.checked(said, {"head": "", "items": good["items"] + ["Buy butter"]}) is None
+    assert reminders.checked(said, {**good, "head": "To-do list"})["head"] is None and reminders.checked(said, {**good, "head": "Kitchen"})["head"] is None
+    assert reminders.checked("at the hardware store I need screws and paint", {"head": "hardware store", "items": ["screws", "paint"]})["head"] == "Hardware store"
+    assert reminders.checked(said, {"items": None}) is None and reminders.checked(said, []) is None
+
+
+@pytest.mark.parametrize("said,kept", [("Can you remind me to call Tom", True), ("So, remind me to call Tom", True), ("I need you to remind me to call Tom", True),
+                                       ("You remind me of my brother", False), ("That will remind me to call", False)])
+def test_ways_to_ask_for_a_reminder(tmp_path, said, kept):
+    item = log(Store(tmp_path / "pinespeak.db"), "w1", said)
+    assert item["reminder"] is kept and (not kept or item["text"] == "Call Tom" and item["steps"]["items"] == ["Call Tom"])
+
+
+def test_the_newest_reminder_is_reported_until_done(tmp_path):
+    store = Store(tmp_path / "pinespeak.db")
+    log(store, "n1", "An ordinary note about nothing")
+    newest = lambda: archive.days(db)["reminded"]
+    with store.connection() as db:
+        assert newest() == 0
+    item = log(store, "n2", "Remind me to buy milk, eggs and bread")
+    with store.connection() as db:
+        assert newest() > 0
+        ticked = archive.update(db, item["id"], {"page": '<p data-tag="todo" data-done="1">Buy milk</p><p data-tag="todo">Buy eggs</p>'}, "test")
+        assert ticked["steps"] is None and 'data-done="1"' in ticked["page"]
+        archive.update(db, item["id"], {"done": True}, "test")
+        assert newest() == 0
+
+
 def test_reminder_alone_takes_the_next_thing_said(tmp_path):
     store = Store(tmp_path / "pinespeak.db")
     now = time.time()

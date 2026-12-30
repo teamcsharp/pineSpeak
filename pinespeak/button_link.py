@@ -508,6 +508,8 @@ class ButtonLink:
         # when the computer had not yet polled the queued final event.
         retained = set(self.retained_segments(s))
         now, monotonic = time.time(), time.monotonic()
+        pause = s.get("pause") if not s["closed"] and s["observing"] else None
+        pause = pause and {**pause, "remaining": max(0.0, pause["since"] + pause["seconds"] - now)}
         items = [{k: v for k, v in e.items() if not k.startswith("_")} for e in page
                  if not (e["event"] == "transcript.final"
                          and (s["closed"] or e["payload"].get("session_id") not in s["recent_finals"]))
@@ -520,7 +522,7 @@ class ButtonLink:
                            and not (e["event"] == "recording.stopped" and e["payload"].get("session_id") in retained))]
         return {"items": items, "next_cursor": cursor, "state": s["state"], "reason": s["reason"],
                 "closed": s["closed"] and cursor >= s["cursor"], "more": cursor < s["cursor"],
-                "server_time": time.time(),
+                "server_time": time.time(), "pause": pause,
                 "retained_segments": self.retained_segments(s) if s["state"] == "waiting" else [],
                 "continuity_pending": sum(bool(item.get("continuity")) for item in s["pending"].values())}
 
@@ -675,8 +677,21 @@ class ButtonLink:
             item["resume_retry_at"] = time.monotonic() + 1
             return False
 
+    @staticmethod
+    def show_pause(s, sid=None, since=None, seconds=None):
+        """The pause that is running out, for the ring on the computer. Not an event: only the latest one matters."""
+        pause = None if since is None else {"session_id": sid, "since": since, "seconds": seconds}
+        if pause != s.get("pause"):
+            s["pause"] = pause
+            signal = s.pop("_signal", None)
+            if signal is not None:
+                signal.set()
+
     async def stop_on_silence(self, s, snapshot):
         """Only the exact new physical recording may be stopped on fresh silence."""
+        heard = snapshot.get("audio_activity")
+        if snapshot.get("state") != "RECORDING" or not isinstance(heard, dict) or heard.get("quiet_since") is None:
+            self.show_pause(s)
         if s["closed"] or not s["observing"] or snapshot.get("silence_stop_supported") is not True:
             return
         audio = snapshot.get("audio_activity")
@@ -697,6 +712,7 @@ class ButtonLink:
             return
         # A click or a first word is not yet a dictation: give it longer before ending it.
         needed = s["silence_seconds"] if quiet - item["started_at"] >= self.EARLY_SECONDS else max(s["silence_seconds"], self.EARLY_SILENCE)
+        self.show_pause(s, sid, quiet, needed)
         if now - quiet < needed:
             return
         if self.worker.operation.locked():

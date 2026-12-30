@@ -153,6 +153,76 @@ def words(rest, said_at=0):
     return text[:1].upper() + text[1:]
 
 
+_LEAD = re.compile(r"^(?:(?:set )?(?:a )?reminders?\s*(?:[:,-]|to\b|about\b|for\b)|remind(?:ing)? me\b(?:\s+(?:to|about|that|of)\b)?|don'?t forget to\b)[\s:,-]*", re.I)
+_DO = ("add ask book bring buy call cancel change charge check clean clear close collect cook create do download drop email export fill find finish fix get give go "
+       "grab install look make measure message move order pack pay pick plan post prepare print put remove repair replace reply return schedule see sell send set sort "
+       "start stop take talk tell test text throw try turn update upload visit wash water write").split()
+_ITEM = re.compile(r"^(?:[-*\u2022]\s*|\d{1,2}[.):]\s+|(?:and then|then|and also|and|also|plus|next|lastly|finally|first(?:ly| of all)?|second(?:ly)?|third(?:ly)?|"
+                   r"(?:item|number|step) (?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|to(?= \w))\b[\s,:.-]*)+", re.I)
+_CLAUSE = re.compile(r"^(?:which|because|so|if|but|when|while|since|unless|that|who|where|or|as|please|before|after|until)\b", re.I)
+
+
+def titled(title):
+    """A title without "Remind me to" or "Reminder" in front: the page already says that it is one."""
+    rest = _LEAD.sub("", title or "").strip()
+    return rest[:1].upper() + rest[1:] if rest else title
+
+
+def _clean(part):
+    part = _ITEM.sub("", part.strip()).strip(" ,;:-")
+    part = re.sub(r"(?<!\.)\.$", "", _LEAD.sub("", part)).strip()
+    return part[:1].upper() + part[1:]
+
+
+def _parts(sentence):
+    """The things to do in one sentence: a row with commas, or "call Tom and buy milk"."""
+    parts = [p for p in re.split(r"\s*,\s*(?:and\s+)?|\s*;\s*", sentence) if p.strip()]
+    if len(parts) > 1 and not any(_CLAUSE.match(p) for p in parts):
+        last = re.split(r"\s+and\s+", parts[-1])  # "milk, eggs and bread"
+        if len(last) == 2 and max(len(w.split()) for w in last) <= 4 or len(last) == 2 and last[1].split()[0].lower() in _DO:
+            parts[-1:] = last
+    row = len(parts) > 2 or len(parts) == 2 and all(_ITEM.sub("", p).split()[:1] and _ITEM.sub("", p).split()[0].lower() in _DO for p in parts)
+    if not row or any(_CLAUSE.match(p) for p in parts):
+        parts = re.split(r"\s+(?:and then|and also|and|then)\s+(?=(?:" + "|".join(_DO) + r")\b)", sentence, flags=re.I)
+        return parts
+    verb = re.match(r"(?:" + "|".join(("buy", "get", "pick up", "order", "grab", "bring", "pack", "call", "email", "text")) + r")\b(?: some\b)?", _clean(parts[0]), re.I)
+    if verb and all(len(p.split()) <= 4 and _ITEM.sub("", p).split()[0].lower() not in _DO for p in parts[1:]):
+        return [parts[0], *(verb[0] + " " + _ITEM.sub("", p) for p in parts[1:])]
+    return parts
+
+
+def steps(text):
+    """What a reminder asks for as a to-do list: {"head": what it is a list of, or None, "items": [...]}."""
+    text = str(text or "").strip()
+    head, colon, rest = text.partition(":")
+    if colon and rest.strip() and rest[:1].isspace() and len(head.split()) <= 8 and not re.search(r"[.!?\n]", head):
+        found = steps(rest)
+        if len(found["items"]) > 1:
+            return {"head": _clean(head), "items": found["items"]}
+    items = []
+    for sentence in re.split(r"\n+|(?<=[.!?])(?<!\b[A-Z]\.)\s+(?=[\w-])|\s+(?=\d{1,2}\) )", re.sub(r"(\b\d{1,2})\.\s+", r"\1) ", text)):
+        items += [i for p in _parts(sentence) if (i := _clean(p))]
+    return {"head": None, "items": items or [text]}
+
+
+def checked(text, given):
+    """A model's list, or None when it left something out or added words that were not said."""
+    try:
+        items = [" ".join(str(i).split()) for i in given["items"]]
+        head = " ".join(str(given.get("head") or "").split()) or None
+    except (KeyError, TypeError, AttributeError):
+        return None
+    bare = lambda s: set(re.findall(r"\w+", s.lower()))
+    said, listed = bare(text), bare(" ".join(items))
+    if head and (len(items) < 2 or bare(head) - said or bare(head) <= listed):
+        head = None  # made up, or already in the list
+    listed |= bare(head or "")
+    long = {w for w in said if len(w) > 3 or w.isdigit()} - {"also", "then", "next", "plus", "lastly", "finally", "please", "after", "that", "need", "want", "have"}
+    if not items or not all(items) or len(items) > 60 or listed - said or len(long - listed) > len(long) * .15:
+        return None
+    return {"head": head and head[:1].upper() + head[1:], "items": [_clean(i) or i for i in items]}
+
+
 def spoken(at):
     """A time in words, such as "Tue, Dec 30 at 5:00 PM"."""
     t = datetime.fromtimestamp(at)

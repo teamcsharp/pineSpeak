@@ -57,6 +57,7 @@ _ADDED = {"reminder": "INTEGER NOT NULL DEFAULT 0", "reminder_set": "INTEGER NOT
           "filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
           "whole": "INTEGER NOT NULL DEFAULT 0",  # short, but meant: never a failed capture
           "board": "INTEGER NOT NULL DEFAULT 0",  # put on the Quick Board
+          "steps": "TEXT", "steps_for": "TEXT",  # a reminder as a to-do list, and the words it was made of
           "auto_title": "TEXT", "titled_for": "TEXT"}  # a written title, and the words it was written for
 _IDEA = re.compile(r"\bideas?\b", re.I)
 _NOT_IDEA = re.compile(r"\b(?:no|any|(?:have|has|had|having)n'?t an|not have an)\s+ideas?\b", re.I)
@@ -350,8 +351,11 @@ def _view(row):
     item = dict(row)
     from .store import Store
     title = Store.recording_title(item["text"], "x", "x").rsplit(" \u00b7 ", 1)[0]
+    steps = None
+    if item["reminder"] and item["page"] is None:
+        steps = json.loads(item["steps"]) if item["steps"] and item["steps_for"] == item["text"] else reminders.steps(item["text"])
     names, went = json.loads(item["projects"]), where(item)
-    return {"id": item["id"], "source": item["source"], "title": item["title"] or item["auto_title"] or title, "own_title": item["title"],
+    return {"id": item["id"], "source": item["source"], "title": item["title"] or (reminders.titled(item["auto_title"] or title) if item["reminder"] else item["auto_title"] or title), "steps": steps, "own_title": item["title"],
             "text": item["text"], "page": item["page"], "ink": json.loads(item["ink"]) if item["ink"] else None, "original": item["original"], "spoken_at": item["spoken_at"],
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
@@ -381,7 +385,8 @@ def days(db, **where):
     changed = db.execute("SELECT max(coalesce((SELECT max(updated_at) FROM prompts),0),coalesce((SELECT max(updated_at) FROM command_runs),0),"
                          "coalesce((SELECT max(updated_at) FROM prompt_books),0),coalesce((SELECT max(updated_at) FROM prompt_products),0),"
                          "coalesce((SELECT max(updated_at) FROM dictation_traces WHERE delivered_at IS NOT NULL),0))").fetchone()[0]
-    return {"items": items, "counts": counts, "changed": changed, "books": books(db), "products": products_changed(db)}
+    newest = db.execute("SELECT max(logged_at)" + _where("reminders")[0] + " AND done_at IS NULL").fetchone()[0]
+    return {"items": items, "counts": counts, "reminded": newest or 0, "changed": changed, "books": books(db), "products": products_changed(db)}
 
 
 def books(db):

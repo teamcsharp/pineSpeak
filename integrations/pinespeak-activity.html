@@ -24,6 +24,11 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .icon{display:grid;place-items:center;width:29px;height:29px;flex:0 0 29px;border-radius:50%;padding:0;border:0;cursor:pointer;color:var(--accent);background:rgba(145,232,190,.09);-webkit-app-region:no-drag}
 .icon:hover:not(:disabled),.icon[aria-expanded="true"]{background:rgba(145,232,190,.2)}
 .icon:disabled{cursor:default;opacity:.55}
+.icon{position:relative}.icon .ring{position:absolute;left:-3px;top:-3px;width:35px;height:35px;stroke-width:2.4;transform:rotate(-90deg);opacity:0;transition:opacity .18s;pointer-events:none;overflow:visible}
+.ring circle{fill:none;stroke-width:2.4}.ring .track{stroke:currentColor;opacity:.18}.ring .left{stroke:currentColor;stroke-linecap:round;stroke-dasharray:100;stroke-dashoffset:0}
+.activity[data-pause="true"] .ring,.activity[data-mode="button"][data-state="transcribing"] .ring{opacity:1}
+.activity[data-mode="button"][data-state="transcribing"] .ring{animation:ringspin 1s linear infinite}.activity[data-mode="button"][data-state="transcribing"] .ring .left{stroke-dashoffset:72}
+@keyframes ringspin{from{transform:rotate(-90deg)}to{transform:rotate(270deg)}}
 .icon:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
 .icon svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .icon .check,.icon .alert{display:none}
@@ -262,6 +267,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 <button class="bubble-menu" type="button" role="switch" aria-checked="false" tabindex="-1" hidden><span>Mute While Recording</span><i aria-hidden="true"></i></button>
 <section class="activity" data-state="starting" aria-label="PineSpeak voice activity">
  <button class="icon history-toggle" type="button" title="Capture history" aria-label="Capture history" aria-controls="capture-history" aria-expanded="false" tabindex="-1">
+  <svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle class="track" cx="18" cy="18" r="16"/><circle class="left" cx="18" cy="18" r="16" pathLength="100"/></svg>
   <svg class="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
   <svg class="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
   <svg class="alert" viewBox="0 0 24 24"><path d="m12 3 9 17H3L12 3ZM12 9v5M12 17v.2"/></svg>
@@ -1147,6 +1153,14 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
    historyVisible(value.open);
    if(value.open&&(!wasOpen||supersedesDismiss)&&!historyTransition){historyOffset=0;historyList.scrollTop=0;loadHistory(0,historyRows.length>0);}
  });
+ // The ring runs out over exactly the time left before the recording stops by itself. Speaking again fills it up and hides it.
+ const ringLeft=document.querySelector('.ring .left');let ringKey=null,ringRun=null;
+ function ring(pause){
+   const key=pause?String(pause.key):null;host.dataset.pause=String(!!pause);
+   if(key===ringKey)return;ringKey=key;ringRun?.cancel();ringRun=null;if(!pause)return;
+   const left=Math.max(0,Number(pause.remaining_ms)||0),gone=100*(1-Math.min(1,left/(Number(pause.total_ms)||1)));
+   ringRun=ringLeft.animate([{strokeDashoffset:gone,stroke:'#91e8be'},{strokeDashoffset:100,stroke:'#e4ce9a'}],{duration:Math.max(1,left),fill:'forwards'});
+ }
  function render(){
    if(!snapshot)return;
    const physical=snapshot.mode==='button',nabu=snapshot.mode==='nabu';
@@ -1165,7 +1179,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      armed:['Live Link armed','Press the Clip button when ready'],
      waiting:['Waiting for Clip',reasonText||'Still armed; reconnects automatically.'],
      starting:['Connecting to Clip',physical?'Watching for the Clip button':'Preparing voice capture'],
-     listening:physical?['Recording on Clip','Press again or pause to transcribe']:['Listening',snapshot.mode==='clipboard'?'Speak, then pause to copy':'Dictating to the focused text field'],
+     listening:physical?['Recording on Clip',snapshot.pause?'Silence heard, transcribing next':'Press again or pause to transcribe']:['Listening',snapshot.mode==='clipboard'?'Speak, then pause to copy':'Dictating to the focused text field'],
      waiting_for_text_field:['Choose a text field',Number(snapshot.queued_chars)>0?'Words are held briefly; use Copy held words':'Click an editable text field to continue'],
      transcribing:['Transcribing',physical?'Syncing and transcribing your clip':'Finishing your spoken phrase'],
      copied:['Copied to clipboard','Paste wherever you need'],
@@ -1213,7 +1227,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
      const before=(activityProjects.dataset.ids||'').split(',');activityProjects.dataset.ids=projects.join();
      activityProjects.replaceChildren(...projects.map((id,at)=>projectIcon(id,{flip:!before.includes(id),delay:at*140,onClick:openProject})));
    }
-   host.dataset.state=state;
+   host.dataset.state=state;ring(physical&&state==='listening'&&!historyOpen?snapshot.pause:null);
    host.dataset.mode=nabu?'nabu':physical?'button':String(snapshot.mode||'');
    host.title=[message[0],snapshot.focus_reason||message[1],snapshot.reason,historyWarning?historyWarningText:''].filter(Boolean).join(' - ');
    host.setAttribute('aria-label',mode.textContent+': '+message[0]+'. '+message[1]+(historyWarning?' '+historyWarningText:'')+(snapshot.queued_chars?' Earlier words are held; use Copy held words in the microphone menu.':''));

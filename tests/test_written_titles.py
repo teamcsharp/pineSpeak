@@ -112,3 +112,20 @@ def test_it_waits_quietly_when_ollama_is_away(titles, caplog, monkeypatch):
     asyncio.run(run())
     assert page(titles, "capture:a")["title"] == "Counting To Six"
     assert sum("Titles wait" in r.message for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("items,used", [(["Get the car washed", "The kitchen needs milk"], True), (["Get the car washed", "Buy a boat"], False)])
+def test_a_reminder_is_sorted_into_a_list_once(titles, items, used):
+    calls = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        calls.append("items" in body["format"]["properties"])
+        answer = {"head": "", "items": items} if calls[-1] else {"title": "Reminder to Wash Car and Buy Milk"}
+        return httpx.Response(200, json={"message": {"content": json.dumps(answer)}})
+    titles.transport = httpx.MockTransport(respond)
+    titles.store.save_capture("a", "nabu", [("a", "Remind me to get the car washed and also the kitchen needs milk")])
+    go(titles, 3)
+    got = page(titles, "capture:a")
+    assert calls == [True, False] and got["title"] == "Wash Car and Buy Milk"
+    assert got["steps"]["items"] == (items if used else ["Get the car washed and also the kitchen needs milk"])
