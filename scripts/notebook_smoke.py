@@ -488,6 +488,16 @@ def words_and_devices(page, app):
     until(lambda: "corrected" in say.inner_text(), "corrected")
     assert "Tailscale" in page.locator("#doc .body").inner_text() and page.locator("#doc .meta img[alt=Tailscale]").count() == 1
     assert rows.filter(has_text="And Tailscale needs").count() == 1
+    # The line under the title stays one line, however little room there is.
+    versions = page.locator("#doc .meta [aria-label=Versions]")
+    assert versions.inner_text().strip() == "" and versions.locator("svg").count() == 1
+    for wide in (1400, 1150, 950, 800):
+        page.set_viewport_size({"width": wide, "height": 860})
+        page.wait_for_timeout(150)
+        row = page.evaluate("""() => { const m = document.querySelector('#doc .meta'), r = m.getBoundingClientRect(), all = [...m.children].map(n => n.getBoundingClientRect()).filter(b => b.width);
+            return {height: r.height, mid: Math.max(...all.map(b => Math.abs((b.top + b.bottom) / 2 - (r.top + r.bottom) / 2))), over: (m.dataset.fit === "3" ? m.querySelector(".past").getBoundingClientRect().right : Math.max(...all.map(b => b.right))) - r.right, fit: m.dataset.fit}; }""")
+        assert row["height"] < 32 and row["mid"] < 2 and row["over"] < 1, (wide, row)
+    page.set_viewport_size({"width": 1400, "height": 860})
     # Dictate: what a connected device hears lands at the cursor, once.
     page.route("**/notebook/devices", lambda r: r.fulfill(json={"items": [
         {"id": d, "name": n, "state": s, "summary": "", "facts": [], "actions": []} for d, n, s in
