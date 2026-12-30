@@ -63,7 +63,8 @@ def test_a_long_title_keeps_its_project_and_program():
 
 def test_a_report_without_a_window_gets_the_one_in_front(antigravity):
     front = {"title": "Pinebox App Performance O...", "exe": "Antigravity.exe"}
-    me = types.SimpleNamespace(win32=types.SimpleNamespace(foreground_info=lambda: front))
+    shown = []
+    me = types.SimpleNamespace(win32=types.SimpleNamespace(foreground_info=lambda: front), show_program=lambda info, name: shown.append(name))
     def named(**body):
         link.PineLinkService.name_window(me, body)
         return body.get("target_app")
@@ -72,3 +73,37 @@ def test_a_report_without_a_window_gets_the_one_in_front(antigravity):
     assert named(client_name="PineBox@DESK", target_app="Pinebox App Performance O...") == full
     assert named(client_name="PineBox@DESK", target_app="a.py - b - Visual Studio Code") == "a.py - b - Visual Studio Code"
     assert named(delivery_mode="history_inserted") is None
+    assert shown == [full, full]  # not for a window that is no longer in front
+
+
+@pytest.mark.parametrize("exe,name,own", [
+    ("Code.exe", "a.py - b - Visual Studio Code", True), ("firefox.exe", "x \u2014 Mozilla Firefox", True), ("brave.exe", "x - Brave", True),
+    ("msedge.exe", "PineSpeak Notebook", False), ("chrome.exe", "Some site", False), ("ApplicationFrameHost.exe", "Calculator", False), ("", "x", False)])
+def test_a_site_opened_as_an_app_does_not_get_the_browsers_icon(exe, name, own):
+    assert link.shows_itself(exe, name) is own
+
+
+def test_icons_become_one_readable_colour():
+    blue, white, clear = bytes((200, 80, 10, 255)), bytes((255, 255, 255, 255)), bytes(4)
+    assert link.one_colour(blue * 2 + white * 2 + clear)[::2][:4] == bytes((110, 110, 240, 240))
+    assert link.one_colour(blue + clear) == bytes((235, 255, 235, 0))  # a flat dark shape turns light
+    assert link.one_colour(bytes(8), bytes(4) + b"\xff" * 4)[1::2] == bytes((255, 0))
+    assert link.one_colour(clear, b"\xff" * 4) is None
+
+
+@pytest.mark.skipif(link.sys.platform != "win32", reason="Windows icons")
+def test_a_programs_icon_is_sent_once_and_again_after_a_failure():
+    explorer, sent, answer = link.os.path.join(link.os.environ["WINDIR"], "explorer.exe"), [], [503]
+    me = types.SimpleNamespace(_programs_shown=set(), win32=types.SimpleNamespace(_program=lambda pid, whole: explorer),
+                               spark=types.SimpleNamespace(post=lambda route, body, timeout: (sent.append((route, body)), (answer[0], {}))[1]))
+    def show():
+        before = set(link.threading.enumerate())
+        link.PineLinkService.show_program(me, {"pid": 5, "exe": "explorer.exe"}, "Home - File Explorer")
+        for t in set(link.threading.enumerate()) - before:
+            t.join(10)
+    show()
+    answer[0] = 200
+    show()
+    show()
+    assert len(sent) == 2 and sent[0][0] == "/notebook/programs" and sent[0][1]["window"] == "Home - File Explorer"
+    assert link.base64.b64decode(sent[0][1]["icon"]).startswith(b"\x89PNG")

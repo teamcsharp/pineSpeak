@@ -24,6 +24,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -32,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -137,6 +139,73 @@ def window_name(info: dict[str, Any], limit: int = 300) -> str:
             tail = ""
         title = title[:limit - len(tail) - 1].rstrip() + "\u2026" + tail
     return title
+
+
+_WEB_WINDOWS = {"msedge.exe": "Edge", "chrome.exe": "Chrome", "brave.exe": "Brave"}
+
+
+def shows_itself(exe: str, name: str) -> bool:
+    """False when a window belongs to something else than the program that draws it, such as a site opened as an app."""
+    exe, last = exe.lower(), re.split(r" [-\u2013\u2014] ", name)[-1]
+    return bool(exe) and exe != "applicationframehost.exe" and _WEB_WINDOWS.get(exe, "") in last
+
+
+def one_colour(bgra: bytes, mask: bytes | None = None) -> bytes | None:
+    """Grey and opacity for each pixel, from dark to near white, so that any program's icon reads on the dark page."""
+    alpha = bgra[3::4]
+    if not any(alpha):  # an old icon, which has a separate mask: black is where the picture shows
+        alpha = bytes(0 if m else 255 for m in mask[::4]) if mask else bytes([255]) * len(alpha)
+    if not any(alpha):
+        return None
+    grey = [(bgra[k] * 29 + bgra[k + 1] * 150 + bgra[k + 2] * 77) >> 8 for k in range(0, len(bgra), 4)]
+    seen = sorted(g for g, a in zip(grey, alpha) if a > 128) or [0]
+    low, high = seen[len(seen) // 50], seen[-1 - len(seen) // 50]
+    out = bytearray()
+    for g, a in zip(grey, alpha):
+        out += bytes((235 if high - low < 12 else 110 + max(0, min(130, (g - low) * 130 // (high - low))), a))
+    return bytes(out)
+
+
+def program_icon(path: str, size: int = 64) -> bytes | None:
+    """The icon inside a program, as a one-colour PNG."""
+    u32, g32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    w = ctypes.wintypes
+
+    class IconInfo(ctypes.Structure):
+        _fields_ = [("icon", w.BOOL), ("x", w.DWORD), ("y", w.DWORD), ("mask", w.HBITMAP), ("color", w.HBITMAP)]
+
+    u32.PrivateExtractIconsW.argtypes = [w.LPCWSTR, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(w.HICON), ctypes.c_void_p, w.UINT, w.UINT]
+    u32.PrivateExtractIconsW.restype = w.UINT
+    u32.GetIconInfo.argtypes, u32.DestroyIcon.argtypes = [w.HICON, ctypes.POINTER(IconInfo)], [w.HICON]
+    u32.GetDC.argtypes, u32.GetDC.restype, u32.ReleaseDC.argtypes = [w.HWND], w.HDC, [w.HWND, w.HDC]
+    g32.GetDIBits.argtypes = [w.HDC, w.HBITMAP, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT]
+    g32.DeleteObject.argtypes = [w.HGDIOBJ]
+    icon, info = w.HICON(), IconInfo()
+    if u32.PrivateExtractIconsW(path, 0, size, size, ctypes.byref(icon), None, 1, 0) != 1 or not icon:
+        return None
+    dc = u32.GetDC(None)
+    try:
+        if not u32.GetIconInfo(icon, ctypes.byref(info)):
+            return None
+
+        def pixels(bitmap: Any) -> bytes | None:
+            head = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, size, -size, 1, 32, 0, 0, 0, 0, 0, 0), 40 + 1024)
+            buf = ctypes.create_string_buffer(size * size * 4)
+            return buf.raw if bitmap and g32.GetDIBits(dc, bitmap, 0, size, buf, head, 0) == size else None
+
+        colour = pixels(info.color)
+        spots = one_colour(colour, pixels(info.mask)) if colour else None
+    finally:
+        for bitmap in (info.color, info.mask):
+            if bitmap:
+                g32.DeleteObject(bitmap)
+        u32.ReleaseDC(None, dc)
+        u32.DestroyIcon(icon)
+    if not spots:
+        return None
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + spots[y * size * 2:(y + 1) * size * 2] for y in range(size))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 4, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows, 9)) + part(b"IEND", b"")
 
 
 def pinelink_data_dir() -> Path:
@@ -312,7 +381,7 @@ class Win32Bridge:
             return False
 
     @staticmethod
-    def _program(pid: int) -> str:
+    def _program(pid: int, whole: bool = False) -> str:
         k32 = ctypes.WinDLL("kernel32")
         k32.OpenProcess.restype = ctypes.wintypes.HANDLE
         k32.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
@@ -324,7 +393,8 @@ class Win32Bridge:
             return ""
         try:
             buf, size = ctypes.create_unicode_buffer(1024), ctypes.wintypes.DWORD(1024)
-            return buf.value.rsplit("\\", 1)[-1] if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)) else ""
+            path = buf.value if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)) else ""
+            return path if whole else path.rsplit("\\", 1)[-1]
         finally:
             k32.CloseHandle(handle)
 
@@ -1567,6 +1637,7 @@ class PineLinkService:
         self._ext_dictation_cursor: int = 0
         self._nabu_activity_seq: int | None = None
         self._seen_ext_ids: set[str] = set()
+        self._programs_shown: set[tuple[str, str]] = set()
 
         self._threads: list[threading.Thread] = []
 
@@ -1608,9 +1679,37 @@ class PineLinkService:
         if not isinstance(body, dict) or not body.get("client_name"):
             return
         front, said = self.win32.foreground_info(), str(body.get("target_app") or "")
-        name = window_name(front if not said or str(front.get("title") or "").strip().startswith(said) else {"title": said})
+        same = not said or str(front.get("title") or "").strip().startswith(said)
+        name = window_name(front if same else {"title": said})
         if name:
             body["target_app"] = name
+            if same:
+                self.show_program(front, name)
+
+    def _went_to(self, front: dict[str, Any]) -> str | None:
+        """The name of the window words went to. Its program's icon is added to the library on the side."""
+        name = window_name(front) or None
+        if name:
+            self.show_program(front, name)
+        return name
+
+    def show_program(self, front: dict[str, Any], name: str) -> None:
+        """Give the library the icon of a program, once for each program while PineLink runs."""
+        exe = str(front.get("exe") or "")
+        key = (exe.lower(), re.split(r" [-\u2013\u2014] ", name)[-1])
+        if key in self._programs_shown or not front.get("pid") or not shows_itself(exe, name):
+            return
+        self._programs_shown.add(key)
+
+        def send() -> None:
+            try:
+                png = program_icon(self.win32._program(int(front["pid"]), whole=True))
+                if png and self.spark.post("/notebook/programs", {"window": name, "icon": base64.b64encode(png).decode()}, timeout=8.0)[0] != 200:
+                    self._programs_shown.discard(key)  # try again with the next words
+            except Exception as exc:
+                log.debug("No icon for %s: %s", exe, exc)
+
+        threading.Thread(target=send, daemon=True).start()
 
     def _on_local_ble_phrase(self, phrase: dict[str, Any]) -> None:
         """Handle a speech phrase streamed directly over local Windows PC BLE."""
@@ -2146,7 +2245,7 @@ class PineLinkService:
                                 "paste_ms": paste_ms,
                                 "delivery_mode": delivery,
                                 "client_name": "PineLink-Nabu@" + socket.gethostname(),
-                                "target_app": window_name(fg) or None,
+                                "target_app": self._went_to(fg),
                             },
                             timeout=3.0,
                         )
@@ -2503,7 +2602,7 @@ class PineLinkService:
                                 "paste_ms": paste_ms,
                                 "delivery_mode": delivery,
                                 "client_name": "PineLink@" + socket.gethostname(),
-                                "target_app": window_name(fg) or None,
+                                "target_app": self._went_to(fg),
                             }, timeout=3.0)
                         self.last_transcript = {
                             "at": time.time(),
@@ -2741,7 +2840,7 @@ class PineLinkService:
                                     "paste_ms": paste_ms,
                                     "delivery_mode": "rtc_" + delivery,
                                     "client_name": "PineLink-RTC@" + socket.gethostname(),
-                                    "target_app": window_name(fg) or None,
+                                    "target_app": self._went_to(fg),
                                 }, timeout=3.0)
                             self.last_transcript = {
                                 "at": time.time(),

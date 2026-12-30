@@ -104,6 +104,12 @@ class Transition(BaseModel):
     parts: MoveParts
 
 
+class ProgramIcon(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    window: str = Field(min_length=1, max_length=400)
+    icon: str = Field(min_length=40, max_length=40_000)
+
+
 class TransitionPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(pattern=archive.ID)
@@ -552,6 +558,30 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     def transition_now(db):
         return {"design": kept(db, "page_transition", None), "pages": kept(db, "page_transition_pages", {})}
+
+    @app.get(base + "/notebook/programs")
+    def programs(client=read):
+        """The icons of the programs words went to, by the program's name."""
+        with store.connection() as db:
+            return {"items": kept(db, "program_icons", {})}
+
+    @app.post(base + "/notebook/programs")
+    def program_icon(req: ProgramIcon, client=write):
+        try:
+            png = base64.b64decode(req.icon, validate=True)
+        except binascii.Error:
+            png = b""
+        name = archive.program_key(req.window)
+        if not name or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(422, "That is not an icon")
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            icons = kept(db, "program_icons", {})
+            if icons.get(name) != req.icon:
+                icons.pop(name, None)
+                icons[name] = req.icon
+                keep(db, "program_icons", dict(list(icons.items())[-200:]))
+        return {"name": name}
 
     @app.get(base + "/notebook/transition")
     def transition(client=read):

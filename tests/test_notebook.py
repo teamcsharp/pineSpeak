@@ -867,13 +867,17 @@ def test_entries_say_which_pc_and_program_they_went_to(store):
     say(store, "nowhere in particular here", key="two")
     store.trace_upsert("one", client_name="PineBox@DESK", target_app="main.py - pineSpeak - Visual Studio Code")
     assert (page(store, "capture:one")["pc"], page(store, "capture:one")["app"]) == ("DESK", "Visual Studio Code")
-    assert page(store, "capture:two")["pc"] is None and page(store, "capture:two")["app"] is None
+    assert page(store, "capture:two")["pc"] is None and page(store, "capture:two")["app"] == "PineSpeak"
     for window, name in (("docbox - docBox - Antigra...", "Antigravity"), ("Pinespeak - pineSpeak - A...", "Antigravity"), ("Analyzing Gbox Spark Task...", "Antigravity"), ("Something else that was cut o...", "Other windows"),
                          ("pink", "Other windows"), ("Antigravity", "Antigravity"), ("(Unsaved) - Blender 4.5.18 LTS", "Blender"), ("ChatGPT \u2014 Mozilla Firefox", "Mozilla Firefox"),
                          ("Alex & x - YouTube - Brave", "Brave"), ("New folder - File Explorer", "File Explorer"), ("", None)):
         assert archive.app_name(window) == name, window
     assert page(store, "capture:one")["where"] == {"app": "Visual Studio Code", "project": "pineSpeak", "tab": "main.py", "pc": "DESK", "how": None}
-    assert page(store, "capture:two")["where"] is None
+    assert page(store, "capture:two")["where"] == {"app": "PineSpeak", "project": None, "tab": None, "pc": None, "how": "said"}
+    alone = {"app": None, "pc": None, "delivered": None, "board": 0, "source": "clip", "logged_at": time.time() - 60}
+    assert archive.where(alone) == {"app": "On the go", "project": None, "tab": None, "pc": None, "how": "away"}
+    assert archive.where({**alone, "logged_at": time.time()}) is None  # still being handed to a computer
+    assert archive.where({**alone, "source": "note", "board": 1})["how"] == "written"
     for window, app, project, tab in (("Pinebox App Performance Optimization - pinevoice-stack - Antigravity", "Antigravity", "pinevoice-stack", "Pinebox App Performance Optimization"),
                                       ("docbox - docBox - Antigra...", "Antigravity", "docBox", "docbox"), ("Analyzing Gbox Spark Task...", "Antigravity", None, "Analyzing Gbox Spark Task..."),
                                       ("Antigravity", "Antigravity", None, None), ("a - b.py - my-app - Visual Studio Code", "Visual Studio Code", "my-app", "a - b.py"),
@@ -905,3 +909,15 @@ def test_the_transition_design_is_shared_and_pages_can_differ(config):
         assert c.post(url + "/page", json={"id": "capture:one", "on": False}, headers=writer).json()["pages"] == {"capture:one": False}
         assert c.get(url, headers=auth()).json() == {"design": design, "pages": {"capture:one": False}}
         assert c.post(url + "/page", json={"id": "capture:one", "on": None}, headers=writer).json()["pages"] == {}
+
+
+def test_programs_keep_their_icon_under_the_name_entries_show(config):
+    app, url = create_app(config, start_worker=False, mount_mcp=False), BASE + "/notebook/programs"
+    icon = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(40)).decode()
+    with TestClient(app) as c:
+        add = lambda window, icon=icon, token="write-test-token": c.post(url, headers=auth(token), json={"window": window, "icon": icon})
+        assert add("a.py - b - Visual Studio Code").json() == {"name": "Visual Studio Code"}
+        assert add("x - Blender 4.5.18 LTS").status_code == add("pink").status_code == 200
+        assert add("y", base64.b64encode(bytes(60)).decode()).status_code == 422
+        items = c.get(url, headers=auth("write-test-token")).json()["items"]
+        assert items["Visual Studio Code"] == items["pink"] == icon and len(items) == 3

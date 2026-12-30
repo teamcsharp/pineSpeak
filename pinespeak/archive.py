@@ -308,12 +308,23 @@ def app_name(window):
     return re.sub(r"\s+v?\d+(?:\.\d+)+.*$", "", last).replace("\u200b", "") or last
 
 
+def program_key(window):
+    """What a program's icon is kept under: its name, or the whole title of a window that does not say its program."""
+    name = app_name(window)
+    return (window or "").strip() if name == "Other windows" else name
+
+
 def where(item):
     """Where the words went: the program, its project when it works in one, the tab or window, and how they got there."""
     window, app = (item["app"] or "").strip(), app_name(item["app"])
     pc = (item["pc"] or "").rsplit("@", 1)[-1].strip() or None
     if not app and not pc:
-        return None
+        if item["source"] == "clip":  # the pendant alone: no computer took these words
+            if time.time() - item["logged_at"] < 20:
+                return None  # the computer that takes them reports it a moment later
+            return {"app": "On the go", "project": None, "tab": None, "pc": None, "how": "away"}
+        return {"app": "PineSpeak", "project": None, "tab": "Quick Board" if item["board"] else None, "pc": None,
+                "how": "written" if item["source"] == "note" else "said"}
     tab, project = window, None
     split = re.split(r"( [-\u2013\u2014] )", window)
     if app == "Other windows":
@@ -339,14 +350,14 @@ def _view(row):
     item = dict(row)
     from .store import Store
     title = Store.recording_title(item["text"], "x", "x").rsplit(" \u00b7 ", 1)[0]
-    names = json.loads(item["projects"])
+    names, went = json.loads(item["projects"]), where(item)
     return {"id": item["id"], "source": item["source"], "title": item["title"] or item["auto_title"] or title, "own_title": item["title"],
             "text": item["text"], "page": item["page"], "ink": json.loads(item["ink"]) if item["ink"] else None, "original": item["original"], "spoken_at": item["spoken_at"],
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
             "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]),
-            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]), "where": where(item),
+            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]) or (went or {}).get("app"), "where": went,
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
 

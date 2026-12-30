@@ -788,6 +788,9 @@ def transitions(page, app, shots):
     page.fill("dialog #pop input", "kitchen")
     page.locator("dialog #pop .row", has_text="Kitchen").click()
     until(lambda: "Kitchen" in page.locator(".engine .sets button").nth(0).inner_text(), "another font")
+    # The widget starts level with the capital letters of the title.
+    level = page.evaluate("(() => { const t = document.querySelector('#doc .title'), w = document.querySelector('#doc .when .in'); return w.getBoundingClientRect().top - t.getBoundingClientRect().top; })()")
+    assert 5 < level < 16, level
     # Every row has the same space to the next, whatever the fonts: measured on the letters' own boxes.
     gaps = page.evaluate("""() => { const r = [...document.querySelector('.engine .wstage .when .in').children].map(n => n.getBoundingClientRect()); return r.slice(1).map((q, k) => q.top - r[k].bottom); }""")
     assert len(gaps) == 4 and max(gaps) - min(gaps) < .6 and 10 < gaps[0] < 16, gaps
@@ -795,9 +798,9 @@ def transitions(page, app, shots):
     page.locator(".engine .run input").evaluate("n => { n.value = n.max; n.dispatchEvent(new Event('input')); }")
     month, spot = page.locator(".engine .wstage .wword.over"), lambda: page.evaluate("(() => { const r = q => document.querySelector(q).getBoundingClientRect(); return [r('.engine .wstage .wword.over').top - r('.engine .wstage .clock').top, r('.engine .wstage .wword.over').left - r('.engine .wstage .clock').left]; })()")
     m = month.bounding_box()
-    start = spot()
     page.mouse.click(m["x"] + m["width"] / 2, m["y"] + m["height"] / 2)
     until(lambda: page.locator(".engine .wpick button").count() == 4, "a frame with arrows")
+    start = spot()
     page.keyboard.press("ArrowUp")
     page.keyboard.press("ArrowUp")
     until(lambda: abs(spot()[0] - start[0] + 2) < .6 and abs(spot()[1] - start[1]) < .6, "up by two")
@@ -1047,10 +1050,18 @@ def reminders_and_clipboard(page, app, shots):
     # Under the heading: the program, project and tab the words went to, also when the report comes later.
     page.locator("#rows .row", has_text="oven").click()
     until(lambda: page.locator("#doc .sec").count() == 1 and "oven" in page.locator("#doc .body").inner_text(), "the oven page")
-    assert page.locator("#doc .whereto").count() == 0
+    line = lambda: " ".join(page.locator("#doc .whereto").inner_text().split())
+    assert line() == "Spoken to PineSpeak" and page.locator("#doc .whereto svg").count() == 1
+    grey = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    page.evaluate("icon => api('/notebook/programs', {window: 'a - b - Antigravity', icon}).then(loadPrograms)", grey)
     store.trace_upsert("nabu_m1", client_name="PineLink-Nabu@DESK", target_app="Pinebox App Performance Optimization - pinevoice-stack - Antigravity",
                        delivery_mode="nabu_inserted", delivered_at=time.time())
-    until(lambda: page.locator("#doc .whereto").count() == 1, "where it was spoken into")
+    until(lambda: "Antigravity" in line(), "where it was spoken into")
+    until(lambda: page.locator("#doc .whereto img.prog").count() == 1, "the program's icon")
+    page.evaluate("void Object.assign(items.get(order[0]), {where: {app: 'On the go', how: 'away'}})")
+    assert page.evaluate("whereTo(items.get(order[0])).textContent").startswith("SpokenOn the go") and page.evaluate("whereTo(items.get(order[0])).querySelector('svg').innerHTML === svg('car').innerHTML")
+    page.evaluate("load().then(show)")
+    until(lambda: "Antigravity" in line(), "the real one again")
     assert " ".join(page.locator("#doc .whereto").inner_text().split()) == "Typed into Antigravity \u203a pinevoice-stack \u203a Pinebox App Performance Optimization \u00b7 DESK"
     assert page.locator("#doc .whereto").bounding_box()["y"] > page.locator("#doc .meta").bounding_box()["y"]
     if shots:
