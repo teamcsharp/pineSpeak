@@ -188,3 +188,26 @@ Under `/api/v1/pinespeak`; reading needs `read`, changing needs `write`.
 - `POST /nabu/notebook` (write and device) opens the notebook on the active PC
 
 Browser check: `python scripts/notebook_smoke.py`, and again with `--ribbon`, `--board` and `--lines` (needs Playwright; uses a temporary library).
+
+## Projects in the list, and the timeline
+
+Every line in the list shows the program its words went to and the project they are for. The project comes from the folder open in VS Code or Antigravity; `folders` in `pinespeak/static/projects.json` names folders that are called differently from their product. A project without a product of its own shows two letters of its name.
+
+**Timeline** in the sidebar shows, for one project or all of them: how many prompts, words and minutes, by day, computer and program, what they were about, and every prompt in order. Click a computer or a subject to narrow it. "Copy them all" copies the prompts in order.
+
+## One page out of several entries
+
+Select entries, right-click, **Make a Plan or Document** (or "Make a plan from them" in the timeline). Spark's own model (`plan_model` in the config) writes an action plan, one continuous document, or first asks multiple-choice questions whose answers go into the plan. It takes a few minutes and works in the background. What the model leaves out is added word for word under a heading of its own.
+
+## Radio commands
+
+| Say | What happens |
+|---|---|
+| "From the manager's office, ..." | The message goes on the air as the manager upstairs and the DJs answer it |
+| "Call in, ..." | A caller says this one line |
+| "Play song, ..." | The song, or the nearest one to what was said |
+| "Add topic, ..." or "Topic, ..." | A topic for the DJs |
+
+These are kept under Commands and left out of the prompt lists. What PineSpeak hands to Pine Box, and what it does until Pine Box has its side of it, is in RADIO_COMMANDS.md.
+
+While dictating into a page, the note follows the pendant and goes away by itself when the pendant stops.

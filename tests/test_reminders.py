@@ -247,3 +247,30 @@ def test_the_rolling_clipboard(tmp_path):
         clips.change(db, macro["id"], removed=True)
         with pytest.raises(KeyError):
             clips.change(db, macro["id"], removed=True)
+
+
+def test_the_manager_and_topics(center):
+    station = Station()
+    c = center(station)
+    assert preview(c, "From the manager. I want to rip out all the water pipes") == ("manager", "I want to rip out all the water pipes")
+    assert preview(c, "From the manager's office, put copper in")[0] == "manager"
+    assert preview(c, "From the managers I know, few would") is None
+    assert preview(c, "Topic, why do cats purr?") == ("radio", "why do cats purr?") and preview(c, "Add topic: rain")[0] == "radio"
+    assert preview(c, "Topics like this are hard") is None
+    reply = asyncio.run(c.send("manager", "rip out the pipes"))
+    assert reply.startswith("On the radio: the manager") and station.paused is False
+    done = [(p, b) for m, p, b in station.calls if m == "POST"]
+    assert [p for p, _ in done] == ["/api/radio/pause", "/api/dj/upstairs", "/api/dj/upstairs", "/api/dj/upstairs/p1/recut"]
+    assert done[3][1] == {"text": "Rip out the pipes", "air": True}
+    assert "next topic" in asyncio.run(center(Station(upstairs=False)).send("manager", "rip out the pipes"))
+
+
+def test_radio_messages_stay_out_of_the_prompts(tmp_path):
+    store = Store(tmp_path / "pinespeak.db")
+    with store.connection() as db:
+        for n, (text, target, state) in enumerate((("fix the menu", None, None), ("rip out the pipes", "manager", "done"), ("why cats purr", "radio", "late"))):
+            pid = archive.create(db, "<p>" + text + "</p>")["id"]
+            if target:
+                db.execute("INSERT INTO command_runs VALUES(?,?,'x','x',?,?,?,NULL,1,1)", (str(n), pid, target, text, state))
+        texts = lambda **k: {i["text"] for i in archive.listing(db, **k)["items"]}
+        assert texts() == {"fix the menu", "why cats purr"} and "rip out the pipes" in texts(view="commands") and texts(q="pipes") == {"rip out the pipes"}

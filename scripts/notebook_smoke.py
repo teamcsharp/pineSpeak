@@ -1176,6 +1176,86 @@ def reminders_and_clipboard(page, app, shots):
     until(lambda: page.locator("#saved").inner_text() == "Saved", "saved")
 
 
+def timeline(page, app, shots):
+    """The timeline of a project, and pages made out of several entries."""
+    store, now = app.state.store, time.time()
+    said = ("Make the DocBox menu green and the header taller", "System 3 of the PineBox radio needs a louder intro", "The DocBox header needs a clock in system 3",
+            "DocBox should open files faster than it does today", "Move the DocBox header down by ten pixels")
+    for day in range(6):
+        for n, text in enumerate(said[:2 + day % 4]):
+            key = f"nabu_t{day}{n}"
+            store.save_capture(key, "nabu", [(key, text)], complete=True, started_at=now - day * 86400 - n * 60)
+            with store.connection() as db:
+                db.execute("INSERT OR REPLACE INTO dictation_traces(session_id,created_at,updated_at,client_name,target_app,delivery_mode) VALUES(?,?,?,?,?,'inserted')",
+                           (key, now, now, ("a@MAIN-PC", "a@LAPTOP")[(day + n) % 2], "main.py - docBox - Visual Studio Code"))
+    page.evaluate("load()")
+    page.wait_for_timeout(500)
+    page.locator("#views [data-report]").click()
+    box = page.locator("#report")
+    until(lambda: box.locator(".tile2").count() == 6, "the numbers")
+    assert page.locator("#views .t").all_inner_texts()[4] == "Timeline"
+    number = lambda n: box.locator(".tile2 b").nth(n).inner_text()
+    assert box.locator(".chip[aria-pressed=true]").first.inner_text().startswith("DocBox"), box.locator(".chip").all_inner_texts()
+    everything = int(number(0))
+    assert everything == box.locator(".line2").count() and everything > 12 and box.locator(".legend2 span").count() == 3
+    assert box.locator(".bar2").count() == len(set(box.locator(".line2").evaluate_all("all => all.map(n => n.dataset.day)")))  # today, too
+    order = [n for n in box.locator(".line2").evaluate_all("all => all.map(n => n.dataset.day)")]
+    assert order == sorted(order)
+    box.locator(".bar2").last.hover()
+    assert box.locator(".tip2").is_visible() and "MAIN-PC" in box.locator(".tip2").inner_text()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-timeline.png"))
+    box.locator(".seg button", has_text="Words").click()
+    assert "Words by day" in box.inner_text()
+    box.locator("td button", has_text="LAPTOP").click()
+    until(lambda: 0 < int(number(0)) < everything, "one computer only")
+    box.locator("td button", has_text="LAPTOP").click()
+    box.locator("input[type=search]").fill("system 3")
+    until(lambda: 0 < int(number(0)) < everything and box.locator("input[type=search]").evaluate("n => n === document.activeElement"), "one subject only")
+    box.locator("button", has_text="Copy them all").click()
+    until(lambda: "copied in order" in page.locator("#say").inner_text(), "copied")
+    # Out of these: questions, then a plan with the answers.
+    asked, state = [], {}
+    def plans(route):
+        path = route.request.url.split("/notebook/plans")[1]
+        if not path:
+            asked.append(route.request.post_data_json)
+            state.update(id="j", kind=asked[-1]["kind"], state="reading", done=0, of=3, words=0, page=None, questions=None, error=None)
+        elif state["state"] == "reading":
+            state.update(state="writing", words=40)
+        else:
+            state.update(state="done", questions=[{"question": "Which clock?", "answers": ["Digital", "Analog"], "many": False}] if state["kind"] == "questions" else None,
+                         page=None if state["kind"] == "questions" else made)
+        route.fulfill(json=state)
+    from pinespeak import archive
+    with store.connection() as db:
+        made = archive.create(db, "<h2>Goal</h2><p>A clock.</p>", "DocBox plan")["id"]
+    page.route("**/notebook/plans**", plans)
+    box.locator("button", has_text="Make a plan from them").click()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-ways.png"))
+    page.locator(".way", has_text="Questions first").click()
+    until(lambda: "Reading what you said, part 1 of 2" in page.locator(".planning").inner_text(), "it tells what it does")
+    until(lambda: page.locator(".askq").count() == 1, "the questions")
+    page.locator(".askq label", has_text="Digital").click()
+    page.locator(".askq input[type=text]").fill("with seconds")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-ask.png"))
+    page.locator("#dialog .primary").click()
+    until(lambda: page.locator("#doc .title").count() == 1 and page.locator("#doc .title").input_value() == "DocBox plan", "the plan opens")
+    assert asked[0]["kind"] == "questions" and asked[1] == {"ids": asked[0]["ids"], "kind": "plan", "answers": [{"question": "Which clock?", "answer": "Digital; with seconds"}]}
+    assert page.locator(".planning").count() == 0 and box.is_hidden() and not page.locator("#page").evaluate("n => n.inert")
+    # Escape and any row close the timeline.
+    page.locator("#views [data-report]").click()
+    until(lambda: box.locator(".tile2").count() == 6, "open again")
+    page.keyboard.press("Escape")
+    assert box.is_hidden()
+    # Something sent to the radio is told.
+    page.evaluate("""() => {window.api0 = api; const was = fetch; window.fetch = (u, o) => String(u).includes('/commands/runs') ? Promise.resolve(new Response(JSON.stringify({items: [
+        {id: 'r1', target: 'manager', state: 'done', reply: "On the radio: the manager's message", updated_at: Date.now() / 1000 + 5}]}))) : was(u, o); return tellAired();}""")
+    assert "On the radio: the manager" in page.locator(".aired").inner_text()
+
+
 def films_and_learning(page, app, shots):
     """A player under a video link, out of the way of a selection, and words learned from a correction."""
     from pinespeak import learning
@@ -1700,6 +1780,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook reminders passed")
+                return
+            if "--timeline" in sys.argv:
+                timeline(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook timeline passed")
                 return
             if "--transition" in sys.argv:
                 transitions(page, app, shots)

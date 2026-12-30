@@ -33,6 +33,19 @@ _PAGE_LIMIT = 3_000_000  # pictures are kept inside the page; PineLink passes on
 View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed"]
 
 
+class PlanAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=3000)
+
+
+class MakePlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[str, Field(pattern=archive.ID)]] = Field(min_length=1, max_length=2000)
+    kind: Literal["document", "plan", "questions"]
+    answers: list[PlanAnswer] = Field(default=[], max_length=20)
+
+
 class NewPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: str = Field(min_length=1, max_length=_PAGE_LIMIT)
@@ -283,7 +296,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -431,6 +444,26 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         body = archive.markdown(items) if format == "md" else json.dumps(items, ensure_ascii=False, indent=1)
         return Response(body, media_type="text/markdown" if format == "md" else "application/json",
                         headers={"Content-Disposition": f'attachment; filename="pinespeak-{view}.{format}"'})
+
+    @app.post(base + "/notebook/plans")
+    async def plan(req: MakePlan, client=write):
+        """Start making one page, or questions, out of several entries."""
+        try:
+            return plans.start(req.ids, req.kind, [a.model_dump() for a in req.answers])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get(base + "/notebook/plans/{job}")
+    async def plan_state(job: str, client=read):
+        if job not in plans.jobs:
+            raise HTTPException(404, "Spark restarted before this was finished. Start it again")
+        return plans.jobs[job]
+
+    @app.post(base + "/notebook/plans/{job}/stop")
+    async def plan_stop(job: str, client=write):
+        if job not in plans.jobs:
+            raise HTTPException(404, "It is no longer running")
+        return plans.stop(job)
 
     @app.post(base + "/notebook/pages")
     def create(req: NewPage, client=write):

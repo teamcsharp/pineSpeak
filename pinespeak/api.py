@@ -18,6 +18,7 @@ from .session_reference import validate_override
 from .worker import Worker,DeviceUnavailable,DeviceDeleteError
 from .live_link import LiveLink,LiveError
 from .watch import WatchMode
+from .plans import Plans
 from .titles import Titles
 from .button_link import ButtonLink
 from .nabu_dictation import ExternalDictationRouter
@@ -250,6 +251,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                 yield
         finally:
             await titles.close()
+            await plans.close()
             await screen.close()
             await extraction.close()
             await button.close()
@@ -298,6 +300,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     gadgets=Devices(store,worker,nabu,worker.commands,config)
     screen=PendantScreen(store,config.data_dir/"pendant_screen",config.clip_url)
     titles=Titles(store,config.ollama_url,config.title_model)
+    plans=Plans(store,config.ollama_url,config.plan_model)
     watch=WatchMode(store,live,worker,screen,config.data_dir/"watch")
     speech=worker.casual=nabu.casual=Casual(store)
     buttons=PendantButtons(store,nabu,worker.commands,gadgets,watch,speech)
@@ -309,7 +312,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                      lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
                      gadgets,device,buttons,screen,watch,nabu.dictate_to_page,config.data_dir/"board",
-                     lambda req:ink.read(config.ollama_url,config.title_model,req))
+                     lambda req:ink.read(config.ollama_url,config.title_model,req),plans)
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 

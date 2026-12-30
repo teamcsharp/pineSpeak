@@ -14,6 +14,7 @@ import httpx
 from .adapters import Clip,Whisper,session_id
 from .media import Media,atomic_json,digest_file
 from .archive import clip_time
+from . import onair
 from .commands import CommandCenter
 from .store import StoreConflict
 
@@ -201,6 +202,7 @@ class Worker:
         self.operation=asyncio.Lock()
         self.live_link=None
         self.commands=CommandCenter(store,config.clients_file.parent/"targets.json")
+        self.commands.recorded=lambda pid,triggers:onair.clip(store,self.whisper,pid,triggers)
 
     def presence(self):
         now=time.time()

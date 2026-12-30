@@ -633,7 +633,7 @@ class LiveLink {
       this.targets.delete(sid);this.buttonActive=this.targets.size>0;
       this.buttonRecording=[...this.targets.values()].some(item=>item.recording);
       if(saved.failed){this.buttonReceipt('error','','This recording could not finish processing. Check its saved entry in PineSpeak.',4500);continue;}
-      if(saved.command){this.copied=false;this.trace('command',{start_event_id:saved.order});this.buttonReceipt('finished','Command heard',saved.command+'. The Notebook shows the answer.',4500);continue;}
+      if(saved.command){this.copied=false;this.trace('command',{start_event_id:saved.order});this.buttonReceipt('finished',saved.toRadio?'Sent to the radio':saved.toDocument?'Added to your document':'Command heard',saved.toRadio?saved.command+'. It is kept under Commands.':saved.toDocument?'Casual speak is on.':saved.command+'. The Notebook shows the answer.',4500);continue;}
       const original=saved.text,baseText=plainText(original);
       this.projects=projectsIn(original);
       const text=this.native?.universalButtonPaste===true?(formatDialogue(original)||baseText):baseText;
@@ -986,7 +986,7 @@ class LiveLink {
           if(original.length>2000000||buffered+original.length>8000000)saved.failed=true;
           else{
             saved.complete=true;saved.text=original;
-            if(typeof body.command?.name==='string')saved.command=body.command.name.slice(0,80);
+            if(typeof body.command?.name==='string'){saved.command=body.command.name.slice(0,80);saved.toRadio=['radio','djs','manager','callin'].includes(body.command.target);saved.toDocument=body.command.target==='document';}
             const nowMs=this.clock();
             saved.clockOffsetMs=Number.isFinite(serverTime)?(serverTime*1000-nowMs):0;
             saved.receivedAtServer=(nowMs+saved.clockOffsetMs)/1000;

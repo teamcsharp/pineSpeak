@@ -16,7 +16,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from . import board, clips, failed, ink, references, reminders
-from .commands import initialize as initialize_commands, filed, own_words
+from .commands import ON_AIR, initialize as initialize_commands, filed, own_words
 from .product_icons import product_id, words
 
 SCHEMA = """
@@ -296,6 +296,9 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False):
     # Clear noises have a list of their own. Searching still finds them everywhere.
     if not failures and not q.strip() and view not in ("failed", "removed", "board"):
         clauses.append("NOT (" + " AND ".join(["failed_sure(text)", *failed.WHERE]) + ")")
+    # What was sent to the radio station is no prompt: it has its place under Commands.
+    if not failures and not q.strip() and not book and view in ("all", "projects"):
+        clauses.append("(run.id IS NULL OR run.state='late' OR run.target NOT IN (" + ",".join(f"'{t}'" for t in ON_AIR) + "))")
     for m in _WENT.finditer(q):
         part, name = m[1].lower(), re.sub(r"\\(.)", r"\1", m[2]).strip()
         clause = went(part) + "=?"

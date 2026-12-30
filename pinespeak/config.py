@@ -15,6 +15,8 @@ class Config:
     # Writes the notebook's titles. An empty model turns that off.
     ollama_url: str = "http://127.0.0.1:11434"
     title_model: str = "gemma4:e2b"
+    # Makes a plan or one document out of several entries. An empty model turns that off.
+    plan_model: str = "gemma4:e4b-it-qat"
     # Decides whether a computer asking for its PineLink key is signed in to Pine Box.
     pinebox_url: str = "http://127.0.0.1:8096"
     public_url: str = "http://10.89.1.246:8179"

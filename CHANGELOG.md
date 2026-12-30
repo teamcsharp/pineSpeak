@@ -14,6 +14,10 @@ A "Thank you." that the speech engine writes for the silence at the end is taken
 
 The note shown while dictating follows the pendant: it goes away by itself when the pendant stops.
 
+A timeline shows how much was said for each project, when, on which computer and about what. Several entries can be made into an action plan, one document, or questions to answer first, by a model on Spark.
+
+"From the manager's office", "Call in", "Play song" and "Add topic" go to the radio station and stay out of the prompt lists.
+
 Every request gets a short written title, made in the background by a small model on Spark.
 
 Playing a recording slides a media player down over the page: pictures of what the recording is about, its title, when and on which device it was said, which computer transcribed it, previous / play / next, a sound meter and a position slider.

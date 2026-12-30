@@ -30,12 +30,22 @@ CREATE INDEX IF NOT EXISTS command_runs_created ON command_runs(created_at DESC)
 HOURS = 3600
 KEEP_TRYING = 24 * HOURS  # both for words that reach Spark late and for systems that are down
 RETRY = (2, 3, 5, 10, 15, 30)
+TOPICS = ["topic", "add topic", "add a topic", "new topic", "radio topic", "topic for the radio", "add a topic to the radio"]
+# Said to the station: kept under Commands, and left out of the other lists.
+ON_AIR = ("radio", "djs", "manager", "callin", "repair")
+# What the station calls them on its own route for these, see docs/RADIO_COMMANDS.md.
+VOICE = {"radio": "topic", "djs": "song", "manager": "manager", "callin": "callin"}
 # {all} is everything said, {rest} is what followed the trigger.
 STARTERS = (
     dict(id="idea-board", name="Add to idea board", target="ideas", template="{rest}", max_age=0,
          triggers=["add to idea board", "add to the idea board", "add to my idea board", "add this to the idea board", "new idea"]),
     dict(id="radio", name="Give the DJs a topic", target="radio", template="{rest}",
-         triggers=["to the radio", "to the radio station", "tell the radio"]),
+         triggers=["to the radio", "to the radio station", "tell the radio", *TOPICS]),
+    dict(id="manager", name="From the manager", target="manager", template="{rest}",
+         triggers=["from the manager", "from the managers office", "this is the manager", "message from the manager", "from the man upstairs"]),
+    dict(id="callin", name="Call in", target="callin", template="{rest}", triggers=["call in", "call into the radio", "call the radio", "call the station"]),
+    dict(id="song", name="Play a song", target="djs", template="Play {rest}",
+         triggers=["play song", "play the song", "play a song", "request song", "song request", "request a song"]),
     dict(id="djs", name="To the DJs", target="djs", template="{rest}",
          triggers=["to the DJs", "to the DJ", "tell the DJs", "tell the DJ", "message to the DJs"]),
     dict(id="reminder", name="Reminder", target="reminders", template="{rest}", max_age=0,
@@ -51,7 +61,7 @@ STARTERS = (
     dict(id="pinebox", name="Pine Box, ...", target="pinebox", template="{rest}", by_name=1, triggers=["pine box"]),
     dict(id="gbox", name="gBox, ...", target="gbox", template="{rest}", by_name=1, triggers=["g box"]),
 )
-BUILT_IN = {"ideas": "Idea board", "reminders": "Reminders", "djs": "Pine Box radio: the DJs", "radio": "Pine Box radio: next topic", "pinebox": "Pine Box: spoken command",
+BUILT_IN = {"ideas": "Idea board", "reminders": "Reminders", "djs": "Pine Box radio: the DJs", "radio": "Pine Box radio: next topic", "manager": "Pine Box radio: the manager upstairs", "callin": "Pine Box radio: a caller", "pinebox": "Pine Box: spoken command",
             "repair": "Pine Box: repair the station"}
 _ASKED = re.compile(r"^\W*(?:(?:so|alright|all right|well|also|and|hey|ok|okay|um|uh|please|(?:can|could|would|will) you|i (?:need|want) you to)\b\W*)+(?=remind me\b)", re.I)
 _CALL = r"^\W*(?:(?P<hey>hey|ok|okay)\b\W*|(?:um|uh|please)\b\W*)*"
@@ -101,6 +111,11 @@ def initialize(db):
             if left and left != had:
                 db.execute("UPDATE voice_commands SET triggers=? WHERE id=?", (json.dumps(left), row["id"]))
         db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_launch_words','1')")
+    if not db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_manager'").fetchone():
+        _seed(db, [s for s in STARTERS if s["id"] in ("manager", "callin", "song")])
+        for row in db.execute("SELECT id,triggers FROM voice_commands WHERE id='radio'").fetchall():
+            db.execute("UPDATE voice_commands SET triggers=? WHERE id=?", (json.dumps(list(dict.fromkeys([*json.loads(row["triggers"]), *TOPICS]))), row["id"]))
+        db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_manager','1')")
     if not db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_wait'").fetchone():
         # They used to be dropped after 5 minutes (12 hours for topics).
         db.execute("UPDATE voice_commands SET max_age=? WHERE max_age IN (300,43200)", (KEEP_TRYING,))
@@ -143,7 +158,7 @@ def _after(text, trigger, by_name):
 
 def match(items, text):
     """The enabled command with the longest matching trigger, and the words after it."""
-    text = _ASKED.sub("", _DJS.sub("DJs", str(text or "")))
+    text = _ASKED.sub("", _DJS.sub("DJs", re.sub(r"\bmanager['\u2019]s\b", "managers", str(text or ""), flags=re.I)))
     spoken = next((i for i in items if i["id"] == "command" and i["enabled"]), None)
     if spoken:  # "Command, ..." goes to whichever command the rest starts, or else to Pine Box
         rest = next((r for t in spoken["triggers"] if (r := _after(text, t, False))), None)
@@ -227,6 +242,7 @@ def _status(exc):
 
 class CommandCenter:
     def __init__(self, store, targets_file):
+        self.recorded = None  # makes the MP3 of what was said, see onair.py
         self.store, self.targets_file = store, Path(targets_file)
         self._targets, self._stamp, self.tasks, self.down = {}, None, set(), {}
 
@@ -378,7 +394,7 @@ class CommandCenter:
 
     async def perform(self, run):
         """Send it, and keep trying for a day while the system it is for cannot be reached."""
-        place = "pinebox" if run["target"] in ("pinebox", "radio", "repair", "djs") else run["target"]
+        place = "pinebox" if run["target"] in ("pinebox", *ON_AIR) else run["target"]
         line, since, unsure, tries = self.down.setdefault(place, []), time.time(), run.get("unsure", False), 0
         if unsure:
             since = run["created_at"]
@@ -394,11 +410,11 @@ class CommandCenter:
                         item = db.execute("SELECT * FROM voice_commands WHERE id=?", (run["command_id"],)).fetchone()
                     item = view({**dict(item), "uses": 0}) if item else None
                     if unsure and await self._topic_arrived(run["sent"], since):
-                        reply = "Queued as the DJs' next topic"
+                        reply = "On the radio: queued as the DJs' next topic"
                     else:
                         if item and item["station_check"]:
                             await self._ask_station(run["sent"], item["station_check"])
-                        reply = await self.send(run["target"], run["sent"], item)
+                        reply = await self.on_air(run, item) or await self.send(run["target"], run["sent"], item)
                     self._set(run, "done", str(reply or "Done")[:4000])
                     return
                 except (NotDelivered, Uncertain) as exc:
@@ -466,6 +482,10 @@ class CommandCenter:
         targets = self.targets()
         if target_id == "djs":
             return await self._to_the_djs(sent)
+        if target_id == "callin":
+            return await self.send("radio", "A caller said this and then was cut off: " + sent)
+        if target_id == "manager":
+            return await self._the_manager(sent)
         if target_id in ("pinebox", "radio", "repair"):
             target = targets.get("pinebox")
             if not target:
@@ -475,7 +495,7 @@ class CommandCenter:
                 if target_id == "radio":
                     answer = await self._post(client, "Pine Box", base + "/api/dj/topics", headers=headers, json={"text": sent[:400], "kind": "topic", "next": True})
                     self._ok(answer, "Pine Box")
-                    return "Queued as the DJs' next topic" + (" (first 400 characters)" if len(sent) > 400 else "")
+                    return "On the radio: queued as the DJs' next topic" + (" (first 400 characters)" if len(sent) > 400 else "")
                 try:
                     answer = await self._post(client, "Pine Box", base + "/v1/chat/completions", headers=headers,
                                                json={"stream": False, "messages": [{"role": "user", "content": sent}]})
@@ -542,8 +562,17 @@ class CommandCenter:
             track = None
             if song:
                 asked = set(re.findall(r"\w{2,}", song.lower()))
-                hits = (await ask("GET", "/api/music/search", params={"q": song, "limit": 5})).get("results") or []
-                track = next((h for h in hits if asked & set(re.findall(r"\w{2,}", (str(h.get("title")) + " " + str(h.get("artist"))).lower()))), None)
+                asked = asked - {"the", "and", "by", "of", "to", "in", "on", "me", "my", "it", "is", "that", "one", "song"} or asked
+                bare = re.sub(r"\s+by\s+.*$", "", song, flags=re.I)
+                near = sorted((w for w in asked if len(w) > 3), key=len, reverse=True)[:3]
+                best = 0
+                for q in dict.fromkeys([song, bare, *near]):  # the nearest track, when nothing is called just that
+                    for h in (await ask("GET", "/api/music/search", params={"q": q, "limit": 5})).get("results") or []:
+                        score = len(asked & set(re.findall(r"\w{2,}", (str(h.get("title")) + " " + str(h.get("artist"))).lower())))
+                        if score > best:
+                            track, best = h, score
+                    if track:
+                        break
                 if track is None:
                     raise CommandError("Pine Box has no song like \u201c" + song + "\u201d")
             if (await ask("GET", "/api/radio/pause")).get("paused"):
@@ -561,7 +590,63 @@ class CommandCenter:
                                              + (", and it is on now." if at_once else ", and it is up next.") + " Tell everyone what you make of it.")
             return said + (". The DJs have the message from upstairs" if told else ". The message from upstairs could not be sent")
 
-    async def _from_upstairs(self, client, base, words):
+    async def on_air(self, run, item):
+        """Hand it to the station's own route for voice commands, with the recording. None when the station has no such route yet."""
+        kind, target = VOICE.get(run["target"]), self.targets().get("pinebox")
+        if not kind or not target:
+            return None
+        url = target["url"].rstrip("/") + "/api/radio/voice-command"
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=5), trust_env=False, headers={**self._headers(target), "User-Agent": "PineSpeak"}) as client:
+            try:
+                can = await client.get(url)
+                if can.status_code != 200 or kind not in can.json()["kinds"]:
+                    return None
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                return None  # the older routes tell what is wrong
+            audio = None
+            if kind in ("manager", "callin") and self.recorded:
+                try:
+                    audio = await self.recorded(run["prompt_id"], (item or {}).get("triggers") or [])
+                except Exception as exc:
+                    log.warning("The recording for the radio could not be made: %s", type(exc).__name__)
+            with self.store.connection() as db:
+                row = db.execute("SELECT source,spoken_at FROM prompts WHERE id=?", (run["prompt_id"],)).fetchone()
+            text = re.sub(r"^Play (?=.)", "", run["sent"]) if kind == "song" else run["sent"]
+            answer = await self._post(client, "Pine Box", url, files={
+                **{k: (None, str(v)) for k, v in {"id": run["id"], "kind": kind, "text": text, "said_at": row["spoken_at"] if row else run["created_at"],
+                                                  "source": "nabu" if row and row["source"] == "nabu" else "pendant"}.items()},
+                **({"audio": ("message.mp3", audio, "audio/mpeg")} if audio else {})})
+            if answer.status_code in (400, 404, 409, 422):
+                try:
+                    raise CommandError(str(answer.json()["detail"])[:300])
+                except (ValueError, KeyError, TypeError):
+                    pass
+            self._ok(answer, "Pine Box")
+            try:
+                return "On the radio: " + str(answer.json()["reply"])[:400]
+            except (ValueError, KeyError, TypeError):
+                return "On the radio"
+
+    async def _the_manager(self, sent):
+        """Say it over the station's intercom as the manager upstairs. The DJs answer it on air, and the station keeps it with the manager's other pages."""
+        target = self.targets().get("pinebox")
+        if not target:
+            raise CommandError("Pine Box is not set up as a command target")
+        base = target["url"].rstrip("/")
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180, connect=5), trust_env=False, headers={**self._headers(target), "User-Agent": "PineSpeak"}) as client:
+            try:
+                paused = await client.get(base + "/api/radio/pause")
+                self._ok(paused, "Pine Box")
+                if paused.json().get("paused"):
+                    self._ok(await client.post(base + "/api/radio/pause", json={"paused": False}), "Pine Box")
+            except httpx.HTTPError as exc:
+                raise NotDelivered("Pine Box is not answering") from exc
+            told = await self._from_upstairs(client, base, sent[:1].upper() + sent[1:], "what the manager just told them")
+        if not told:
+            raise CommandError("The radio did not take the manager's message")
+        return "On the radio: the manager's message is read out and the DJs answer it" if told == "page" else "On the radio: the intercom is not working, so this is the DJs' next topic"
+
+    async def _from_upstairs(self, client, base, words, about="the song they were just told to play"):
         """Page the booth over the intercom with these words; the DJs answer on air. Otherwise it is their next topic.
         The station writes a page of its own first, which then gets these words."""
         page = None
@@ -569,15 +654,15 @@ class CommandCenter:
             made = await client.post(base + "/api/dj/upstairs", json={})
             made.raise_for_status()
             page = made.json()["id"]
-            (await client.post(base + "/api/dj/upstairs", json={"id": page, "text": words, "gripe": "the song they were just told to play"})).raise_for_status()
+            (await client.post(base + "/api/dj/upstairs", json={"id": page, "text": words, "gripe": about})).raise_for_status()
             (await client.post(base + "/api/dj/upstairs/" + page + "/recut", json={"text": words, "air": True})).raise_for_status()
-            return True
+            return "page"
         except (httpx.HTTPError, ValueError, KeyError):
             log.warning("upstairs_page_failed")
         try:
             if page:
                 await client.delete(base + "/api/dj/upstairs/" + page)
-            return (await client.post(base + "/api/dj/topics", json={"text": words[:400], "kind": "topic", "next": True})).is_success
+            return (await client.post(base + "/api/dj/topics", json={"text": words[:400], "kind": "topic", "next": True})).is_success and "topic"
         except httpx.HTTPError:
             return False
 

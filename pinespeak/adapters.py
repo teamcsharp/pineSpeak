@@ -215,6 +215,13 @@ class Whisper:
         result["text"]=format_dialogue(await self._really_said(result["text"],buffer.getvalue()))
         return result
 
+    async def word_times(self,wav):
+        """(word, start, end) for everything heard in a short WAV."""
+        response=await self.client.post("/inference",files={"file":("head.wav",wav,"audio/wav")},timeout=60,
+            data={"response_format":"verbose_json","language":self.config.language,"max_len":"1","split_on_word":"true","token_timestamps":"true"})
+        response.raise_for_status()
+        return [(s["text"],float(s["start"]),float(s["end"])) for s in response.json()["segments"]]
+
     async def _really_said(self,text,wav):
         """Whisper writes "Thank you." for silence. Such an ending stays only when it is also heard without the silence."""
         at=phantom.ending(text)
