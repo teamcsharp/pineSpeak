@@ -330,7 +330,7 @@ function show(){
 // Which moment of a page its text on screen has: casual speak adds words to a page that is being typed on.
 const hasUpTo=new WeakMap();
 const asWas=new WeakMap(),done=[],undone=[];let burst=null,joined=null;
-const NAMES={page:'editing',title:'the title',tags:'tags',idea:'idea',projects:'products',removed:'removing',whole:'keeping',ink:'drawing'},htmlOf=i=>asPage(i);
+const NAMES={page:'editing',title:'the title',tags:'tags',idea:'idea',projects:'products',removed:'removing',whole:'keeping',ink:'drawing',crop:'the crop'},htmlOf=i=>asPage(i);
 function put(part){undone.length=0;if(joined&&done.at(-1)===joined)joined.push(part);else{done.push([part]);if(joined)joined=done.at(-1);}
  let size=0,k=done.length;while(k&&(size+=done[k-1].reduce((n,p)=>n+(p.key==='page'?p.from.length+p.to.length:50),0))<3e7&&done.length-k<300)k--;if(k>0)done.splice(0,Math.min(k,done.length-1));turns();}
 // A run of typing is one step. It ends at a pause, a new line, a click or a command, or after three seconds.
@@ -343,17 +343,18 @@ const undoButton=el('button',{type:'button',id:'undo',className:'turn',disabled:
 const unwritten=()=>{const at=document.activeElement,i=items.get(at?.closest?.('.sec')?.dataset.id),old=i&&(at.matches('.title')?i.title:at.matches('.tags')?i.tags.join(', '):null);return typeof old==='string'&&at.value!==old?{at,old}:null;};
 function unwrite(){const u=unwritten();if(!u)return false;u.at.value=u.old;turns();return true;}
 $('doc').addEventListener('input',e=>{if(e.target.matches('.title,.tags'))turns();});
-function turns(){for(const [b,name,keys,step]of[[undoButton,'Undo','Ctrl+Z',burst?[{key:'page'}]:done.at(-1)],[redoButton,'Redo','Ctrl+Y',undone.at(-1)]]){if(!b.firstChild)b.append(svg(name.toLowerCase()));b.disabled=!step&&!(b===undoButton&&unwritten());b.title=name+(step?' '+NAMES[step[0].key]:'')+' ('+keys+')';b.setAttribute('aria-label',b.title);}}
+function turns(){for(const [b,name,keys,step]of[[undoButton,'Undo','Ctrl+Z',burst?[{key:'page'}]:done.at(-1)],[redoButton,'Redo','Ctrl+Y',undone.at(-1)]]){if(!b.firstChild)b.append(svg(name.toLowerCase()));b.disabled=!step&&!(b===undoButton&&unwritten());b.title=name+(step?' '+(step.called||NAMES[step[0].key]):'')+' ('+keys+')';b.setAttribute('aria-label',b.title);}}
 const sameWords=(a,b)=>{const w=h=>{const d=new DOMParser().parseFromString(h,'text/html');return d.body.textContent.replace(/\s+/g,'');};return w(a)===w(b);};
-let queue=Promise.resolve();const turn=back=>queue=queue.then(()=>turnOne(back));  // quick presses follow each other
+let queue=Promise.resolve();const turn=back=>queue=queue.then(()=>cropping).then(()=>turnOne(back));  // quick presses follow each other
 const turnOne=guard(async back=>{try{settle();await flush();const from=back?done:undone,to=back?undone:done,step=from.pop();if(!step)return;let list=false,stale=false;to.push(step);  // moved at once: more may be typed while this is being saved
  try{ for(const p of back?[...step].reverse():step){const have=back?p.to:p.from,want=back?p.from:p.to;
   if(p.key==='page'){if(!bodyFor(p.id))await goTo([p.id]);const body=bodyFor(p.id);if(!body)throw Error('That page was not found');
    if(!sameWords(body.innerHTML,have)){stale=true;throw Error('This page was changed somewhere else since then. Use Versions to get earlier wording back.');}
-   const was=body.textContent;body.innerHTML=want;asWas.set(body,body.innerHTML);loadFonts(body);cursorAt(body,was);drafts.set(p.id,body);tidyFiles(p.id);await flush();}
+   const was=body.textContent,shots=()=>[...body.querySelectorAll('img')].map(n=>n.dataset.file).join(),had=shots();body.innerHTML=want;asWas.set(body,body.innerHTML);loadFonts(body);if(had===shots()||was!==body.textContent)cursorAt(body,was);drafts.set(p.id,body);tidyFiles(p.id);await flush();}
+  else if(p.key==='crop')await cropStep(p,back);
   else{await save(p.id,{[p.key]:want},true,true);if(p.key==='whole')list=true;if(p.key==='removed'){list=true;selected.delete(p.id);if(!want)selected.add(p.id);}}}
  }catch(e){const k=to.lastIndexOf(step);if(k>=0)to.splice(k,1);if(stale)from.length=0;else from.push(step);throw e;}
- if(list){await load();show();}say((back?'Undid ':'Did again: ')+NAMES[step[0].key]);}finally{turns();}});
+ if(list){await load();show();}say((back?'Undid ':'Did again: ')+(step.called||NAMES[step[0].key]));}finally{turns();}});
 const bodyFor=id=>$('doc').querySelector('.sec[data-id="'+CSS.escape(id)+'"] .body');
 // The cursor goes to the end of what changed.
 function cursorAt(body,was){const now=body.textContent;let k=0;while(k<now.length&&k<was.length&&now.at(-1-k)===was.at(-1-k))k++;let left=now.length-k,n;const w=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);body.focus({preventScroll:true});
@@ -662,7 +663,7 @@ function openInline(img){const id=img.closest('.sec').dataset.id,i=items.get(id)
  d.replaceChildren(el('h2',{id:'dialogTitle'},f.name),el('div',{className:'files one'},card),el('div',{className:'act'},el('button',{type:'button',className:'primary',on:{click:()=>d.close()}},'Close'),el('button',{type:'button',title:'The file stays on the page, above the text',on:{click:()=>{d.close();const p=img.parentNode;settle();img.remove();if(p!==body&&!p.childNodes.length)p.remove();edited(body);settle();}}},'Take out of the text')));
  d.addEventListener('close',()=>{if(!d.open)d.replaceChildren();},{once:true});d.showModal();void card.querySelector('video')?.play().catch(()=>{});}
 $('doc').addEventListener('click',e=>{const n=e.target;if(!n.matches?.('.body img[data-file]'))return;if(kindOf(n.alt)==='Videos')void guard(playHere)(n);else if(kindOf(n.alt)!=='Pictures')openInline(n);});
-$('doc').addEventListener('dblclick',e=>{const n=e.target;if(n.matches?.('.body img[data-file]')&&kindOf(n.alt)==='Pictures')openInline(n);});
+$('doc').addEventListener('dblclick',e=>{const n=e.target;if(n.matches?.('.body img[data-file]')&&kindOf(n.alt)==='Pictures'||n.matches?.('.files .file.pic .show img')){e.preventDefault();void guard(cropToProgram)(e,n);}});
 document.addEventListener('dragstart',e=>{const n=e.target;if(n.matches?.('.body img'))carried={img:n};});
 document.addEventListener('dragend',()=>{carried=null;hideSlots();});
 // Files can also be dropped in PineShare's list. One dropped anywhere else must not make Edge leave PineNote to open it.
@@ -1324,6 +1325,17 @@ async function snapsOf(blob,face,W,H){let borders=[];try{const b=new Uint8Array(
   if(to-from<60)return v;const g=light(),far=Math.min(40,Math.ceil(reach)),end=up?H:W,step=Math.max(1,(to-from)/300);let most=.55;for(let q=Math.max(1,Math.round(v)-far);q<=Math.min(end-1,Math.round(v)+far);q++){let hit=0,all=0;for(let a=from;a<to;a+=step,all++){const n=up?q*W+Math.floor(a):Math.floor(a)*W+q;if(Math.abs(g[n]-g[up?n-W:n-1])>9)hit++;}const s=hit/all-Math.abs(q-v)/far*.12;if(s>most){most=s;best=q;}}return best??v;};
  // The sides that are being moved: a letter each of n, e, s, w.
  return {crop([a,b,c,o],sides,reach,least){if(sides.includes('w'))a=Math.min(near(a,0,b,o,reach),c-least);if(sides.includes('e'))c=Math.max(near(c,0,b,o,reach),a+least);if(sides.includes('n'))b=Math.min(near(b,1,a,c,reach),o-least);if(sides.includes('s'))o=Math.max(near(o,1,a,c,reach),b+least);return [a,b,c,o];},
+  // The largest frame of long straight edges round a spot, inside a crop: for pictures that do not say where the windows were.
+  boxAt(x,y,[X,Y,X2,Y2]){if(borders.length)return null;x=Math.floor(x);y=Math.floor(y);const g=light(),w=X2-X,h=Y2-Y;
+   const runs=up=>{const from=up?Y:X,to=up?Y2:X2,lo=up?X:Y,hi=up?X2:Y2,at=up?x:y,need=Math.max(80,(hi-lo)*.1),out=[];
+    for(let q=from+1;q<to;q++){const edge=n=>{const k=up?q*W+n:n*W+q;return Math.abs(g[k]-g[k-(up?W:1)])>6;};let a=at,b=at,hits=0;
+     for(let n=at,miss=0;n>=lo&&miss<10;n--)if(edge(n)){a=n;hits++;miss=0;}else miss++;
+     for(let n=at+1,miss=0;n<hi&&miss<10;n++)if(edge(n)){b=n;hits++;miss=0;}else miss++;
+     if(b-a>=need&&hits/(b-a+1)>.8){const last=out.at(-1);if(last&&q-last.q<3){if(b-a>last.b-last.a)out[out.length-1]={q,a,b};}else out.push({q,a,b});}}
+    return [{q:from,a:lo,b:hi,rim:1},...out,{q:to,a:lo,b:hi,rim:1}];};
+   const up=runs(0),across=runs(1),left=up.filter(l=>l.q<=x),right=up.filter(l=>l.q>x),top=across.filter(l=>l.q<=y),low=across.filter(l=>l.q>y),holds=(l,a,b)=>l.a<=a+8&&l.b>=b-8;let best=null,most=0;
+   for(const l of left)for(const r of right){const wide=r.q-l.q;if(wide<120)continue;for(const t of top)if(holds(t,l.q,r.q))for(const u of low){const tall=u.q-t.q;if(tall<80||wide*tall<=most||wide>w*.97&&tall>h*.97||(l.rim||0)+(r.rim||0)+(t.rim||0)+(u.rim||0)>2||!holds(u,l.q,r.q)||!holds(l,t.q,u.q)||!holds(r,t.q,u.q))continue;most=wide*tall;best=[l.q,t.q,r.q,u.q];}}
+   return best;},
   windowAt(x,y){const w=borders.find(([l,t,r,b])=>x>=l&&x<r&&y>=t&&y<b);return w?[Math.max(0,w[0]),Math.max(0,w[1]),Math.min(W,w[2]),Math.min(H,w[3])]:null;}};}
 function drawMark(g,m,unit){const w=m.w*unit;g.save();g.strokeStyle=g.fillStyle=m.c;g.lineWidth=m.k==='marker'?w*4:w;g.lineCap=m.k==='marker'?'butt':'round';g.lineJoin='round';if(m.k==='marker')g.globalAlpha=.4;const p=m.p;
   if(m.k==='text'){const size=w*7;g.font='600 '+size+'px "Segoe UI",sans-serif';g.textBaseline='top';g.lineWidth=size/9;g.strokeStyle=/^#(0{6}|a5764a)$/.test(m.c)?'#ffffffcc':'#000000aa';m.t.split('\n').forEach((t,n)=>{g.strokeText(t,p[0],p[1]+n*size*1.25);g.fillText(t,p[0],p[1]+n*size*1.25);});}
@@ -1335,19 +1347,43 @@ async function replacePicture(id,shown,file,recipe,inline,width){const had=new S
  try{await flush();await toBoard({files:[[file,file.name]],folders:[],text:'',html:''},id);page=await api(path(id));keep([page]);}finally{placing.delete(id);}
  const mine=page.files.find(x=>!had.has(x.id)&&plainName(x.name)===plainName(file.name));if(!mine)throw Error('The new picture did not arrive on the page. The original is unchanged');
  remember('touch.kept',Object.fromEntries([...Object.entries(recall('touch.kept',{})),[mine.id,recipe]].slice(-60)));
- if(inline)await putInstead(id,shown.id,mine,file,width);await redrawTidy(id);return mine;}
+ if(inline){await putInstead(id,shown.id,mine,file,width);calledCrop(id);}await redrawTidy(id);if(!inline)put({id,key:'crop',file,now:mine.id,recipe});return mine;}
+function calledCrop(id){const step=done.at(-1);if(step?.length===1&&step[0].id===id&&step[0].key==='page'){step.called='the crop';turns();}}
+// A picture above the text shows its newest crop. Undo takes that crop away again, redo puts the same one back.
+async function cropStep(p,back){if(!bodyFor(p.id))await goTo([p.id]);unselect();
+ if(back){const f=items.get(p.id)?.files?.find(x=>x.id===p.now);if(f){if(bodyFor(p.id)?.querySelector('img[data-file="'+p.now+'"]'))throw Error('That crop is also used in the text of the page. Take it out there first');keep([await localJob('/notebook/files/'+p.now+'/delete',{})]);}}
+ else{const had=new Set((items.get(p.id)?.files||[]).map(x=>x.id));placing.set(p.id,new Set([plainName(p.file.name)]));try{await toBoard({files:[[p.file,p.file.name]],folders:[],text:'',html:''},p.id);keep([await api(path(p.id))]);}finally{placing.delete(p.id);}const mine=items.get(p.id).files.find(x=>!had.has(x.id)&&plainName(x.name)===plainName(p.file.name));if(!mine)throw Error('The crop did not arrive on the page');p.now=mine.id;remember('touch.kept',Object.fromEntries([...Object.entries(recall('touch.kept',{})),[mine.id,p.recipe]].slice(-60)));}
+ await redrawTidy(p.id);}
 const madeName=(f,how,end)=>f.name.replace(/\.[^.]*$/,'').replace(/,? edited( \d+)?$/,'').replace(CROPPED,'')+', '+how+'.'+end;
 // The lines on the edges of a chosen picture: pulled inwards they trim it where it stands, pulled outwards they bring back what was trimmed.
-function edgesOf(img,id,f){const lines=['n','e','s','w'].map(p=>el('i',{className:p,title:'Drag to trim this side',on:{pointerdown:e=>{if(!e.button)void guard(trimHere)(e,p,img,id,f,source);}}})),box=el('div',{className:'picedges'},...lines),source=trimSource(id,f);source.catch(()=>{});filmLayer.append(box);
+function edgesOf(img,id,f){const lines=['n','e','s','w'].map(p=>el('i',{className:p,title:'Drag to trim this side',on:{pointerdown:e=>{if(!e.button)void guard(trimHere)(e,p,img,id,f,source);}}})),box=el('div',{className:'picedges'},...lines),source=trimSource(id,f);source.catch(()=>{});box.source=source;filmLayer.append(box);
  const place=()=>{if(!box.isConnected)return;if(!img.isConnected){box.remove();return;}const p=$('page'),b=p.getBoundingClientRect(),r=img.getBoundingClientRect();Object.assign(box.style,{left:r.left-b.left+p.scrollLeft+'px',top:r.top-b.top+p.scrollTop+'px',width:r.width+'px',height:r.height+'px'});requestAnimationFrame(place);};place();return box;}
 async function trimSource(id,f){const kept=recall('touch.kept',{})[f.id],o=kept&&items.get(id)?.files?.find(x=>x.id===kept.of),from=o||f,raw=await fileBlob(from),bmp=await createImageBitmap(raw),W=bmp.width,H=bmp.height,c=el('canvas',{width:W,height:H}),g=c.getContext('2d'),marks=o?kept.marks:[];g.drawImage(bmp,0,0);bmp.close();for(const m of marks)drawMark(g,m,Math.max(W,H)/1000);return {from,crop:o?[...kept.crop]:[0,0,W,H],marks,c,W,H,snaps:await snapsOf(raw,c,W,H)};}
-let trimming=false;
+let trimming=false,cropping=Promise.resolve();  // undo waits for a crop that is still being made
+// The whole picture laid over the page where its crop stands, with a frame round what stays.
+function cutOver(s,img){const [x,y,w,h]=s.crop,r=img.getBoundingClientRect(),p=$('page'),b=p.getBoundingClientRect(),k=r.width/w,q=r.height/h,frame=el('div',{className:'cut'}),whole=el('div',{className:'whole',style:'left:'+(r.left-b.left-x*k)+'px;top:'+(r.top-b.top-y*q)+'px;width:'+s.W*k+'px;height:'+s.H*q+'px'},s.c,frame),host=el('div',{className:'livecrop',style:'left:'+b.left+'px;top:'+b.top+'px;width:'+p.clientWidth+'px;height:'+p.clientHeight+'px'},whole);
+ return {host,frame,k,q,lay:c=>Object.assign(frame.style,{left:c[0]*k+'px',top:c[1]*q+'px',width:c[2]*k+'px',height:c[3]*q+'px'})};}
+// The crop goes onto the page in place of the picture, which stays chosen.
+async function setCrop(s,crop,id,f,img,k){const inline=!!bodyOf(img),wide=inline?Math.round(crop[2]*k):0;let next;
+ if(crop[2]===s.W&&crop[3]===s.H&&!s.marks.length&&s.from.id!==f.id){if(inline){await putInstead(id,f.id,s.from,null,wide);calledCrop(id);}next=inline?s.from:null;}
+ if(!next){const c=el('canvas',{width:crop[2],height:crop[3]});c.getContext('2d').drawImage(s.c,-crop[0],-crop[1]);const blob=await new Promise((yes,no)=>c.toBlob(n=>n?yes(n):no(Error('The picture could not be made')),'image/png'));
+  next=await replacePicture(id,f,new File([blob],madeName(s.from,'cropped','png'),{type:'image/png'}),{of:s.from.id,crop,marks:s.marks},inline,wide);}
+ await pickAgain(id,next.id);}
+async function pickAgain(id,file){unselect();const n=bodyFor(id)?.querySelector('img[data-file="'+file+'"]')||$('doc').querySelector('.sec[data-id="'+CSS.escape(id)+'"] .file[data-file="'+file+'"]');if(n){await (n.matches('img')?n:n.querySelector('img'))?.decode?.().catch(()=>{});pickPicture(n);}}
+// A double click on a program in a screenshot crops the picture to that program. Elsewhere it opens the picture, as it always did.
+async function cropToProgram(e,img){const inline=!!bodyOf(img),id=img.closest('.sec').dataset.id,file=inline?img.dataset.file:img.closest('.file').dataset.file,f=items.get(id)?.files?.find(x=>x.id===file),open=()=>inline?openInline(img):say('No program was found there');if(!f){open();return;}if(trimming)return;
+ trimming=true;let host=null;const r=img.getBoundingClientRect(),X=(e.clientX-r.left)/r.width,Y=(e.clientY-r.top)/r.height;let end;cropping=new Promise(go=>end=go);
+ try{const own=picked&&(picked.n===img||picked.n.contains(img))&&picked.edges?.source,s=await (own||trimSource(id,f)),[x,y,w,h]=s.crop,at=[x+X*w,y+Y*h],found=s.snaps.windowAt(...at)||s.snaps.boxAt(...at,[x,y,x+w,y+h]),part=found&&[Math.max(x,found[0]),Math.max(y,found[1]),Math.min(x+w,found[2]),Math.min(y+h,found[3])].map(Math.round);
+  if(!part||part[2]-part[0]<16||part[3]-part[1]<16||part[2]-part[0]>w-4&&part[3]-part[1]>h-4){open();return;}const crop=[part[0],part[1],part[2]-part[0],part[3]-part[1]],over=cutOver(s,img);host=over.host;over.lay(s.crop);document.body.append(host);document.body.classList.add('trimming');
+  if(!matchMedia('(prefers-reduced-motion:reduce)').matches){const from={left:over.frame.style.left,top:over.frame.style.top,width:over.frame.style.width,height:over.frame.style.height};over.lay(crop);const t=over.frame.style;await over.frame.animate([from,{left:t.left,top:t.top,width:t.width,height:t.height}],{duration:220,easing:'cubic-bezier(.3,0,.2,1)'}).finished;}else over.lay(crop);
+  host.classList.add('set');await setCrop(s,crop,id,f,img,over.k);say('Cropped to that program. Ctrl+Z brings the rest back');
+ }finally{trimming=false;end();host?.remove();document.body.classList.remove('trimming');}}
 async function trimHere(e,part,img,id,f,source){e.preventDefault();e.stopPropagation();if(trimming)return;trimming=true;const grip=e.currentTarget,x0=e.clientX,y0=e.clientY;let last=e,over=false,ok=true,move=()=>{},done;const up=new Promise(r=>done=r);
- grip.setPointerCapture(e.pointerId);grip.onpointermove=m=>{last=m;move();};grip.onpointerup=()=>{over=true;done();};grip.onpointercancel=()=>{ok=false;over=true;done();};let host=null;
- try{const s=await source,[x,y,w,h]=s.crop,r=img.getBoundingClientRect(),p=$('page'),b=p.getBoundingClientRect(),k=r.width/w,q=r.height/h,least=Math.min(16,s.W,s.H);let crop=[x,y,w,h];
-  const frame=el('div',{className:'cut'}),whole=el('div',{className:'whole',style:'left:'+(r.left-b.left-x*k)+'px;top:'+(r.top-b.top-y*q)+'px;width:'+s.W*k+'px;height:'+s.H*q+'px'},s.c,frame);host=el('div',{className:'livecrop',style:'left:'+b.left+'px;top:'+b.top+'px;width:'+p.clientWidth+'px;height:'+p.clientHeight+'px'},whole);
+ grip.setPointerCapture(e.pointerId);grip.onpointermove=m=>{last=m;move();};grip.onpointerup=()=>{over=true;done();};grip.onpointercancel=()=>{ok=false;over=true;done();};let host=null,end;cropping=new Promise(go=>end=go);
+ try{const s=await source,[x,y,w,h]=s.crop,over2=cutOver(s,img),{k,q,lay}=over2,least=Math.min(16,s.W,s.H);let crop=[x,y,w,h];
+  host=over2.host;
   move=()=>{let [a,t,c,o]=[x,y,x+w,y+h];const dx=(last.clientX-x0)/k,dy=(last.clientY-y0)/q;if(part==='w')a=Math.max(0,Math.min(c-least,a+dx));if(part==='e')c=Math.min(s.W,Math.max(a+least,c+dx));if(part==='n')t=Math.max(0,Math.min(o-least,t+dy));if(part==='s')o=Math.min(s.H,Math.max(t+least,o+dy));
-   if(!last.altKey)[a,t,c,o]=s.snaps.crop([a,t,c,o],part,9/k,least);a=Math.round(a);t=Math.round(t);crop=[a,t,Math.round(c)-a,Math.round(o)-t];Object.assign(frame.style,{left:crop[0]*k+'px',top:crop[1]*q+'px',width:crop[2]*k+'px',height:crop[3]*q+'px'});};
+   if(!last.altKey)[a,t,c,o]=s.snaps.crop([a,t,c,o],part,9/k,least);a=Math.round(a);t=Math.round(t);crop=[a,t,Math.round(c)-a,Math.round(o)-t];lay(crop);};
   move();document.body.append(host);document.body.classList.add('trimming');if(!over)await up;if(!ok||String(crop)===String(s.crop))return;
   // Until the page has the new picture, what was trimmed is simply gone.
   host.classList.add('set');const inline=!!bodyOf(img),wide=inline?Math.round(crop[2]*k):0;let next;
@@ -1355,7 +1391,7 @@ async function trimHere(e,part,img,id,f,source){e.preventDefault();e.stopPropaga
   if(!next){const c=el('canvas',{width:crop[2],height:crop[3]});c.getContext('2d').drawImage(s.c,-crop[0],-crop[1]);const blob=await new Promise((yes,no)=>c.toBlob(n=>n?yes(n):no(Error('The picture could not be made')),'image/png'));
    next=await replacePicture(id,f,new File([blob],madeName(s.from,'cropped','png'),{type:'image/png'}),{of:s.from.id,crop,marks:s.marks},inline,wide);}
   unselect();const n=inline?bodyFor(id)?.querySelector('img[data-file="'+next.id+'"]'):$('doc').querySelector('.sec[data-id="'+CSS.escape(id)+'"] .file[data-file="'+next.id+'"]');if(n){await (inline?n:n.querySelector('img'))?.decode?.().catch(()=>{});pickPicture(n);}
- }finally{trimming=false;host?.remove();document.body.classList.remove('trimming');grip.onpointermove=grip.onpointerup=grip.onpointercancel=null;}}
+ }finally{trimming=false;end();host?.remove();document.body.classList.remove('trimming');grip.onpointermove=grip.onpointerup=grip.onpointercancel=null;}}
 async function touchUp(id,f,near){
  // A picture that was cropped before opens as its original with that frame, so that the frame can also be made larger again.
  const shown=f,before=recall('touch.kept',{})[f.id],first=before&&items.get(id)?.files?.find(x=>x.id===before.of);if(first)f=first;near||=bodyFor(id)?.querySelector('img[data-file="'+shown.id+'"]');

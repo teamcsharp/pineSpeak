@@ -1615,6 +1615,81 @@ def repeat_capture(page, shots):
     veil.close()
 
 
+
+def programs(page, app, shots):
+    """A double click on a program in a screenshot crops to it; Ctrl+Z and Ctrl+Y go back and forth. Changes nothing in the end."""
+    say = lambda: page.locator("#say").inner_text()
+    app.state.store.save_capture("nabu_pr", "nabu", [("nabu_pr", "Two programs on this screen")], complete=True, started_at=time.time())
+    page.evaluate("day = null; load()")
+    page.locator("#rows .row", has_text="Two programs").click()
+    until(lambda: page.locator("#doc .body").count() == 1, "a page")
+    before = page.evaluate("document.querySelector('#doc .body').innerHTML")
+    # Two windows on a desktop, the second one partly behind the first, with and without their places in the file.
+    page.evaluate("""async () => {
+        const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 1000; c.height = 600; g.fillStyle = '#2a7d99'; g.fillRect(0, 0, 1000, 600);
+        g.fillStyle = '#eee'; g.fillRect(420, 80, 520, 400); g.fillStyle = '#333'; g.fillRect(60, 100, 440, 420);
+        const raw = new Uint8Array(await (await new Promise(r => c.toBlob(r))).arrayBuffer()), text = new TextEncoder().encode('PineSpeak windows\\0[[60,100,500,520,15],[420,80,940,480,14]]'), part = new Uint8Array(12 + text.length), v = new DataView(part.buffer);
+        v.setUint32(0, text.length); v.setUint32(4, 0x74455874); part.set(text, 8);
+        window.told = new File([raw.slice(0, 33), part, raw.slice(33)], 'Desk.png', {type: 'image/png'}); window.untold = new File([raw], 'Plain.png', {type: 'image/png'});
+        const id = [...selected][0]; for (const f of [told, untold]) await toBoard({files: [[f, f.name]], folders: [], text: '', html: ''}, id); await redrawFiles(id);
+    }""")
+    card = lambda n: page.locator("#doc .files .file.pic", has=page.locator('b[title^="' + n + '"]'))
+    names = lambda: page.evaluate("[...document.querySelectorAll('#doc .files .file.pic b')].map(b => b.textContent)")
+    until(lambda: card("Desk").count() == 1 and card("Plain").count() == 1, "both pictures above the text: " + str(names()))
+
+    def look(where):
+        until(lambda: where.count() == 1 and where.evaluate("n => n.complete && n.naturalWidth > 0"), "the picture is there")
+        return where.evaluate("n => [n.naturalWidth, n.naturalHeight]")
+
+    def twice(where, x, y):
+        where.scroll_into_view_if_needed()
+        page.wait_for_timeout(250)
+        w, h = look(where)
+        b = where.bounding_box()
+        page.mouse.dblclick(b["x"] + b["width"] * x / w, b["y"] + b["height"] * y / h)
+
+    def turns_into(where, size, keys=None):
+        if keys:
+            page.keyboard.press(keys)
+        until(lambda: page.locator(".livecrop").count() == 0 and where().count() == 1 and look(where()) == size, str((size, keys)) + " but it is " + str((names(), say())), 12)
+    for n, shot in (("Desk", [440, 420]), ("Plain", [440, 420])):
+        face = lambda: card(n).locator(".show img")
+        twice(face(), 200, 400)
+        turns_into(face, shot)
+        page.wait_for_timeout(600)
+        if shots and n == "Desk":
+            page.screenshot(path=shots[0].replace(".png", "-program.png"))
+        turns_into(face, [1000, 600], "Control+z")
+        assert any(x == n + ".png" for x in names()) and not any("cropped" in x for x in names()), names()
+        turns_into(face, shot, "Control+y")
+        turns_into(face, [1000, 600], "Control+z")
+    # The window behind, the desktop beside the windows, and quick undo while the crop is still being made.
+    face = lambda: card("Desk").locator(".show img")
+    twice(face(), 980, 580)
+    page.wait_for_timeout(500)
+    assert look(face()) == [1000, 600], "the desktop is no program"
+    twice(face(), 800, 300)
+    turns_into(face, [1000, 600], "Control+z")
+    page.wait_for_timeout(900)
+    assert look(face()) == [1000, 600] and not any("cropped" in x for x in names()), names()
+    # In the text it is the same, and there the page is put back as it was.
+    page.evaluate("""async () => { const id = [...selected][0], f = items.get(id).files.find(x => x.name === 'Desk.png'), b = bodyFor(id), n = document.createElement('img');
+        n.src = await lookOf(told, f.name); n.alt = f.name; n.dataset.file = f.id; b.append(Object.assign(document.createElement('p'), {})); b.lastChild.append(n); edited(b); settle(); await flush(); await redrawTidy(id); }""")
+    inner = lambda: page.locator('#doc .body img[alt^="Desk"]')
+    twice(inner(), 800, 300)
+    until(lambda: inner().count() == 1 and "cropped" in inner().get_attribute("alt"), "cropped in the text: " + say(), 12)
+    assert abs(inner().evaluate("n => n.naturalWidth / n.naturalHeight") - 520 / 400) < .02
+    page.keyboard.press("Control+z")
+    until(lambda: inner().get_attribute("alt") == "Desk.png", "back in the text: " + say())
+    page.keyboard.press("Control+Shift+z")
+    until(lambda: "cropped" in inner().get_attribute("alt"), "and again: " + say())
+    page.keyboard.press("Control+z")
+    until(lambda: inner().get_attribute("alt") == "Desk.png", "back once more")
+    page.evaluate("""async was => { const id = [...selected][0], b = bodyFor(id); unselect(); b.innerHTML = was; edited(b); settle(); await flush();
+        for (const f of items.get(id).files.filter(f => /^(Desk|Plain)/.test(f.name))) keep([await localJob('/notebook/files/' + f.id + '/delete', {})]); await redrawFiles(id); }""", before)
+    page.wait_for_timeout(400)
+
+
 def touch_up(page, app, shots):
     """A picture and a film of a page: cropped, drawn on, copied and kept beside the original."""
     import base64
@@ -2635,6 +2710,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook reminders passed")
+                return
+            if "--programs" in sys.argv:
+                programs(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook programs passed")
                 return
             if "--touch" in sys.argv:
                 said_once(page, app)
