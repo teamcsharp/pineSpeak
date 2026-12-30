@@ -646,7 +646,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             try:
                 references.change_words(db, pid, req.add, req.drop, req.restore)
             except KeyError:
-                raise HTTPException(404, "That is not on the Quick Board")
+                raise HTTPException(404, "That is not in PineShare")
         return page_references(pid, client)
 
     def kept(db, key, empty):

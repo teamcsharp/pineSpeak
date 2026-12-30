@@ -351,7 +351,8 @@ _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             + _HOW + " AS delivered")
 
 
-_APPS = ("Antigravity", "Visual Studio Code", "PineSpeak Notebook", "Pine Box", "File Explorer", "Discord", "Notepad", "Mozilla Firefox", "Google Chrome",
+_OURS = re.compile(r"(?:PineNote|PineSpeak Notebook)(?:: .*)?$", re.S)  # its title also says what it is doing
+_APPS = ("Antigravity", "Visual Studio Code", "PineNote", "Pine Box", "File Explorer", "Discord", "Notepad", "Mozilla Firefox", "Google Chrome",
          "Microsoft Edge", "Microsoft\u200b Edge", "Brave", "Claude", "ChatGPT", "Cursor", "Slack", "Terminal")
 
 
@@ -360,6 +361,8 @@ def app_name(window):
     window = (window or "").strip()
     if not window:
         return None
+    if _OURS.match(window):
+        return "PineNote"
     if len(window) == 28 and window.endswith("..."):  # only Antigravity cuts its own title, always here
         return "Antigravity"
     parts = re.split(r" [-\u2013\u2014] ", window)
@@ -388,11 +391,13 @@ def where(item):
             if time.time() - item["logged_at"] < 20:
                 return None  # the computer that takes them reports it a moment later
             return {"app": "On the go", "project": None, "tab": None, "pc": None, "how": "away"}
-        return {"app": "PineSpeak", "project": None, "tab": "Quick Board" if item["board"] else None, "pc": None,
+        return {"app": "PineSpeak", "project": None, "tab": "PineShare" if item["board"] else None, "pc": None,
                 "how": "written" if item["source"] == "note" else "said"}
     tab, project = window, None
     split = re.split(r"( [-\u2013\u2014] )", window)
-    if app == "Other windows":
+    if app == "PineNote":
+        tab = None
+    elif app == "Other windows":
         app = None
     elif window == app:
         tab = None

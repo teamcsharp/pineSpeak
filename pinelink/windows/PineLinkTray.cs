@@ -105,13 +105,13 @@ namespace PineLinkTrayApp
     // Remembers where the notebook window was, and puts a newly opened one back there.
     internal static class NotebookWindow
     {
-        internal static string Title = "PineSpeak Notebook";
+        internal static string Title = "PineNote", Before = "PineSpeak Notebook";
 
         // While the pendant is being copied the title also says how far it is. A tab in an ordinary
         // browser window ends with the browser's name, and is not this window.
         internal static bool IsTitle(string text)
         {
-            return text == Title || text.StartsWith(Title + ": ") && !text.EndsWith("Edge") && !text.EndsWith("Google Chrome");
+            return text == Title || text == Before || (text.StartsWith(Title + ": ") || text.StartsWith(Before + ": ")) && !text.EndsWith("Edge") && !text.EndsWith("Google Chrome");
         }
 
         internal static string Store = Path.Combine(
@@ -129,7 +129,7 @@ namespace PineLinkTrayApp
                 + "msEdgeComposeInlineRewriteKeyboardSelectionEntry,msEdgeComposeInlineRewriteContextMenuEntry,msEdgeComposeVoiceInput,msEdgeComposeNext,msEnableVoiceTypingContextMenu,msInlineComposeWebUI";
         }
 
-        // PineSpeak's own program, which shows the Notebook without a browser, and the desktop widget.
+        // PineSpeak's own program, which shows PineNote without a browser, and the desktop widget.
         internal static bool Own(string asked)
         {
             string folder = Path.Combine(Path.GetDirectoryName(Store), "window");
@@ -689,7 +689,7 @@ namespace PineLinkTrayApp
         {
             _id = id;
             Progress(1);
-            _state.Text = missed > 0 ? "On the Quick Board, but " + missed + (missed == 1 ? " file" : " files") + " could not be read" : "On the Quick Board: " + title;
+            _state.Text = missed > 0 ? "In PineShare, but " + missed + (missed == 1 ? " file" : " files") + " could not be read" : "In PineShare: " + title;
             _show.Enabled = true;
             if (_saveWhenDone) Save();
             else if (missed == 0) _close.Start();
@@ -2050,7 +2050,7 @@ namespace PineLinkTrayApp
             _historyMenu.DropDownOpening += (s, e) => RefreshHistorySubmenuAsync();
 
             _syncItem = new ToolStripMenuItem("Sync && Transcribe Clip Now", null, (s, e) => SyncNow());
-            var notebookItem = new ToolStripMenuItem("Notebook...", null, (s, e) => OpenNotebook()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            var notebookItem = new ToolStripMenuItem("PineNote...", null, (s, e) => OpenNotebook()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
             var profilerItem = new ToolStripMenuItem("3D Latency Profiler...", null, (s, e) => OpenUrl(PineApi.BaseUrl + "/profiler"));
 
             var manageMenu = new ToolStripMenuItem("Manage PineLink Service");

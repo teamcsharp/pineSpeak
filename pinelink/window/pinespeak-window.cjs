@@ -1,8 +1,8 @@
 'use strict';
-// PineSpeak's own program on a PC: the Notebook in a window of its own, and the desktop widget.
+// PineSpeak's own program on a PC: PineNote in a window of its own, and the desktop widget.
 // PineLink's icon by the clock starts it. It runs once; a second start only passes on what was asked:
 //   --notebook   --widget=on|off|toggle|start   --voice   --quit
-const {app, BrowserWindow, Menu, desktopCapturer, ipcMain, nativeImage, screen, session, shell} = require('electron');
+const {app, BrowserWindow, Menu, clipboard, desktopCapturer, ipcMain, nativeImage, nativeTheme, screen, session, shell} = require('electron');
 const fs = require('node:fs'), path = require('node:path');
 
 const HOME = process.env.PINESPEAK_HOME || path.join(process.env.LOCALAPPDATA || app.getPath('home'), 'PineLink');
@@ -13,12 +13,12 @@ app.setAppUserModelId('PineSpeak.Notebook');
 app.setName('PineSpeak');
 
 const STORE = path.join(HOME, 'widget.json');
-const PRESS = {click: 'Click', shift: 'Shift+Click', ctrl: 'Ctrl+Click', alt: 'Alt+Click'};
-const TASKS = [['casual', 'Casual speak on or off'], ['notebook', 'Open the Notebook'], ['document', 'Open the casual speak document'], ['new', 'Start a new document'],
+const PRESS = {click: 'Click', double: 'Double-click', triple: 'Triple-click', shift: 'Shift+Click', ctrl: 'Ctrl+Click', alt: 'Alt+Click'};
+const TASKS = [['casual', 'Casual speak on or off'], ['notebook', 'Open PineNote'], ['document', 'Open the casual speak document'], ['new', 'Start a new document'],
   ['watch', 'Watch mode on or off'], ['dictation', 'Nabu dictation on or off'], ['sync', 'Fetch new recordings'], ['none', 'Nothing']];
 const SIZES = [[72, 'Small'], [104, 'Medium'], [144, 'Large'], [196, 'Extra large']];
 const NEW = {on: false, startup: true, size: 104, top: true, x: null, y: null, seen: 0,
-  tasks: {click: {do: 'casual'}, shift: {do: 'notebook'}, ctrl: {do: 'document'}, alt: {do: 'new'}}};
+  tasks: {click: {do: 'casual'}, double: {do: 'none'}, triple: {do: 'none'}, shift: {do: 'notebook'}, ctrl: {do: 'document'}, alt: {do: 'new'}}};
 function read() {
   let kept = {};
   try { kept = JSON.parse(fs.readFileSync(STORE, 'utf8')) || {}; } catch {}
@@ -41,7 +41,7 @@ async function ask(route, body) {
   return answer;
 }
 
-// ---- the Notebook
+// ---- PineNote
 function place() {  // kept by PineLink's icon, in real pixels
   try {
     const n = fs.readFileSync(path.join(HOME, 'notebook-window.txt'), 'utf8').trim().split(' ').map(Number);
@@ -57,7 +57,7 @@ const icon = () => { const f = path.join(HOME, 'pine.ico'); return fs.existsSync
 function openNotebook() {
   if (notebook) { if (notebook.isMinimized()) notebook.restore(); notebook.show(); notebook.focus(); return; }
   const at = place();
-  notebook = new BrowserWindow({width: 1280, height: 860, ...at?.box, show: false, title: 'PineSpeak Notebook', icon: icon(), backgroundColor: '#0f1512',
+  notebook = new BrowserWindow({width: 1280, height: 860, ...at?.box, show: false, title: 'PineNote', icon: icon(), backgroundColor: '#0f1512',
     titleBarStyle: 'hidden', titleBarOverlay: {color: '#0b100d', symbolColor: '#e9f1eb', height: 34},
     webPreferences: {preload: path.join(__dirname, 'pinespeak-window-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true}});
   if (at) notebook.setBounds(at.box);  // again: a screen with other scaling may have resized it
@@ -98,16 +98,28 @@ function showWidget() {
     webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false}});
   const w = widget;
   if (state.top) w.setAlwaysOnTop(true, 'floating');
-  w.setIgnoreMouseEvents(true, {forward: true});
+  solid = false; w.setIgnoreMouseEvents(true, {forward: true});
+  clearInterval(watchCursor); watchCursor = setInterval(cursor, 80);
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
-  w.webContents.on('did-finish-load', () => { w.webContents.send('setup', {size: state.size}); tell(); });
+  w.webContents.on('did-finish-load', () => { setup(); tell(); });
   w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive(); });
-  w.on('closed', () => { if (widget === w) widget = null; clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
+  w.on('closed', () => { if (widget === w) { widget = null; clearInterval(watchCursor); } clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
   const three = [path.join(__dirname, 'vendor', 'three.min.js'), path.join(HOME, 'vendor', 'three.min.js')].find(f => fs.existsSync(f));
   void w.loadFile(path.join(__dirname, 'pinespeak-widget.html'), {query: {three: three ? require('node:url').pathToFileURL(three).href : ''}});
   void watch();
   void ask('/commands').then(r => { commands = (r.items || []).filter(c => c.enabled); }).catch(() => {});
+}
+// A click waits for a second and third one only when those do something.
+const setup = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('setup', {size: state.size, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1}); };
+// The window is larger than the box, and lets clicks through around it. Something dragged from another program
+// moves no mouse in here, so the place of the cursor is looked at as well.
+let solid = false, watchCursor = null;
+function hit(on) { if (on === solid || !widget || widget.isDestroyed()) return; solid = on; widget.setIgnoreMouseEvents(!on, {forward: true}); }
+function cursor() {
+  if (!widget || widget.isDestroyed() || drag) return;
+  const b = widget.getBounds(), p = screen.getCursorScreenPoint(), edge = (b.width - state.size) / 2;
+  hit(p.x >= b.x + edge && p.x < b.x + b.width - edge && p.y >= b.y + edge && p.y < b.y + b.height - edge);
 }
 const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('now', {...now, reached}); };
 async function watch() {
@@ -172,22 +184,43 @@ async function perform(task) {
 }
 const plain = t => t.replace(/&/g, '&&');
 function chooser(press) {
-  const t = state.tasks[press], set = task => keep({tasks: {...state.tasks, [press]: task}});
+  const t = state.tasks[press], set = task => { keep({tasks: {...state.tasks, [press]: task}}); setup(); };
   const spoken = commands.filter(c => c.target !== 'ideas' && c.triggers?.length).map(c => ({label: plain(c.name) + ':  "' + plain(c.triggers[0]) + '"', type: 'radio', checked: t.do === 'command' && t.text === c.triggers[0], click: () => set({do: 'command', text: c.triggers[0]})}));
   return [...TASKS.map(([id, label]) => ({label, type: 'radio', checked: t.do === id, click: () => set({do: id})})), {type: 'separator'},
     {label: 'Voice commands', submenu: spoken.length ? spoken : [{label: 'No voice commands yet', enabled: false}]}];
 }
 const taskName = t => t.do === 'command' ? t.text : TASKS.find(x => x[0] === t.do)?.[1] || '';
 const STANDINS = [['off', 'Off'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
+// The last entries of PineNote, each with a copy sign: a click puts its words, or its files, on the clipboard.
+const COPY = nativeImage.createFromBuffer(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAk0lEQVR4AeyWQQ6AIAwEqy/DlxlfJj/D3SZypQk1ctimVQ7tspkD6W4/hwyIgAisT6C1VlA3KiupVd7nJ0LgRHMfwHk2qUVN14kY4IBtSeG3mrmmISIG0PZdyoAIiIAIiIAIiIAIRAhUriNZCyG1UK6Jv0UMXGjsAzjPJrWo6TpDA1gFK+pAZSW1aCJmwLsmPqPRBwAA///CTQ9LAAAABklEQVQDAHM0pkEVDEM5AAAAAElFTkSuQmCC', 'base64'), {scaleFactor: 2});
+function copySign() {
+  if (nativeTheme.shouldUseDarkColors) return COPY;
+  const dots = COPY.toBitmap({scaleFactor: 2});
+  for (let i = 0; i < dots.length; i += 4) dots[i] = dots[i + 1] = dots[i + 2] = 0;
+  return nativeImage.createFromBitmap(dots, {width: 32, height: 32, scaleFactor: 2});
+}
+async function copyEntry(item) {
+  if (item.text?.trim()) clipboard.writeText(item.text);
+  else await ask('/local/copy', {id: item.id});
+  widget?.webContents.send('fire', 'copy');
+  note('Copied');
+}
+let entries = [];
 function widgetMenu(mutes, standing) {
+  const sign = copySign();
+  return Menu.buildFromTemplate([
+    ...(entries.length ? entries.map(i => ({label: plain((i.title || i.text || 'Entry').replace(/\s+/g, ' ').trim()), icon: sign, click: () => void copyEntry(i).catch(e => note(e.message))})) : [{label: 'PineNote has no entries to show', enabled: false}]),
+    {type: 'separator'}, {label: 'Options', submenu: optionsMenu(mutes, standing)}]);
+}
+function optionsMenu(mutes, standing) {
   const mute = (label, key) => ({label, type: 'checkbox', checked: mutes[key] === true, click: m => void ask('/local/mute', {[key]: m.checked}).catch(e => note(e.message))});
   const go = (label, task) => ({label, click: () => void perform(task).catch(e => note(e.message))});
-  return Menu.buildFromTemplate([
+  return [
     {label: 'What I say', enabled: false},
     ...[['Is typed into the window I am in', []], ['Goes into one document: every device', ['pendant', 'nabu']], ['Goes into one document: only Nabu', ['nabu']], ['Goes into one document: only the pendant', ['pendant']]].map(([label, devices]) =>
       ({label, type: 'radio', checked: String(now.on ? now.devices || ['pendant', 'nabu'] : []) === String(devices), click: () => void perform({do: 'devices', devices}).catch(e => note(e.message))})),
     {type: 'separator'},
-    {...go('Open the document' + (now.words ? ' (' + now.words.toLocaleString('en-US') + (now.words === 1 ? ' word)' : ' words)') : ''), {do: 'document'}), enabled: !!now.page}, go('Start a new document', {do: 'new'}), go('Open the Notebook', {do: 'notebook'}),
+    {...go('Open the document' + (now.words ? ' (' + now.words.toLocaleString('en-US') + (now.words === 1 ? ' word)' : ' words)') : ''), {do: 'document'}), enabled: !!now.page}, go('Start a new document', {do: 'new'}), go('Open PineNote', {do: 'notebook'}),
     {type: 'separator'},
     ...Object.entries(PRESS).map(([k, label]) => ({label: label + ':  ' + plain(taskName(state.tasks[k])), submenu: chooser(k)})),
     {type: 'separator'},
@@ -195,17 +228,17 @@ function widgetMenu(mutes, standing) {
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
     ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(standing?.supported ? [{label: 'Others hear instead', submenu: STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))}] : [])] : []),
-    {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}]);
+    {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}];
 }
 function resize(size) {
   const old = widget?.getBounds(); keep({size});
   if (!old) return;
   const s = full(); state.x = Math.round(old.x + (old.width - s) / 2); state.y = Math.round(old.y + (old.height - s) / 2);
-  widget.setBounds(corner()); keep({x: state.x, y: state.y}); widget.webContents.send('setup', {size});
+  widget.setBounds(corner()); keep({x: state.x, y: state.y}); setup();
 }
 
 const from = (e, w) => w && !w.isDestroyed() && e.sender === w.webContents && e.senderFrame === e.sender.mainFrame;
-// Recording a screen for a page: the Notebook shows the choices, and only what was chosen there is captured.
+// Recording a screen for a page: PineNote shows the choices, and only what was chosen there is captured.
 let filmed = null;
 ipcMain.handle('film:screens', async e => from(e, notebook) ? (await desktopCapturer.getSources({types: ['screen', 'window'], thumbnailSize: {width: 380, height: 220}}))
   .filter(s => !s.thumbnail.isEmpty()).map(s => ({id: s.id, name: s.name, picture: s.thumbnail.toDataURL()})) : []);
@@ -222,7 +255,7 @@ async function capture(request, done) {
 ipcMain.handle('widget:state', e => from(e, notebook) ? shown() : null);
 ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', 'off', 'toggle'].includes(want)) switchWidget(want); return shown(); });
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });
-ipcMain.on('orb:over', (e, over) => { if (from(e, widget)) widget.setIgnoreMouseEvents(!over, {forward: true}); });
+ipcMain.on('orb:over', (e, over) => { if (from(e, widget)) hit(over === true); });
 ipcMain.on('stand:ready', e => { if (from(e, voice)) void followRecording(voice); });
 ipcMain.on('stand:status', (e, s) => { if (from(e, voice)) { heard = s || {}; void ask('/local/voice/status', heard).catch(() => {}); } });
 ipcMain.handle('stand:song', async e => {
@@ -234,8 +267,27 @@ ipcMain.on('orb:press', (e, press) => { if (from(e, widget) && Object.hasOwn(PRE
 ipcMain.on('orb:menu', async e => {
   if (!from(e, widget)) return;
   const soon = route => Promise.race([ask(route).catch(() => null), new Promise(r => setTimeout(r, 600, null))]);
-  const [mutes, standing] = await Promise.all([soon('/local/mute'), soon('/local/voice')]);
+  const [mutes, standing, last] = await Promise.all([soon('/local/mute'), soon('/local/voice'), soon('/notebook/pages?limit=20')]);
+  if (last?.items) entries = last.items.slice(0, 20);
   if (widget && !widget.isDestroyed()) widgetMenu(mutes, standing).popup({window: widget});
+});
+// Dropped on the widget: PineLink puts it in PineShare, and its window by the clock shows how far it is.
+const LOCAL_LINK = new URL(LINK).origin;
+async function share(route, body, type) {
+  const r = await fetch(LOCAL_LINK + route, {method: 'POST', headers: {'Content-Type': type}, body, signal: AbortSignal.timeout(1800000)});
+  if (!r.ok) throw Error((await r.json().catch(() => null))?.detail || 'PineLink answered ' + r.status);
+}
+ipcMain.handle('orb:drop', async (e, got) => {
+  if (!from(e, widget)) return;
+  const text = v => typeof v === 'string' ? v : '', paths = (Array.isArray(got?.paths) ? got.paths : []).filter(p => text(p)), files = Array.isArray(got?.files) ? got.files : [];
+  const many = paths.length + files.length, name = many > 1 ? many + ' items' : paths[0] ? path.basename(paths[0]) : files[0] ? text(files[0].name) : text(got?.link) ? 'the link' : 'the text';
+  try {
+    if (!many && !text(got?.text).trim() && !text(got?.link)) throw Error('There is nothing in that to share');
+    note('To PineShare: ' + name);
+    if (paths.length) await share('/send', JSON.stringify({paths}), 'application/json');
+    for (const f of files) await share('/send/file?' + new URLSearchParams({name: text(f.name) || 'File', ...(text(got.link) ? {from: got.link} : {})}), Buffer.from(f.data), 'application/octet-stream');
+    if (!many) await share('/send', JSON.stringify(text(got.link) ? {url: got.link, title: text(got.title)} : {text: got.text}), 'application/json');
+  } catch (x) { note(/fetch failed/.test(x.message) ? 'PineLink is not answering' : x.message); }
 });
 let drag = null;
 ipcMain.on('orb:drag', (e, on) => {

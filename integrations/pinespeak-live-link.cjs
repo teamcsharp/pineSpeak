@@ -39,7 +39,7 @@ const PROJECTS=Object.freeze([
   // Ordinary words: only a tag selects these.
   ['chosen',null],['monk',null],['orchestra',null]
 ].map(([id,words])=>Object.freeze({id,pattern:words&&new RegExp('(?<![\\p{L}\\p{N}])(?:'+words+')(?![\\p{L}\\p{N}])','iu')})));
-// Products people made from their own tags in the Notebook. Spark keeps them; PineLink hands them over.
+// Products people made from their own tags in PineNote. Spark keeps them; PineLink hands them over.
 let ownProjects=[];
 function setOwnProjects(items){
   const list=[];
@@ -54,7 +54,7 @@ function setOwnProjects(items){
 const allProjects=()=>[...PROJECTS,...ownProjects.filter(own=>!PROJECTS.some(({id})=>id===own.id))];
 function projectsIn(...texts){
   const text=texts.filter(value=>typeof value==='string').join('\n');
-  // A built-in product may have been given more words in the Notebook.
+  // A built-in product may have been given more words in PineNote.
   return allProjects().filter(project=>project.pattern?.test(text)||ownProjects.some(own=>own.id===project.id&&own.pattern.test(text))).map(project=>project.id);
 }
 function entryProjects(item){
@@ -633,7 +633,7 @@ class LiveLink {
       this.targets.delete(sid);this.buttonActive=this.targets.size>0;
       this.buttonRecording=[...this.targets.values()].some(item=>item.recording);
       if(saved.failed){this.buttonReceipt('error','','This recording could not finish processing. Check its saved entry in PineSpeak.',4500);continue;}
-      if(saved.command){this.copied=false;this.trace('command',{start_event_id:saved.order});this.buttonReceipt('finished',saved.toRadio?'Sent to the radio':saved.toDocument?'Added to your document':'Command heard',saved.toRadio?saved.command+'. It is kept under Commands.':saved.toDocument?'Casual speak is on.':saved.command+'. The Notebook shows the answer.',4500);continue;}
+      if(saved.command){this.copied=false;this.trace('command',{start_event_id:saved.order});this.buttonReceipt('finished',saved.toRadio?'Sent to the radio':saved.toDocument?'Added to your document':'Command heard',saved.toRadio?saved.command+'. It is kept under Commands.':saved.toDocument?'Casual speak is on.':saved.command+'. PineNote shows the answer.',4500);continue;}
       const original=saved.text,baseText=plainText(original);
       this.projects=projectsIn(original);
       const text=this.native?.universalButtonPaste===true?(formatDialogue(original)||baseText):baseText;
@@ -1160,7 +1160,7 @@ const NABU_STEPS={
   inserting:['transcribing','Inserting text','Typing into the focused text box',10000],
   inserted:['delivered','Text inserted','Ready for the next dictation',2500],
   clipboard:['copied','Copied to clipboard','No text box was focused; press Ctrl+V',5000],
-  command:['finished','Command heard','The Notebook shows the answer',4000],
+  command:['finished','Command heard','PineNote shows the answer',4000],
   empty:['finished','Nothing heard','Press the Nabu button to try again',2500],
   failed:['error','Could not insert yet','Your words are kept and will be in history',6000]
 };
@@ -1467,7 +1467,7 @@ function createWidget(options){
   ipcMain.handle('pinespeak:activity-notebook',async event=>{
     own(event);
     if(!historyOpen)throw Error('Open transcript history first.');
-    if(typeof openNotebook!=='function')throw Error('The Notebook needs PineLink on this PC.');
+    if(typeof openNotebook!=='function')throw Error('PineNote needs PineLink on this PC.');
     await openNotebook();
     if(historyOpen)setHistory(false);
     return {opened:true};
@@ -1573,7 +1573,7 @@ function createWidget(options){
     created.loadFile(html).catch(()=>{if((win===created||spare===created)&&!created.isDestroyed())created.destroy();});
     return created;
   }
-  // The window has no network of its own, so icons made in the Notebook are handed to it.
+  // The window has no network of its own, so icons made in PineNote are handed to it.
   function teach(target){
     if(!target||target.isDestroyed()||!loadedWindows.has(target))return;
     try{Promise.resolve(target.webContents.executeJavaScript?.('setOwnProjects('+JSON.stringify(ownProjects.map(({id,name,icon})=>({id,name,icon})))+')')).catch(()=>{});}catch{}
@@ -2114,7 +2114,7 @@ function install(options){
     },delay);updateTimer.unref?.();};
     next(20000);
   }
-  // Products made in the Notebook: asked for now and then, and sent only when they changed.
+  // Products made in PineNote: asked for now and then, and sent only when they changed.
   let ownVersion=0,ownTimer=null,ownStopped=false;
   const learnProjects=async()=>{
     try{const got=await pineLinkRequest('GET','/notebook/api/notebook/products?have='+ownVersion,undefined,20000);

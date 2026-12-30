@@ -1643,7 +1643,7 @@ class CaptureMute:
 EXTENSION_ORIGIN = "chrome-extension://lghcideemffpijofcmagbkjjlemgjgmk"
 _EXTENSION = {
     "manifest.json": json.dumps({
-        "manifest_version": 3, "name": "Send to Pine", "version": "1.0", "description": "Right-click text, links, pictures, films or a page to put it on the PineSpeak Quick Board.",
+        "manifest_version": 3, "name": "Send to Pine", "version": "1.0", "description": "Right-click text, links, pictures, films or a page to put it on the PineSpeak PineShare.",
         "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs0r/QMBznHUhqLddKvWIRZmCKiU5MisulDL5UVbKs+WkDls/NJ0VklcQgtzO8FnE18b1O9cPbmuAUjYvQzdLezqXG9LK0ZWJ/HEaUMODZLLNsxASG+ySmpIHgFcNbskRgBcrDiR2qBSsLYQbRPImbf59G97HqRvL6MTdh+XJ/x+ss/tkQb1p2ZDTfPXwQ+NZXRaE1fxG1k1SPzQs2gRY4+hpeBaGBlMpbhF40LBPSPBZwcYfbbw8NL226Hm4pwLm3uZWj0aVfCFaQdbQP8j9qRY9HmeT29+5SKGPdH4rkHCmTNGoFmVqsNx3+nh8ZtY8JxxO5VKGgLLi9DN8NeIXFQIDAQAB",
         "permissions": ["contextMenus"], "host_permissions": ["<all_urls>"], "background": {"service_worker": "send.js"}, "action": {"default_title": "Send this page to Pine"}}, indent=1),
     "send.js": r'''// Everything goes to PineLink on this computer, which hands it to Spark.
@@ -1699,7 +1699,7 @@ def write_extension(folder: Path) -> None:
 
 
 class BoardSender:
-    """Puts what was right-clicked on the Quick Board and tells the tray how it is going."""
+    """Puts what was right-clicked in PineShare and tells the tray how it is going."""
 
     TOGETHER = 0.7  # Windows starts one program per chosen file; those that arrive together are one entry
     MOST = 20000
@@ -1813,7 +1813,7 @@ class BoardSender:
     @staticmethod
     def _why(status: int, answer: Any) -> str:
         if status in (404, 405, 422):
-            return "Spark is not on the version with the Quick Board yet"
+            return "Spark is not on the version with PineShare yet"
         why = answer.get("detail") if isinstance(answer, dict) else None
         return why if isinstance(why, str) else f"Spark answered {status}"
 
@@ -2243,7 +2243,7 @@ class PineLinkService:
                 log.warning("PineSpeak's voice could not be started: %s", exc)
 
     def voice_state(self) -> dict[str, Any]:
-        """For the Notebook: the choices, whether the virtual microphone is ready, and who listens to what."""
+        """For PineNote: the choices, whether the virtual microphone is ready, and who listens to what."""
         if not self.win32.is_win:
             return {"supported": False}
         s = self.stand_in
@@ -2425,7 +2425,7 @@ class PineLinkService:
         return Path("\\\\?\\" + os.path.abspath(path)) if os.name == "nt" and str(path)[1:2] == ":" else path
 
     def _fetch_board_file(self, item: Any, folder: Path) -> Path | None:
-        """One Quick Board file, under its own name."""
+        """One PineShare file, under its own name."""
         fid, name = str(item.get("id")), str(item.get("name"))
         inside = [p for p in str(item.get("folder") or "").split("/") if p]
         if not re.fullmatch(r"[0-9a-f]{32}", fid) or not all(self._safe_part(p) for p in (*inside, name)):
