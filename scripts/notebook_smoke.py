@@ -2373,6 +2373,14 @@ def popups(page, shots):
     page.mouse.click(700, 300)
     until(page.locator("#menu").is_hidden, "a click away closes the menu")
     page.evaluate("$('low').remove()")
+    # Copied words answer with a shockwave, harder with every quick click, and stand exactly as before afterwards.
+    look = lambda: page.locator("#doc .sec").first.screenshot()
+    page.mouse.move(5, 500)
+    before = look()
+    page.evaluate("async () => { window.hit = 0; for (let k = 0; k < 4; k++) { shock($('doc').querySelector('.sec'), '.when,textarea,.files'); await new Promise(r => setTimeout(r, 90)); } hit = [...shocks.values()][0].hits; }")
+    assert page.evaluate("hit") == 4 and page.locator("canvas.shock").count() == 1 and look() != before
+    until(lambda: page.locator("canvas.shock,.shocked").count() == 0, "the letters are back")
+    assert look() == before, "something moved for good"
     # Typed words are not thrown away by a stray click.
     page.click('#tabs >> text="Help"')
     page.click("#commands")

@@ -137,7 +137,7 @@ const QUICK = new Set(['casual', 'none', 'notebook', 'document', 'sync']);
 let doubleClick = 500;  // as set in Windows; some people need more time than others
 if (process.platform === 'win32') require('node:child_process').execFile('reg', ['query', 'HKCU\\Control Panel\\Mouse', '/v', 'DoubleClickSpeed'], {windowsHide: true}, (e, out) => { const n = Number(/REG_SZ\s+(\d+)/.exec(out || '')?.[1]); if (n) { doubleClick = Math.min(1500, Math.max(200, n)); setup(); } });
 const setup = () => {
-  const s = {size: state.size, past: past(), ring: due && !renewing && hovered, ...ringOf(state.size), wait: doubleClick, most: cardUp ? 1 : state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: cardUp || QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
+  const s = {size: state.size, past: past(), ring: due && !renewing && hovered, ...ringOf(state.size), wait: doubleClick, entry: cardUp, most: cardUp ? 1 : state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: cardUp || QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
   for (const w of [widget, hand]) if (w && !w.isDestroyed()) w.webContents.send('setup', s);
 };
 let fetched = 0, keyed = false, onIt = null;

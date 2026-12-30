@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+Copied words answer with a shockwave from the middle of the text: every letter is knocked aside and springs back, and quick clicks hit harder. Beside the widget each click copies at once.
+
 Lists and menus in PineNote open upwards when there is no room below, stay whole inside the window, and close with a click anywhere beside them. Windows close that way too, and ask first if something typed would be lost.
 
 The notification stays small while others hear a sound in place of your voice: moving bars in the middle show it. A switch brings the line with the sound's name back.

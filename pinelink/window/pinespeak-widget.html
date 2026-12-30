@@ -27,8 +27,8 @@ body.hand{background:#00000003}body.hand>*{display:none}
 const asked=new URLSearchParams(location.search),HAND=asked.has('hand');
 let size=104,now={},mood='idle',noted=0,world=null;
 if(HAND){document.body.className='hand';
- const root=document.documentElement;let most=1,quick={},wait=500,down=null,clicks=0,last=0,did=false,pending=0,at=null,told=0,rest=0,past=8,wide=0,onRing=false;
- orb.on('setup',s=>{size=s.size;most=s.most||1;quick=s.quick||{};wait=s.wait||500;past=s.past||8;wide=s.ring?s.wide:0;if(!wide)ring(false);});
+ const root=document.documentElement;let most=1,entry=false,quick={},wait=500,down=null,clicks=0,last=0,did=false,pending=0,at=null,told=0,rest=0,past=8,wide=0,onRing=false;
+ orb.on('setup',s=>{size=s.size;most=s.most||1;quick=s.quick||{};wait=s.wait||500;entry=!!s.entry;past=s.past||8;wide=s.ring?s.wide:0;if(!wide)ring(false);});
  const ring=on=>{if(on!==onRing)orb.ring(onRing=on);};
  // Between the rounded edge of the box and the outer edge of the ring.
  const atRing=e=>{if(!wide)return false;const s=innerWidth-2*past,r=s*.24,x=Math.abs(e.clientX-innerWidth/2)-(s/2-r),y=Math.abs(e.clientY-innerHeight/2)-(s/2-r),d=Math.hypot(Math.max(x,0),Math.max(y,0))+Math.min(Math.max(x,y),0)-r;return d>0&&d<=wide+2;};
@@ -50,7 +50,7 @@ if(HAND){document.body.className='hand';
  let rolled=0;addEventListener('wheel',e=>{e.preventDefault();if(down||e.ctrlKey)return;const d=e.deltaY*(e.deltaMode?34:1);rolled=Math.sign(rolled)===Math.sign(d)?rolled+d:d;if(Math.abs(rolled)<50)return;const by=Math.sign(rolled)*Math.min(5,Math.max(1,Math.round(Math.abs(rolled)/100)));rolled=0;clicks=0;over(true);orb.turn(by);},{passive:false});
  addEventListener('pointerup',up);addEventListener('pointercancel',up);root.addEventListener('lostpointercapture',up);
  // Every click shows and acts at once when it can be taken back or does no harm. Windows says how slow a double-click may be.
- function clicked(){const t=Date.now(),gap=t-last;clearTimeout(pending);last=t;
+ function clicked(){const t=Date.now(),gap=t-last;clearTimeout(pending);last=t;if(entry){clicks=0;orb.fire('click');return orb.press('click');}  // each click copies the entry shown, and shakes it harder
   if(gap<wait&&clicks>0&&clicks<most)clicks++;else if(gap<Math.min(wait,400)&&clicks>=most){orb.fire('click');return;}  // clicked on after the last one that counts
   else{clicks=1;did=false;}
   const kind=['click','double','triple'][clicks-1];orb.fire(kind);
