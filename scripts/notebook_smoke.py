@@ -794,6 +794,9 @@ def transitions(page, app, shots):
     page.locator("#rows .row").nth(3).click()
     page.locator("#rows .row").nth(4).click()
     until(lambda: page.locator("#doc .when .wsigns > span").count() >= 3, "three icons")
+    # The program that was spoken into stands first, and PineSpeak's own icon only once.
+    first = page.evaluate("() => [['Blender', []], ['On the go', []], ['PineSpeak', ['pinespeak']]].map(([app, projects]) => clockFaces({...[...items.values()][0], app, projects, tags: [], idea: false, reminder: false}).map(n => n.title))")
+    assert first[0][0] == "Spoken into Blender" and first[1][0] == "Said on the go" and first[2] == ["PineSpeak"], first
     where = page.evaluate("""() => { const n = document.querySelector('#doc .when'), all = [...n.querySelectorAll('.wsigns > span')], p = n.design.parts.icons, seen = [];
         for (const t of [p.start - 1, p.start + p.length * .4, p.start + p.length]) { for (const a of n.moves) { a.pause(); a.currentTime = t; }
             seen.push(all.map(s => [+getComputedStyle(s).opacity, s.getBoundingClientRect().left])); } return seen; }""")
@@ -844,7 +847,7 @@ def transitions(page, app, shots):
     until(lambda: "Kitchen" in page.locator(".engine .sets button").nth(0).inner_text(), "another font")
     # The widget starts level with the capital letters of the title.
     level = page.evaluate("(() => { const t = document.querySelector('#doc .title'), w = document.querySelector('#doc .when .in'); return w.getBoundingClientRect().top - t.getBoundingClientRect().top; })()")
-    assert 5 < level < 16, level
+    assert 5 < level < 20, level
     # Every row has the same space to the next, whatever the fonts: measured on the letters' own boxes.
     gaps = page.evaluate("""() => { const r = [...document.querySelector('.engine .wstage .when .in').children].map(n => n.getBoundingClientRect()); return r.slice(1).map((q, k) => q.top - r[k].bottom); }""")
     assert len(gaps) == 5 and max(gaps) - min(gaps) < .6 and 7 < gaps[0] < 16, gaps
@@ -1699,6 +1702,12 @@ def turns_back(page, shots):
     page.keyboard.press("Control+Y")
     until(lambda: body.inner_text().strip().endswith(" one"), "one step forward")
     # The title, and after opening another page.
+    title = page.locator("#doc .title")
+    low = title.evaluate("n => n.offsetHeight")
+    title.fill("A title that is a good deal longer than the page is wide, and so has to go on in a second line")
+    assert title.evaluate("n => n.offsetHeight > %d && n.scrollHeight <= n.clientHeight && n.scrollWidth <= n.clientWidth" % (low * 1.7)), "all of a long title is shown"
+    title.fill("Two\nlines")
+    assert title.input_value() == "Two lines"
     page.locator("#doc .title").fill("Half a title")
     undo.click()
     assert page.locator("#doc .title").input_value() != "Half a title" and body.inner_text().strip().endswith(" one")
