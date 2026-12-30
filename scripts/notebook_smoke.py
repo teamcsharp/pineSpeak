@@ -765,6 +765,33 @@ def transitions(page, app, shots):
     page.fill("dialog #pop input", "kitchen")
     page.locator("dialog #pop .row", has_text="Kitchen").click()
     until(lambda: "Kitchen" in page.locator(".engine .sets button").nth(0).inner_text(), "another font")
+    # The wheel over a field changes it: the next font, choice or size.
+    def wheel(field, by):
+        field.hover()
+        page.mouse.wheel(0, by)
+    face = page.locator(".engine .sets button").nth(1)
+    names, seen = page.evaluate("[...BASIC.filter(n => !library.has(n.toLowerCase())), ...[...library.values()].map(f => f.family)]"), set()
+    for _ in range(len(names) + 1):
+        old = face.inner_text()
+        seen.add(old)
+        wheel(face, 100)
+        until(lambda: face.inner_text() != old, "the next font")
+        page.wait_for_timeout(60)
+    until(lambda: "Spoiled" not in face.inner_text(), "damaged fonts passed over")
+    assert len(seen) >= 6, seen
+    now = face.inner_text()
+    wheel(face, -100)
+    until(lambda: face.inner_text() != now, "and back")
+    choice = page.locator(".engine .sets select").nth(1)
+    wheel(choice, 100)
+    until(lambda: choice.input_value() == "snap", "the next choice")
+    wheel(page.locator(".engine .sets input[type=range]").first, -100)
+    until(lambda: page.locator(".engine .sets input[type=range]").first.input_value() == "105", "a little larger")
+    # Letters of any font fit the clock: nothing is cut off above or below.
+    for name in ("Georgia", "Segoe UI", "Consolas", "Kitchen 45"):
+        fit = page.evaluate("""n => { const w = whenNode(Date.now() / 1000, {...structuredClone(WHEN), time_font: n, day_font: n}), s = document.querySelector('.engine .wstage'); s.append(w);
+            whenFit(w, 300); const g = document.createRange(), h = parseFloat(getComputedStyle(w.row).height) / parseFloat(getComputedStyle(w.row).fontSize); w.remove(); return h; }""", name)
+        assert .55 < fit < 1.1, (name, fit)
     page.locator(".engine .run input").evaluate("n => { n.value = 700; n.dispatchEvent(new Event('input')); }")
     page.wait_for_timeout(300)
     if shots:
