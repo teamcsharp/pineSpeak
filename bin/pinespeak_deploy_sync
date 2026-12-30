@@ -84,7 +84,7 @@ deploy_changed() {
         for pf in pinelink_service.py pinelink_cli.py pinelink.cmd local_ble.py library_backup.py profiler.html; do
           cp -f "$REPO/pinelink/$pf" "$target_dir/" 2>/dev/null || true
         done
-        for pf in pinespeak-window.cjs pinespeak-window-preload.cjs pinespeak-widget-preload.cjs pinespeak-widget.html pinespeak-voice.html; do
+        for pf in pinespeak-window.cjs pinespeak-window-preload.cjs pinespeak-widget-preload.cjs pinespeak-widget.html pinespeak-voice.html pinespeak-menu.html; do
           cp -f "$REPO/pinelink/window/$pf" "$target_dir/" 2>/dev/null || true
         done
         cp -f "$REPO/pinelink/windows/PineLinkTray.cs" "$target_dir/" 2>/dev/null || true
@@ -144,10 +144,52 @@ deploy_changed() {
     log "Synced Home Assistant spark_agent_conversation component files"
   fi
 
-  # 3. Restart pinespeak.service cleanly if backend code changed
-  if echo "$changed" | grep -qE '^(pinespeak/|pyproject\.toml|requirements\.lock|services/pinespeak\.service)'; then
+  # 3. Restart pinespeak.service cleanly if backend code changed (a rebuild restarts it itself)
+  if [[ -z "${REBUILDING:-}" ]] && echo "$changed" | grep -qE '^(pinespeak/|pyproject\.toml|requirements\.lock|services/pinespeak\.service)'; then
     try_restart_pinespeak
   fi
+}
+
+# F5 in PineNote or on the widget asks for everything to be renewed. The service itself may not write its own
+# files, so it leaves a request here and shows what is written to the status file.
+rebuild_requested() {
+  local request="$REPO/data/rebuild-request" status="$REPO/data/rebuild-status" id old new
+  [[ -f "$request" ]] || return 1
+  id="$(head -c 32 "$request")"
+  rm -f "$request"
+  [[ "$id" =~ ^[0-9a-f]{32}$ ]] || return 1
+  tell() { printf '%s\t%s\t%s\t%s\n' "$id" "$1" "$2" "$3" >> "$status"; log "rebuild: $3"; }
+  : > "$status"
+  old="$(git rev-parse HEAD)"; new="$old"
+  if [[ -n "$(git status --porcelain)" ]]; then
+    tell pull warn "Spark has changes of its own that are not published yet, so nothing newer was fetched"
+  elif timeout 25 git fetch origin main --quiet && git merge --ff-only origin/main --quiet; then
+    new="$(git rev-parse HEAD)"
+    if [[ "$old" == "$new" ]]; then tell pull "" "Spark has the newest version, ${new:0:7}"; else tell pull good "Spark fetched version ${new:0:7} (was ${old:0:7})"; fi
+  else
+    tell pull warn "Spark could not fetch a newer version and uses ${old:0:7}"
+  fi
+  REBUILDING=1 deploy_changed "$old" "$new"
+  # Every part for the computers again, also when nothing changed.
+  for target_dir in "/home/ehm_eckx/PineStack/desktop" "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop"; do
+    [[ -d "$target_dir/pinelink" ]] || continue
+    cp -f pinelink/{pinelink_service.py,pinelink_cli.py,pinelink.cmd,local_ble.py,library_backup.py,profiler.html} pinelink/window/pinespeak-*.{cjs,html} pinelink/windows/{PineLinkTray.cs,install-pinelink.ps1} "$target_dir/pinelink/"
+    cp -f integrations/pinespeak-{live-link.cjs,activity.html,local-asr.py,live-input.cs} "$target_dir/"
+  done
+  tell files "" "Spark handed out the parts for the computers"
+  for _ in $(seq 1 30); do
+    if "$REPO/bin/pinespeak_status" --json 2>/dev/null | tr -d ' \n' | grep -q '"active_jobs":0.*"state":"IDLE".*"physical_recording":false'; then
+      if "$REPO/bin/pinespeak_restart" --force >/dev/null 2>&1 < /dev/null; then
+        rm -f "$RESTART_PENDING"
+        tell done good "PineSpeak on Spark was restarted"
+      else
+        tell done bad "PineSpeak on Spark did not restart cleanly"
+      fi
+      return 0
+    fi
+    sleep 1
+  done
+  tell done warn "PineSpeak on Spark was left running, because the pendant is in use"
 }
 
 mode="${1:---pull}"
@@ -156,6 +198,10 @@ if [[ "$mode" == "--post-receive" ]]; then
   deploy_changed "${2:-}" "${3:-}"
   # Refresh origin/main tracking ref asynchronously right after GitHub push lands
   (sleep 3; git fetch origin main --quiet >/dev/null 2>&1 || true) >/dev/null 2>&1 &
+  exit 0
+fi
+
+if rebuild_requested; then
   exit 0
 fi
 

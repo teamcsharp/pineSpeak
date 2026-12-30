@@ -8,6 +8,10 @@ The notebook window has a right-click menu for pages (named notebooks, cut/copy/
 
 Pendant firmware 1.0.5: one press opens the Notebook, and what one and three presses do is chosen in the Notebook. The screen's animations can be replaced with your own GIFs and videos, drawn in characters, and an idle animation plays every 15 minutes. Watch mode (three presses) keeps only what follows a watched word, then scrolls its results over the pendant.
 
+F5 in PineNote or over the desktop widget rebuilds everything: Spark fetches the newest version and restarts, then PineLink, its icon, the window and the widget are built and started again. The widget's list of entries shows seven at a time and scrolls, and the words of the one under the mouse run by with the icons of their program and project.
+
+The bubble names the song or sound that others hear while you dictate, in a random font. All large buttons in the ribbon stand on one level.
+
 PineNote switches between lists about five times faster: a list seen before appears at once, dates and icons are made once, and Spark sends long lists without checking every value.
 
 The PineSpeak Notebook is now called PineNote, and the Quick Board is called PineShare. Anything dropped on the desktop widget goes to PineShare. The widget also takes double and triple clicks, and its right-click menu starts with the last 20 entries, ready to copy.

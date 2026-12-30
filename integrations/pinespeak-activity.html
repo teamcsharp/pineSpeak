@@ -63,6 +63,12 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .activity:is([data-mode="button"],[data-mode="nabu"]):not([data-state="waiting_for_text_field"]) .eyebrow{font-size:7px;line-height:1.2}
 .activity:is([data-mode="button"],[data-mode="nabu"]):not([data-state="waiting_for_text_field"]) .status{font-size:11px;line-height:1.25}
 .activity:is([data-mode="button"],[data-mode="nabu"]):not([data-state="waiting_for_text_field"]) .description{display:block;font-size:9px;line-height:1.2;color:#b1cabb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.activity[data-playing="true"]{height:66px;flex-basis:66px}
+.playing{display:none;overflow:hidden;white-space:nowrap;height:17px;font-size:12px;line-height:17px;color:#91e8be}
+.activity[data-playing="true"] .playing{display:block}
+body:has(.activity[data-playing="true"]) .bubble-menu{bottom:74px}body:has(.activity[data-playing="true"]) .bubble-menu.microphone{bottom:118px}
+.playing.runs{-webkit-mask:linear-gradient(90deg,#0000,#000 8px,#000 calc(100% - 8px),#0000)}
+.playing span{display:inline-block;padding-right:36px}
 .wave{display:flex;align-items:center;justify-content:center;gap:2px;width:26px;height:22px;flex:0 0 26px;color:var(--accent)}
 .wave i{display:block;width:3px;height:5px;border-radius:3px;background:currentColor;transform-origin:center;animation:voice 950ms ease-in-out infinite}
 .wave i:nth-child(2){height:13px;animation-delay:-550ms}
@@ -278,6 +284,7 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
   <div class="eyebrow" id="mode">PineSpeak</div>
   <div class="status" id="status" role="status" aria-live="polite">Connecting</div>
   <div class="description" id="description"></div>
+  <div class="playing" id="playing"></div>
  </div>
  <div class="activity-projects" aria-label="Projects mentioned"></div>
  <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
@@ -1309,6 +1316,20 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
  }
  window.addEventListener('unload',()=>{stopHistoryAudio();historyOpen=false;historySequence++;historyActionSequence++;clearTimeout(timer);clearTimeout(copyTimer);clearCopyReceipt();clearTimeout(historyRefreshTimer);if(typeof unsubscribe==='function')unsubscribe();if(typeof historyUnsubscribe==='function')historyUnsubscribe();});
 })();
+// What others hear instead of you, in the font that came with it. A name that is too long for the line runs by.
+let playingTurn=0,playingFace=null,playingRun=null;
+async function setPlaying(p){
+ const turn=++playingTurn,line=document.getElementById('playing'),host=document.querySelector('.activity');
+ let face=null;
+ if(p&&p.font)try{face=await new FontFace('Playing'+turn,Uint8Array.from(atob(p.font),c=>c.charCodeAt(0))).load();}catch(_){}
+ if(turn!==playingTurn)return;
+ playingRun?.cancel();playingRun=null;if(playingFace)document.fonts.delete(playingFace);playingFace=face;if(face)document.fonts.add(face);
+ host.dataset.playing=String(!!p);line.classList.remove('runs');line.replaceChildren();if(!p)return;
+ const words='Playing: "'+p.title+'"',one=document.createElement('span');one.textContent=words;line.style.fontFamily=face?'"'+face.family+'",system-ui':'';line.title=words;line.append(one);
+ const wide=one.offsetWidth;if(wide-36<=line.clientWidth)return;
+ const run=document.createElement('div');run.style.width='max-content';run.append(one,one.cloneNode(true));line.replaceChildren(run);line.classList.add('runs');
+ playingRun=run.animate([{transform:'translateX(8px)'},{transform:'translateX('+(8-wide)+'px)'}],{duration:wide/45*1000,delay:900,iterations:Infinity});
+}
 </script>
 </body>
 </html>

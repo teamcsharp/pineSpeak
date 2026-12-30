@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +35,152 @@ def call(method: str, path: str, body: dict | None = None, timeout: float = 15.0
         return 0, {"ok": False, "error": f"PineLink service unreachable at {BASE_URL}: {exc}"}
 
 
+# -- F5: everything is fetched and made again ---------------------------------
+# The parts as Spark hands them out. The installed copy has them all in one folder.
+PARTS = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/pinelink.cmd", "pinelink/local_ble.py", "pinelink/library_backup.py",
+         "pinelink/profiler.html", "pinelink/PineLinkTray.cs", "pinelink/install-pinelink.ps1", "pinelink/pinespeak-window.cjs", "pinelink/pinespeak-window-preload.cjs",
+         "pinelink/pinespeak-widget-preload.cjs", "pinelink/pinespeak-widget.html", "pinelink/pinespeak-voice.html", "pinelink/pinespeak-menu.html",
+         "pinespeak-local-asr.py", "pinespeak-live-input.cs")
+NEEDED = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/install-pinelink.ps1", "pinelink/pinespeak-window.cjs", "pinespeak-local-asr.py", "pinespeak-live-input.cs")
+
+
+def data_dir() -> Path:
+    return Path(os.environ.get("PINELINK_DATA_DIR") or Path(os.environ.get("APPDATA") or Path.home()) / "PineLink")
+
+
+class Rebuild:
+    """Spark first, then this computer. PineLink is replaced on the way, so what happens is kept in a file for it to show."""
+
+    def __init__(self, key: str, home: Path, installed: Path, sources: list[Path], ask=call, wait=time.sleep):
+        self.home, self.installed, self.sources, self.ask, self.wait = home, installed, sources, ask, wait
+        self.state = {"id": key, "at": time.time(), "lines": [], "done": False, "ok": False}
+
+    def keep(self) -> None:
+        self.state["at"] = time.time()
+        new = self.home / "rebuild.new"
+        for _ in range(20):  # PineLink may be reading it
+            try:
+                new.write_text(json.dumps(self.state), "utf-8")
+                new.replace(self.home / "rebuild.json")
+                return
+            except OSError:
+                time.sleep(0.05)
+
+    def say(self, text: str, kind: str = "") -> None:
+        self.state["lines"].append({"text": text, "kind": kind})
+        self.keep()
+
+    def spark(self) -> None:
+        code, asked = self.ask("POST", "/notebook/api/notebook/rebuild", {})
+        if code != 200:
+            return self.say("Spark cannot renew itself yet: " + ("it needs the newest version once" if code in (404, 405) else "it did not answer"), "warn")
+        self.say("Asked Spark to renew itself")
+        shown, until = 0, time.monotonic() + 110
+        while time.monotonic() < until:
+            code, now = self.ask("GET", "/notebook/api/notebook/rebuild?id=" + asked["id"], None, 5.0)
+            if code == 200:
+                for line in now["lines"][shown:]:
+                    self.say(line["text"], line["kind"])
+                shown = max(shown, len(now["lines"]))
+                if now["done"]:
+                    return
+            self.keep()  # still at it
+            self.wait(0.5)
+        self.say("Spark did not say that it finished", "warn")
+
+    @staticmethod
+    def read(folder: Path, flat: bool = False) -> dict[str, bytes]:
+        parts = {}
+        for name in PARTS:
+            try:
+                parts[name] = (folder / (Path(name).name if flat else name)).read_bytes()
+            except OSError:
+                pass
+        return parts
+
+    def newest(self) -> tuple[dict[str, bytes], bool]:
+        for folder in self.sources:
+            parts = self.read(folder)
+            if not all(parts.get(n) for n in NEEDED):
+                continue
+            self.wait(0.8)  # Spark may be writing them right now
+            try:
+                compile(parts["pinelink/pinelink_service.py"], "pinelink_service.py", "exec")
+                compile(parts["pinelink/pinelink_cli.py"], "pinelink_cli.py", "exec")
+            except (SyntaxError, ValueError):
+                continue
+            if self.read(folder) == parts:
+                return parts, True
+        return self.read(self.installed, True), False
+
+    def stage(self, name: str, parts: dict[str, bytes]) -> Path:
+        folder = self.home / "rebuild" / name
+        shutil.rmtree(folder, ignore_errors=True)
+        for part, data in parts.items():
+            path = folder / part
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return folder / "pinelink" / "install-pinelink.ps1"
+
+    def install(self, script: Path) -> bool:
+        more = ["-Rebuild"] if b"$Rebuild" in script.read_bytes() else []
+        try:
+            done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), *more],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=300, creationflags=0x08000000 if os.name == "nt" else 0)
+            (self.home / "rebuild" / "install.log").write_bytes(done.stdout + done.stderr)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return done.returncode == 0 and self.answers("/health", 45)
+
+    def answers(self, path: str, seconds: float) -> bool:
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if self.ask("GET", path, None, 5.0)[0] == 200:
+                return True
+            self.wait(0.4)
+        return False
+
+    def computer(self) -> bool:
+        parts, fetched = self.newest()
+        if not all(parts.get(n) for n in NEEDED):
+            self.say("This computer does not have all parts, so PineLink was left as it is", "bad")
+            return False
+        before = self.read(self.installed, True)
+        changed = sum(before.get(n) != d for n, d in parts.items())
+        self.say(f"This computer fetched {len(parts)} parts from Spark, " + ("all as before" if not changed else "1 of them new" if changed == 1 else f"{changed} of them new")
+                 if fetched else "Spark's folder cannot be reached, so this computer uses the parts it has", "good" if fetched and changed else "" if fetched else "warn")
+        back = self.stage("previous", before)
+        script = self.stage("next", parts)
+        self.say("Building PineLink, the icon by the clock, the window and the widget")
+        if self.install(script):
+            self.say("PineLink was replaced and is running", "good")
+            return True
+        self.say("The new PineLink did not start", "bad")
+        if all(before.get(n) for n in NEEDED) and self.install(back):
+            self.say("The one from before was put back", "warn")
+        return False
+
+    def run(self) -> bool:
+        self.keep()
+        try:
+            self.spark()
+            self.state["ok"] = self.computer()
+            if not self.answers("/notebook/api/notebook/days", 40):
+                self.state["ok"] = False
+                self.say("Spark is not answering yet", "bad")
+        except Exception as exc:  # whatever happens, the window has to be told that it is over
+            self.say(f"The rebuild stopped: {exc}", "bad")
+        self.state["done"] = True
+        self.keep()
+        return self.state["ok"]
+
+
+def rebuild(key: str) -> bool:
+    local = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    share = Path(os.environ.get("PINE_AGENT_ROOT") or r"\\10.89.1.246\ehm_eckx\pinevoice-stack\spark-agent") / "desktop"
+    return Rebuild(key, data_dir(), local / "PineLink", [share]).run()
+
+
 def usage() -> None:
     print(
         "PineLink CLI (http://127.0.0.1:8189)\n"
@@ -46,6 +195,7 @@ def usage() -> None:
         "  pinelink disable               Disarm standalone pendant Live Link\n"
         "  pinelink copy <history_id>     Copy transcript to Windows clipboard\n"
         "  pinelink insert <history_id>   Insert transcript into active Windows text box\n"
+        "  pinelink rebuild               Fetch and make everything again: Spark, PineLink, window and widget\n"
         "  pinelink watch                 Stream live pendant & transcription events (SSE)\n"
     )
 
@@ -56,6 +206,24 @@ def main(argv: list[str]) -> int:
         return 0
     cmd = argv[0].lower()
     args = argv[1:]
+
+    if cmd == "rebuild":
+        if args:  # started by PineLink
+            return 0 if rebuild(args[0]) else 1
+        code, data = call("POST", "/notebook/api/local/rebuild", {})
+        if code != 200:
+            print(data.get("detail") or data.get("error"), file=sys.stderr)
+            return 1
+        shown = 0
+        while True:
+            code, now = call("GET", "/notebook/api/local/rebuild", None, 5.0)
+            if code == 200:
+                for line in now["lines"][shown:]:
+                    print(line["text"], flush=True)
+                shown = len(now["lines"])
+                if now["done"] or time.time() - now["at"] > 330:
+                    return 0 if now.get("ok") else 1
+            time.sleep(0.5)
 
     if cmd == "health":
         code, data = call("GET", "/health")

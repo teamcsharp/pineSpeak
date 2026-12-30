@@ -2,7 +2,7 @@
 // PineSpeak's own program on a PC: PineNote in a window of its own, and the desktop widget.
 // PineLink's icon by the clock starts it. It runs once; a second start only passes on what was asked:
 //   --notebook   --widget=on|off|toggle|start   --voice   --quit
-const {app, BrowserWindow, Menu, clipboard, desktopCapturer, ipcMain, nativeImage, nativeTheme, screen, session, shell} = require('electron');
+const {app, BrowserWindow, Menu, clipboard, desktopCapturer, globalShortcut, ipcMain, nativeImage, screen, session, shell} = require('electron');
 const fs = require('node:fs'), path = require('node:path');
 
 const HOME = process.env.PINESPEAK_HOME || path.join(process.env.LOCALAPPDATA || app.getPath('home'), 'PineLink');
@@ -104,7 +104,7 @@ function showWidget() {
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
   w.webContents.on('did-finish-load', () => { setup(); tell(); });
   w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive(); });
-  w.on('closed', () => { if (widget === w) { widget = null; clearInterval(watchCursor); } clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
+  w.on('closed', () => { if (widget === w) { widget = null; clearInterval(watchCursor); listen(false); panel?.destroy(); panel = null; } clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
   const three = [path.join(__dirname, 'vendor', 'three.min.js'), path.join(HOME, 'vendor', 'three.min.js')].find(f => fs.existsSync(f));
   void w.loadFile(path.join(__dirname, 'pinespeak-widget.html'), {query: {three: three ? require('node:url').pathToFileURL(three).href : ''}});
   void watch();
@@ -114,12 +114,21 @@ function showWidget() {
 const setup = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('setup', {size: state.size, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1}); };
 // The window is larger than the box, and lets clicks through around it. Something dragged from another program
 // moves no mouse in here, so the place of the cursor is looked at as well.
-let solid = false, watchCursor = null;
-function hit(on) { if (on === solid || !widget || widget.isDestroyed()) return; solid = on; widget.setIgnoreMouseEvents(!on, {forward: true}); }
+let solid = false, watchCursor = null, fetched = 0, moved = {x: 0, y: 0, at: 0}, keyed = false;
+// The widget never takes the keyboard from the window you work in, so F5 is listened for only while the mouse is
+// moving over it, or was a moment ago.
+function listen(on) {
+  if (on === keyed) return;
+  keyed = on ? globalShortcut.register('F5', () => void rebuildAll()) : (globalShortcut.unregister('F5'), false);
+}
+function hit(on) { if (on === solid || !widget || widget.isDestroyed()) return; solid = on; if (on) { makePanel(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } } widget.setIgnoreMouseEvents(!on, {forward: true}); }
 function cursor() {
-  if (!widget || widget.isDestroyed() || drag) return;
+  if (!widget || widget.isDestroyed()) return listen(false);
+  if (drag) return;
   const b = widget.getBounds(), p = screen.getCursorScreenPoint(), edge = (b.width - state.size) / 2;
-  hit(p.x >= b.x + edge && p.x < b.x + b.width - edge && p.y >= b.y + edge && p.y < b.y + b.height - edge);
+  const inside = p.x >= b.x + edge && p.x < b.x + b.width - edge && p.y >= b.y + edge && p.y < b.y + b.height - edge;
+  if (p.x !== moved.x || p.y !== moved.y) moved = {x: p.x, y: p.y, at: Date.now()};
+  hit(inside); listen(inside && Date.now() - moved.at < 15000);
 }
 const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('now', {...now, reached}); };
 async function watch() {
@@ -191,26 +200,78 @@ function chooser(press) {
 }
 const taskName = t => t.do === 'command' ? t.text : TASKS.find(x => x[0] === t.do)?.[1] || '';
 const STANDINS = [['off', 'Off'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
-// The last entries of PineNote, each with a copy sign: a click puts its words, or its files, on the clipboard.
-const COPY = nativeImage.createFromBuffer(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAk0lEQVR4AeyWQQ6AIAwEqy/DlxlfJj/D3SZypQk1ctimVQ7tspkD6W4/hwyIgAisT6C1VlA3KiupVd7nJ0LgRHMfwHk2qUVN14kY4IBtSeG3mrmmISIG0PZdyoAIiIAIiIAIiIAIRAhUriNZCyG1UK6Jv0UMXGjsAzjPJrWo6TpDA1gFK+pAZSW1aCJmwLsmPqPRBwAA///CTQ9LAAAABklEQVQDAHM0pkEVDEM5AAAAAElFTkSuQmCC', 'base64'), {scaleFactor: 2});
-function copySign() {
-  if (nativeTheme.shouldUseDarkColors) return COPY;
-  const dots = COPY.toBitmap({scaleFactor: 2});
-  for (let i = 0; i < dots.length; i += 4) dots[i] = dots[i + 1] = dots[i + 2] = 0;
-  return nativeImage.createFromBitmap(dots, {width: 32, height: 32, scaleFactor: 2});
-}
+// An entry of PineNote on the clipboard: its words, or its files.
 async function copyEntry(item) {
   if (item.text?.trim()) clipboard.writeText(item.text);
   else await ask('/local/copy', {id: item.id});
   widget?.webContents.send('fire', 'copy');
   note('Copied');
 }
-let entries = [];
-function widgetMenu(mutes, standing) {
-  const sign = copySign();
-  return Menu.buildFromTemplate([
-    ...(entries.length ? entries.map(i => ({label: plain((i.title || i.text || 'Entry').replace(/\s+/g, ' ').trim()), icon: sign, click: () => void copyEntry(i).catch(e => note(e.message))})) : [{label: 'PineNote has no entries to show', enabled: false}]),
-    {type: 'separator'}, {label: 'Options', submenu: optionsMenu(mutes, standing)}]);
+// The last 20 entries, seven at a time, in a window of its own: a menu of Windows can neither scroll by the row nor
+// let words run by. Options stays a menu of Windows.
+let entries = [], panel = null, chosen = false, faces = {programs: {}, products: [], at: 0}, box = {width: 380, height: 276};
+const soon = (route, ms = 600) => Promise.race([ask(route).catch(() => null), new Promise(r => setTimeout(r, ms, null))]);
+const send = () => { if (panel && !panel.isDestroyed() && !panel.webContents.isLoading()) panel.webContents.send('list', {items: entries, faces: {programs: faces.programs, products: faces.products}}); };
+async function refresh() {
+  const [last] = await Promise.all([soon('/notebook/pages?limit=20'), Date.now() - faces.at < 300000 ? null : Promise.all([soon('/notebook/programs', 4000), soon('/notebook/projects', 4000)]).then(([programs, products]) => {
+    if (programs?.items && products?.items) faces = {programs: programs.items, products: products.items.map(p => ({id: p.id, name: p.name, icon: p.icon || ''})), at: Date.now()};
+    send();
+  })]);
+  if (last?.items) { entries = last.items.slice(0, 20).map(i => ({id: i.id, title: i.title, text: i.text, app: i.app, projects: i.projects, idea: !!i.idea, reminder: !!i.reminder})); send(); }
+}
+const LIST = path.join(__dirname, 'pinespeak-menu.html');
+function makePanel() {
+  if (panel || !fs.existsSync(LIST)) return;
+  const w = panel = new BrowserWindow({...box, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
+    title: 'PineNote entries', icon: icon(), backgroundColor: '#00000000', webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
+  w.setAlwaysOnTop(true, 'pop-up-menu');
+  w.webContents.on('will-navigate', e => e.preventDefault());
+  w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+  w.webContents.on('did-finish-load', send);
+  w.on('blur', () => { if (!chosen) w.hide(); });
+  w.on('closed', () => { if (panel === w) panel = null; });
+  void w.loadFile(LIST);
+}
+function putPanel(p) {  // beside the cursor, and whole on its screen
+  const a = screen.getDisplayNearestPoint(p).workArea, x = p.x + box.width > a.x + a.width ? p.x - box.width : p.x, y = p.y + box.height > a.y + a.height ? p.y - box.height : p.y;
+  panel.setBounds({x: Math.max(a.x, x), y: Math.max(a.y, y), ...box});
+}
+let pressedAt = {x: 0, y: 0};
+function openPanel() {
+  makePanel(); pressedAt = screen.getCursorScreenPoint();
+  const show = () => { if (!panel || panel.isDestroyed()) return; panel.webContents.send('open'); putPanel(pressedAt); panel.show(); panel.focus(); };
+  if (panel.webContents.isLoading()) panel.webContents.once('did-finish-load', () => setTimeout(show, 60)); else show();
+  void refresh();
+}
+
+// ---- F5: everything is fetched and made again. PineNote shows it when it is open, otherwise the widget does.
+let rebuilding = false, back = null;
+const BACK = path.join(HOME, 'window-back.json');
+function restart(more) {
+  const args = process.argv.slice(1).filter(a => !a.startsWith('--')).concat(widget ? '--widget=on' : [], voice ? '--voice' : [], more);
+  app.relaunch({args}); app.exit(0);
+}
+async function rebuildAll() {
+  panel?.hide();
+  if (notebook) { if (notebook.isMinimized()) notebook.restore(); notebook.show(); notebook.webContents.send('rebuild'); return; }
+  if (rebuilding) return;
+  rebuilding = true;
+  const fire = kind => widget?.webContents.send('fire', kind);
+  try {
+    let now = await ask('/local/rebuild', {}), shown = 0, quiet = Date.now();
+    fire('triple'); note('Rebuilding everything');
+    while (!now.done || shown < now.lines.length) {
+      for (; shown < now.lines.length; shown++) { note(now.lines[shown].text); fire('ctrl'); await new Promise(r => setTimeout(r, 1100)); }
+      if (now.done) break;
+      await new Promise(r => setTimeout(r, 500));
+      try { now = await ask('/local/rebuild'); quiet = Date.now(); } catch { if (Date.now() - quiet > 90000) throw Error('PineLink did not come back'); }  // it is being replaced
+      if (Date.now() - now.at * 1000 > 330000) throw Error('The rebuild stopped on the way');
+    }
+    note(now.ok ? 'Everything was rebuilt' : 'Not everything could be rebuilt'); fire('drop');
+    await new Promise(r => setTimeout(r, now.ok ? 1200 : 3500));
+    if (!notebook) return restart([]);
+  } catch (e) { note(e.message); }
+  rebuilding = false;
 }
 function optionsMenu(mutes, standing) {
   const mute = (label, key) => ({label, type: 'checkbox', checked: mutes[key] === true, click: m => void ask('/local/mute', {[key]: m.checked}).catch(e => note(e.message))});
@@ -228,6 +289,7 @@ function optionsMenu(mutes, standing) {
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
     ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(standing?.supported ? [{label: 'Others hear instead', submenu: STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))}] : [])] : []),
+    {type: 'separator'}, {label: 'Rebuild everything', accelerator: 'F5', registerAccelerator: false, click: () => void rebuildAll()},
     {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}];
 }
 function resize(size) {
@@ -266,10 +328,40 @@ ipcMain.handle('stand:song', async e => {
 ipcMain.on('orb:press', (e, press) => { if (from(e, widget) && Object.hasOwn(PRESS, press)) void perform(state.tasks[press]).catch(x => note(x.message)); });
 ipcMain.on('orb:menu', async e => {
   if (!from(e, widget)) return;
-  const soon = route => Promise.race([ask(route).catch(() => null), new Promise(r => setTimeout(r, 600, null))]);
-  const [mutes, standing, last] = await Promise.all([soon('/local/mute'), soon('/local/voice'), soon('/notebook/pages?limit=20')]);
-  if (last?.items) entries = last.items.slice(0, 20);
-  if (widget && !widget.isDestroyed()) widgetMenu(mutes, standing).popup({window: widget});
+  if (fs.existsSync(LIST)) return openPanel();
+  // An older Pine Box did not bring the list along. A rebuild (in Options) does.
+  const [mutes, standing] = await Promise.all([soon('/local/mute'), soon('/local/voice')]);
+  if (widget && !widget.isDestroyed()) Menu.buildFromTemplate(optionsMenu(mutes, standing)).popup({window: widget});
+});
+ipcMain.on('list:size', (e, w, h) => {
+  if (!from(e, panel) || ![w, h].every(Number.isFinite)) return;
+  box = {width: Math.min(900, Math.max(200, Math.round(w))), height: Math.min(600, Math.max(40, Math.round(h)))};
+  if (panel.isVisible()) putPanel(pressedAt); else panel.setBounds({...panel.getBounds(), ...box});
+});
+ipcMain.on('list:copy', (e, id) => {
+  const item = from(e, panel) && entries.find(i => i.id === id);
+  if (item) { panel.hide(); void copyEntry(item).catch(x => note(x.message)); }
+});
+ipcMain.on('list:close', e => { if (from(e, panel)) panel.hide(); });
+ipcMain.on('list:rebuild', e => { if (from(e, panel)) void rebuildAll(); });
+ipcMain.on('list:options', async (e, x, y) => {
+  if (!from(e, panel) || chosen || ![x, y].every(Number.isFinite)) return;
+  chosen = true;
+  const [mutes, standing] = await Promise.all([soon('/local/mute'), soon('/local/voice')]);
+  if (!panel || panel.isDestroyed()) { chosen = false; return; }
+  Menu.buildFromTemplate(optionsMenu(mutes, standing)).popup({window: panel, x: Math.round(x), y: Math.round(y), callback: () => { chosen = false; if (panel && !panel.isDestroyed()) panel.hide(); }});
+});
+ipcMain.on('window:back', e => { e.returnValue = from(e, notebook) ? back : null; if (from(e, notebook)) back = null; });
+ipcMain.handle('window:restart', (e, kept) => {
+  if (!from(e, notebook)) return false;
+  // The new window opens where this one is, as big as this one.
+  const b = screen.dipToScreenRect(null, notebook.getNormalBounds());
+  try {
+    fs.writeFileSync(path.join(HOME, 'notebook-window.txt'), [b.x, b.y, b.x + b.width, b.y + b.height, notebook.isMaximized() ? 1 : 0].join(' '));
+    fs.writeFileSync(BACK, JSON.stringify({at: Date.now(), kept}));
+  } catch (x) { console.warn(x.message); return false; }
+  setImmediate(() => restart(['--notebook']));
+  return true;
 });
 // Dropped on the widget: PineLink puts it in PineShare, and its window by the clock shows how far it is.
 const LOCAL_LINK = new URL(LINK).origin;
@@ -304,7 +396,7 @@ ipcMain.on('orb:drag', (e, on) => {
 
 function leave() { if (!widget && !notebook && !voice && !process.env.PINESPEAK_STAY) app.quit(); }
 function told(argv) {
-  if (argv.includes('--quit')) { widget?.destroy(); widget = null; voice?.destroy(); voice = null; voiceTurn++; return notebook ? undefined : app.quit(); }
+  if (argv.includes('--quit')) { panel?.destroy(); panel = null; listen(false); widget?.destroy(); widget = null; voice?.destroy(); voice = null; voiceTurn++; return notebook ? undefined : app.quit(); }
   const want = argv.find(a => /^--widget=(on|off|toggle|start)$/.test(a))?.split('=')[1];
   if (argv.includes('--voice')) openVoice();
   if (argv.includes('--notebook')) openNotebook();
@@ -317,16 +409,17 @@ else {
   app.on('window-all-closed', () => {});
   app.whenReady().then(() => {
     Menu.setApplicationMenu(Menu.buildFromTemplate([{label: 'Edit', submenu: [{role: 'undo'}, {role: 'redo'}, {role: 'cut'}, {role: 'copy'}, {role: 'paste'}, {role: 'pasteAndMatchStyle'}, {role: 'selectAll'}]},
-      {label: 'View', submenu: [{role: 'reload', accelerator: 'F5'}, {role: 'zoomIn'}, {role: 'zoomIn', accelerator: 'CommandOrControl+=', visible: false}, {role: 'zoomOut'}, {role: 'resetZoom'}, {role: 'togglefullscreen'}, {role: 'close', accelerator: 'CommandOrControl+W'}]}]));
+      {label: 'View', submenu: [{label: 'Rebuild everything', accelerator: 'F5', click: () => void rebuildAll()}, {role: 'zoomIn'}, {role: 'zoomIn', accelerator: 'CommandOrControl+=', visible: false}, {role: 'zoomOut'}, {role: 'resetZoom'}, {role: 'togglefullscreen'}, {role: 'close', accelerator: 'CommandOrControl+W'}]}]));
     const allowed = new Set(['media', 'display-capture', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'notifications', 'local-fonts']);
     session.defaultSession.setDisplayMediaRequestHandler(capture);
     const speaks = (page, what) => !!voice && page === voice.webContents && ['media', 'speaker-selection'].includes(what);
     session.defaultSession.setPermissionRequestHandler((page, what, done, about) => done(speaks(page, what) || what === 'fullscreen' || allowed.has(what) && page === notebook?.webContents && ours(about.requestingUrl || page.getURL())));
     session.defaultSession.setPermissionCheckHandler((page, what, origin) => speaks(page, what) || allowed.has(what) && ours(origin));
     for (const change of ['display-removed', 'display-metrics-changed']) screen.on(change, () => { if (widget && !drag) widget.setBounds(corner()); });
+    try { const b = JSON.parse(fs.readFileSync(BACK, 'utf8')); fs.rmSync(BACK); if (process.argv.includes('--notebook') && Date.now() - b.at < 60000) back = b.kept; } catch {}
     told(process.argv);
     // A new version was installed: start it, once nothing is open that would be lost.
     const own = fs.statSync(__filename).mtimeMs;
-    setInterval(() => { try { if (!notebook && (widget || voice) && !drag && fs.statSync(__filename).mtimeMs !== own) { app.relaunch({args: process.argv.slice(1).filter(a => !a.startsWith('--')).concat(widget ? '--widget=on' : [], voice ? '--voice' : [])}); app.exit(0); } } catch {} }, 30000).unref?.();
+    setInterval(() => { try { if (!notebook && !rebuilding && (widget || voice) && !drag && fs.statSync(__filename).mtimeMs !== own) restart([]); } catch {} }, 30000).unref?.();
   });
 }

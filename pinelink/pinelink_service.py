@@ -1395,7 +1395,8 @@ class StandIn:
         self.status: dict[str, Any] = {}
         self.seen_at = self._launched = 0.0
         self._songs: tuple[str, float, list[str]] = ("", 0.0, [])
-        self._last = ""
+        self._last = self._playing = ""
+        self.show: Any = None  # called with what others hear now, and with "" when it ends
 
     @classmethod
     def clean(cls, asked: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
@@ -1454,7 +1455,13 @@ class StandIn:
             return {"known": f"{self._turn}-{int(on)}", "recording": on, "settings": self.settings, "preview": preview}
 
     def told(self, status: dict[str, Any]) -> None:
-        self.status, self.seen_at = status, time.monotonic()
+        first, self.status, self.seen_at = not self.seen_at, status, time.monotonic()
+        name = status.get("playing")
+        name = re.sub(r"\.(?:mp3|wav|ogg|opus|m4a|flac)$", "", name, flags=re.I)[:300] if isinstance(name, str) else ""
+        if name != self._playing or first:
+            self._playing = name
+            if self.show:
+                self.show(name)
 
     @property
     def running(self) -> bool:
@@ -1492,6 +1499,28 @@ class StandIn:
             except OSError:
                 continue
         return None
+
+
+def can_write(data: bytes) -> bool:
+    """Does this font have the letters of a name? One with only signs, or without quotation marks, does not."""
+    try:
+        if data[:4] not in (b"\0\1\0\0", b"OTTO", b"true"):
+            return False
+        tables = {data[12 + i * 16:16 + i * 16]: struct.unpack_from(">II", data, 20 + i * 16) for i in range(struct.unpack_from(">H", data, 4)[0])}
+        if b"OS/2" in tables and data[tables[b"OS/2"][0] + 32] == 5:  # its maker calls it a font of pictures
+            return False
+        cmap = tables[b"cmap"][0]
+        for i in range(struct.unpack_from(">H", data, cmap + 2)[0]):
+            system, kind, at = struct.unpack_from(">HHI", data, cmap + 4 + i * 8)
+            at += cmap
+            if (system, kind) != (3, 1) and system != 0 or struct.unpack_from(">H", data, at)[0] != 4:
+                continue
+            n = struct.unpack_from(">H", data, at + 6)[0] // 2
+            ends, starts = struct.unpack_from(f">{n}H", data, at + 14), struct.unpack_from(f">{n}H", data, at + 16 + n * 2)
+            return all(any(a <= ord(c) <= b for a, b in zip(starts, ends)) for c in 'AGPZaegnqz019":-')
+    except (struct.error, KeyError, IndexError):
+        pass
+    return False
 
 
 class StandInMicrophones(WindowsMicrophones):
@@ -1945,6 +1974,8 @@ class PineLinkService:
             log.warning("The browser extension could not be written: %s", exc)
         # Speaking into the pendant or Nabu is not for the people in a call.
         self.stand_in = StandIn(config.get("stand_in"), self._start_voice)
+        self.stand_in.show = self._show_playing
+        self._next_font: dict[str, str] | None = None
         self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
                                     kind=lambda: StandInMicrophones(self.stand_in), partner=self.stand_in)
         self.capture_mute = CaptureMute(
@@ -2273,6 +2304,24 @@ class PineLinkService:
                 "virtual": next((d["name"] for d in ours if d["id"].startswith("{0.0.1.")), ""), "ready": bool(ours) and all(d["on"] for d in ours),
                 "discord": discord, "others": others, "mute": self.mic_mute.enabled}
 
+    def _show_playing(self, name: str) -> None:
+        """The bubble names what others hear, every time in another font of the library."""
+        self.events.publish("voice.playing", {"title": name, "font": self._next_font if name else None})
+        if name or not self._next_font:
+            threading.Thread(target=self._pick_font, daemon=True).start()
+
+    def _pick_font(self) -> None:
+        """Kept ready, so that the name does not wait for it."""
+        status, got = self.spark.get("/notebook/fonts")
+        families = got.get("items") or [] if status == 200 else []
+        for family in random.sample(families, min(12, len(families))):
+            face = next((f for f in family.get("faces") or [] if not f.get("bold") and not f.get("italic")), None)
+            if face:
+                status, data, _ = self.spark.get_bytes("/notebook/fonts/" + urllib.parse.quote(str(face["id"])))
+                if status == 200 and len(data) < 600_000 and can_write(data):
+                    self._next_font = {"family": str(family["family"]), "data": base64.b64encode(data).decode("ascii")}
+                    return
+
     def voice_request(self, sub: str, method: str, query: str, body: dict[str, Any]) -> tuple[int, Any]:
         s = self.stand_in
         if sub == "/local/voice/wait":
@@ -2299,6 +2348,39 @@ class PineLinkService:
                 save_config_values({"stand_in": s.settings})
             return 200, self.voice_state()
         return 404, {"detail": "Not found"}
+
+    def rebuild_request(self, method: str) -> tuple[int, dict[str, Any]]:
+        """Starts the rebuild of everything, or tells how far it is."""
+        kept = pinelink_data_dir() / "rebuild.json"
+        try:
+            now = json.loads(kept.read_text("utf-8"))
+        except (OSError, ValueError):
+            now = {"lines": [], "done": True}
+        if method != "POST":
+            return 200, now
+        if not now.get("done") and time.time() - float(now.get("at") or 0) < 90:
+            return 200, now  # already at it
+        status, speech = self.spark.get("/notebook/casual", timeout=6.0)
+        doing = speech.get("doing") or {} if status == 200 else {}
+        said = [k for k in ("pendant", "nabu") if (doing.get(k) or {}).get("step") in ("listening", "pause", "transcribing") and ((doing[k].get("age") or 0) < 75 or k == "pendant")]
+        if said:
+            return 409, {"detail": "You are still dictating. Press F5 again after that"}
+        helper = self.script_dir / "pinelink_cli.py"
+        if not helper.is_file():
+            return 404, {"detail": "Not found"}
+        now = {"id": uuid.uuid4().hex, "at": time.time(), "lines": [], "done": False, "ok": False}
+        kept.write_text(json.dumps(now), "utf-8")
+        run = [sys.executable, str(helper), "rebuild", now["id"]]
+        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0  # detached, a group of its own
+        for more in ((0x01000000, 0) if os.name == "nt" else (0,)):  # out of the task's job, where that is allowed
+            try:
+                subprocess.Popen(run, cwd=str(pinelink_data_dir()), creationflags=flags | more, close_fds=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return 200, now
+            except OSError as exc:
+                why = exc
+        kept.unlink(missing_ok=True)
+        return 500, {"detail": f"The rebuild could not start: {why}"}
 
     def capture_mute_request(self, body: dict[str, Any]) -> dict[str, Any]:
         if isinstance(body.get("enabled"), bool):
@@ -3426,6 +3508,10 @@ def make_handler(service: PineLinkService):
                     asked = self._read_json() if method == "POST" else {}
                     answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone") if k in asked})
                     self._send_raw(200, json.dumps(answer).encode("utf-8"))
+                    return
+                if sub == "/local/rebuild":  # F5: this program is replaced as well, so a helper does it
+                    status, answer = service.rebuild_request(method)
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
                 if sub.startswith("/local/voice"):
                     status, answer = service.voice_request(sub, method, query, self._read_json() if method == "POST" else {})

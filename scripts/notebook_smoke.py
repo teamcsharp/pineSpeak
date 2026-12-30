@@ -626,6 +626,17 @@ def rebuild(page, shots):
     page.locator("#doc .body").click()
     page.keyboard.press("Control+End")
     page.keyboard.type(" and one more thing")
+    polls, steps = [], ["Asked Spark to renew itself", "PineSpeak on Spark was restarted", "PineLink was replaced and is running"]
+
+    def everything(route):
+        """PineLink's side: it goes away for a moment, because it is replaced as well."""
+        if route.request.method == "GET":
+            polls.append(1)
+        if len(polls) in (2, 3):
+            return route.abort()
+        n = min(3, len(polls))
+        route.fulfill(json={"at": time.time(), "lines": [{"text": t, "kind": "good"} for t in steps[:n]], "done": n == 3, "ok": n == 3})
+    page.route("**/local/rebuild", everything)
     page.evaluate("window.old = true")
     page.keyboard.press("F5")
     until(lambda: "Taking the window apart" in lines.inner_text(), "taken apart into cubes")
@@ -640,16 +651,27 @@ def rebuild(page, shots):
             page.wait_for_timeout(150)
             page.screenshot(path=shots[0].replace(".png", f"-rise{n}.png"))
     said = lines.text_content()
-    for part in ("Saved what you were writing", "Fetched the window", "Build ", "Spark answered", "Starting the new window"):
+    for part in ("Saved what you were writing", *steps, "Fetched the window", "Build ", "Spark answered", "Starting the new window"):
         assert part in said, said
     until(lambda: not box.is_visible(), "all in place")
     assert "cubes together" in lines.text_content() and "Ready in" in lines.text_content(), lines.text_content()
     assert page.locator("#doc .title").input_value()[:20] == title[:20] and "and one more thing" in page.locator("#doc .body").inner_text()
-    # When the window cannot be fetched, the one that is open stays.
+    # Nothing is touched while something is being dictated.
+    page.unroute("**/local/rebuild")
+    page.route("**/local/rebuild", lambda r: r.fulfill(status=409, json={"detail": "You are still dictating. Press F5 again after that"}))
+    page.evaluate("window.old = true")
+    page.keyboard.press("F5")
+    until(lambda: "still dictating" in (lines.text_content() or ""), "it says why")
+    page.keyboard.press("Escape")
+    until(lambda: not box.is_visible(), "put back")
+    assert page.evaluate("window.old")
+    page.unroute("**/local/rebuild")
+    # When the window cannot be fetched, the one that is open stays. An older PineLink renews only the window.
     page.route("**/notebook", lambda r: r.fulfill(status=502, body="no"))
     page.evaluate("window.old = true")
     page.keyboard.press("F5")
     until(lambda: "answered 502" in (lines.text_content() or ""), "it says why")
+    assert "still an older one" in lines.text_content()
     page.keyboard.press("Escape")
     until(lambda: not box.is_visible(), "put back")
     assert page.evaluate("window.old") and page.locator("#doc .title").input_value()[:20] == title[:20]

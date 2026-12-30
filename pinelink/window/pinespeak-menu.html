@@ -1,0 +1,67 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>PineNote entries</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:">
+<style>
+html,body{margin:0;background:transparent;overflow:hidden;user-select:none;cursor:default;font:13px/20px "Segoe UI",sans-serif;color:#e9f1eb}
+#panel{box-sizing:border-box;width:380px;background:#151d18;border:1px solid #33463b;border-radius:6px;overflow:hidden}
+#rows{height:238px;overflow-y:auto;overscroll-behavior:contain;scroll-snap-type:y mandatory}
+#rows.few{height:auto}
+#rows::-webkit-scrollbar{width:8px}#rows::-webkit-scrollbar-thumb{background:#3d5a4a;border-radius:4px;border:2px solid #151d18}
+button{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;height:34px;padding:0 12px;scroll-snap-align:start}
+button.at{background:#24332b}
+svg{width:16px;height:16px;flex:none;fill:#a9beb1}button.at>svg:first-child{fill:#7cf2ae}
+.lane{position:relative;flex:1;min-width:0;height:34px;line-height:34px;overflow:hidden;white-space:nowrap}
+.lane.runs{-webkit-mask:linear-gradient(90deg,#0000,#000 14px,#000 calc(100% - 14px),#0000)}
+.lane span{display:inline-block}.run{will-change:transform}
+.run img,.run svg{width:16px;height:16px;vertical-align:-3px;margin:0 6px 0 0;object-fit:contain;fill:#8fdcb0}.run .word img{margin:0 4px 0 2px}
+.run b{font-weight:600;color:#8fdcb0;margin-right:12px}.run .gap{width:56px}
+#foot{border-top:1px solid #33463b}#foot .lane{color:#e9f1eb}
+#none{padding:8px 12px;color:#a9beb1}
+</style></head><body><div id="panel" role="menu" aria-label="Last entries of PineNote"><div id="rows"></div><div id="foot"></div></div>
+<script>
+'use strict';
+const I={copy:'<path d="M28,10V28H10V10H28m0-2H10a2,2,0,0,0-2,2V28a2,2,0,0,0,2,2H28a2,2,0,0,0,2-2V10a2,2,0,0,0-2-2Z"/><path d="M4,18H2V4A2,2,0,0,1,4,2H18V4H4Z"/>',
+ next:'<path d="M22 16 12 26 10.6 24.6 19.2 16 10.6 7.4 12 6z"/>',
+ settings:'<path d="M27,16.76c0-.25,0-.5,0-.76s0-.51,0-.77l1.92-1.68A2,2,0,0,0,29.3,11L26.94,7a2,2,0,0,0-1.73-1,2,2,0,0,0-.64.1l-2.43.82a11.35,11.35,0,0,0-1.31-.75l-.51-2.52a2,2,0,0,0-2-1.61H13.64a2,2,0,0,0-2,1.61l-.51,2.52a11.48,11.48,0,0,0-1.32.75L7.43,6.06A2,2,0,0,0,6.79,6,2,2,0,0,0,5.06,7L2.7,11a2,2,0,0,0,.41,2.51L5,15.24c0,.25,0,.5,0,.76s0,.51,0,.77L3.11,18.45A2,2,0,0,0,2.7,21L5.06,25a2,2,0,0,0,1.73,1,2,2,0,0,0,.64-.1l2.43-.82a11.35,11.35,0,0,0,1.31.75l.51,2.52a2,2,0,0,0,2,1.61h4.72a2,2,0,0,0,2-1.61l.51-2.52a11.48,11.48,0,0,0,1.32-.75l2.42.82a2,2,0,0,0,.64.1,2,2,0,0,0,1.73-1L29.3,21a2,2,0,0,0-.41-2.51ZM25.21,24l-3.43-1.16a8.86,8.86,0,0,1-2.71,1.57L18.36,28H13.64l-.71-3.55a9.36,9.36,0,0,1-2.7-1.57L6.79,24,4.43,20l2.72-2.4a8.9,8.9,0,0,1,0-3.13L4.43,12,6.79,8l3.43,1.16a8.86,8.86,0,0,1,2.71-1.57L13.64,4h4.72l.71,3.55a9.36,9.36,0,0,1,2.7,1.57L25.21,8,27.57,12l-2.72,2.4a8.9,8.9,0,0,1,0,3.13L27.57,20Z"/><path d="M16,22a6,6,0,1,1,6-6A5.94,5.94,0,0,1,16,22Zm0-10a3.91,3.91,0,0,0-4,4,3.91,3.91,0,0,0,4,4,3.91,3.91,0,0,0,4-4A3.91,3.91,0,0,0,16,12Z"/>',
+ pinespeak:'<path d="M12,30H9V28h3V15.5664L8.4854,13.4575l1.0292-1.7148,3.5147,2.1084A2.0115,2.0115,0,0,1,14,15.5664V28A2.0023,2.0023,0,0,1,12,30Z"/><path d="M22,30H19a2.0024,2.0024,0,0,1-2-2V17h6a4.0008,4.0008,0,0,0,3.981-4.396A4.1489,4.1489,0,0,0,22.7853,9H21.2016L21.025,8.221C20.452,5.6961,18.0308,4,15,4A6.02,6.02,0,0,0,9.5585,7.4859L9.25,8.1531l-.863-.1143A2.771,2.771,0,0,0,8,8a4,4,0,1,0,0,8v2A6,6,0,1,1,8,6c.0264,0,.0525,0,.0786.001A8.0271,8.0271,0,0,1,15,2c3.6788,0,6.6923,1.9776,7.7516,5h.0337a6.1641,6.1641,0,0,1,6.1872,5.4141A6.0011,6.0011,0,0,1,23,19l-4,0v9h3Z"/>',
+ car:'<path d="M29.3379,15.9336l-7.7324-2.7783L18.374,9.0967A2.99,2.99,0,0,0,16.0537,8H8.0576a2.9982,2.9982,0,0,0-2.48,1.3115L2.8662,13.2949A4.9884,4.9884,0,0,0,2,16.1074V24a1,1,0,0,0,1,1H5.1421a3.9806,3.9806,0,0,0,7.7158,0h6.2842a3.9806,3.9806,0,0,0,7.7158,0H29a1,1,0,0,0,1-1V16.875A1,1,0,0,0,29.3379,15.9336ZM9,26a2,2,0,1,1,2-2A2.0027,2.0027,0,0,1,9,26Zm14,0a2,2,0,1,1,2-2A2.0025,2.0025,0,0,1,23,26Zm5-3H26.8579a3.9806,3.9806,0,0,0-7.7158,0H12.8579a3.9806,3.9806,0,0,0-7.7158,0H4V16.1074A2.9977,2.9977,0,0,1,4.52,14.4189l2.711-3.9814A.9992.9992,0,0,1,8.0576,10h7.9961a.9928.9928,0,0,1,.7647.3545l3.3994,4.2685a1.0007,1.0007,0,0,0,.4443.3184L28,17.5781Z"/>',
+ window:'<path d="M28,4H4A2,2,0,0,0,2,6V26a2,2,0,0,0,2,2H28a2,2,0,0,0,2-2V6A2,2,0,0,0,28,4Zm0,2V10H4V6ZM4,26V12H28V26Z"/>',
+ folder:'<path d="M11.17,6l3.42,3.41.58.59H28V26H4V6h7.17m0-2H4A2,2,0,0,0,2,6V26a2,2,0,0,0,2,2H28a2,2,0,0,0,2-2V10a2,2,0,0,0-2-2H16L12.59,4.59A2,2,0,0,0,11.17,4Z"/>',
+ idea:'<path d="M11 24H21V26H11z"/><path d="M13 28H19V30H13z"/><path d="M16,2A10,10,0,0,0,6,12a9.19,9.19,0,0,0,3.46,7.62c1,.93,1.54,1.46,1.54,2.38h2c0-1.84-1.11-2.87-2.19-3.86A7.2,7.2,0,0,1,8,12a8,8,0,0,1,16,0,7.2,7.2,0,0,1-2.82,6.14c-1.07,1-2.18,2-2.18,3.86h2c0-.92.53-1.45,1.54-2.39A9.18,9.18,0,0,0,26,12,10,10,0,0,0,16,2Z"/>',
+ remind:'<path d="M16,2A14,14,0,1,0,30,16,14,14,0,0,0,16,2Zm0,26A12,12,0,1,1,28,16,12,12,0,0,1,16,28Z"/><path d="M15 8H17V19H15z"/><path d="M16,22a1.5,1.5,0,1,0,1.5,1.5A1.5,1.5,0,0,0,16,22Z"/>'
+};
+const rows=document.getElementById('rows'),foot=document.getElementById('foot'),panel=document.getElementById('panel');
+const el=(n,c,t)=>{const e=document.createElement(n);if(c)e.className=c;if(t!=null)e.textContent=t;return e;};
+const svg=n=>{const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 32 32');s.setAttribute('aria-hidden','true');s.innerHTML=I[n];return s;};
+const OWN={'PineSpeak':'pinespeak','PineNote':'pinespeak','PineSpeak Notebook':'pinespeak','On the go':'car'};
+let faces={programs:{},products:[]},at=null,moving=null,known='';
+const picture=src=>{const i=el('img');i.src=src;i.alt='';return i;};
+// What the entry belongs to comes first, then its words; a product named in them has its icon in front of it.
+function story(i){const n=el('span');
+ if(i.app&&i.app!=='Other windows'){const p=OWN[i.app]?svg(OWN[i.app]):faces.programs[i.app]?picture('data:image/png;base64,'+faces.programs[i.app]):svg('window');n.append(p,el('b','',i.app));}
+ for(const id of i.projects||[]){const p=faces.products.find(x=>x.id===id);if(p)n.append(p.icon?picture(p.icon):svg('folder'),el('b','',p.name));}
+ if(i.idea)n.append(svg('idea'),el('b','','Idea'));if(i.reminder)n.append(svg('remind'),el('b','','Reminder'));
+ const words=(i.text||'').replace(/\s+/g,' ').trim()||i.title||'',named=faces.products.filter(p=>p.icon&&p.name);
+ const find=named.length?new RegExp('(?<![\\p{L}\\d])('+named.map(p=>p.name.replace(/[^\p{L}\d]/gu,'\\$&')).join('|')+')(?![\\p{L}\\d])','gu'):null;
+ for(const part of find?words.split(find):[words]){const p=find&&named.find(x=>x.name===part);if(p){const w=el('span','word');w.append(picture(p.icon),part);n.append(w);}else n.append(part);}
+ return n;}
+function stop(){if(!moving)return;moving.go?.cancel();clearTimeout(moving.wait);moving.lane.classList.remove('runs');moving.lane.replaceChildren(el('span','',moving.title));moving=null;}
+function start(b){const i=b.item;if(!i)return;const lane=b.querySelector('.lane'),m=moving={lane,title:b.title_};
+ m.wait=setTimeout(()=>{const run=el('span','run'),one=story(i);run.append(one);lane.replaceChildren(run);const wide=one.getBoundingClientRect().width,room=lane.clientWidth;
+  if(wide<=room)return;  // all of it can be read as it is
+  const gap=el('span','gap');run.append(gap,story(i));lane.classList.add('runs');const way=wide+56;
+  m.go=run.animate([{transform:'translateX(14px)'},{transform:'translateX('+(14-way)+'px)'}],{duration:way/75*1000,delay:700,iterations:Infinity});},250);}
+function mark(b,show){if(b===at)return;at?.classList.remove('at');stop();at=b;if(!b)return;b.classList.add('at');if(show)b.scrollIntoView({block:'nearest'});start(b);}
+function row(icon,text,item,done){const b=el('button');b.setAttribute('role','menuitem');b.title_=text;b.item=item;const lane=el('div','lane');lane.append(el('span','',text));b.append(svg(icon),lane);b.onmousemove=()=>mark(b);b.onclick=done;return b;}
+function draw(d){const now=JSON.stringify(d);if(now===known)return;known=now;faces=d.faces;stop();at=null;const top=rows.scrollTop;
+ rows.replaceChildren(...d.items.map(i=>row('copy',(i.title||i.text||'Entry').replace(/\s+/g,' ').trim(),i,()=>list.copy(i.id))));
+ if(!d.items.length)rows.append(el('div','',''));if(!d.items.length){rows.firstChild.id='none';rows.firstChild.textContent='PineNote has no entries to show';}
+ rows.classList.toggle('few',d.items.length<7);
+ const o=row('settings','Options',null,()=>{const r=o.getBoundingClientRect();list.options(Math.round(r.right),Math.round(r.top));});o.setAttribute('aria-haspopup','menu');o.append(svg('next'));foot.replaceChildren(o);
+ // Names are never shortened: the list is as wide as its longest one.
+ panel.style.width='max-content';for(const l of document.querySelectorAll('.lane'))l.style.overflow='visible';const wide=Math.ceil(Math.max(...[...document.querySelectorAll('.lane')].map(l=>l.scrollWidth+(l.closest('#foot')?76:62)),320));for(const l of document.querySelectorAll('.lane'))l.style.overflow='';
+ panel.style.width=wide+'px';rows.scrollTop=top;const b=panel.getBoundingClientRect();list.size(Math.ceil(b.width),Math.ceil(b.height));}
+list.on('list',draw);list.on('open',()=>{rows.scrollTop=0;mark(null);});
+document.addEventListener('mouseleave',()=>mark(null));addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('keydown',e=>{const all=[...document.querySelectorAll('button')],k=all.indexOf(at);
+ if(e.key==='Escape')list.close();else if(e.key==='F5'){if(!e.repeat)list.rebuild();}else if(e.key==='ArrowDown')mark(all[(k+1)%all.length],true);else if(e.key==='ArrowUp')mark(all[(k<=0?all.length:k)-1],true);else if(e.key==='Enter'||e.key===' '||e.key==='ArrowRight'&&at&&!at.item)at?.click();else return;e.preventDefault();});
+</script></body></html>

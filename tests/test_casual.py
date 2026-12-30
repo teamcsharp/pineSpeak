@@ -132,3 +132,17 @@ def test_saving_a_page_keeps_what_was_said_meanwhile(config):  # noqa: F811
         # Nabu's words are not handed to a computer either.
         r = c.post(BASE + "/dictations/ingest", json={"text": "and this came through Nabu", "source": "nabu", "dictation_id": "casual000001"}, headers=auth("device-test-token"))
         assert r.status_code == 200 and r.json()["id"] is None and "came through nabu" in page(store, doc)["text"].lower()
+
+
+def test_a_rebuild_is_left_for_the_deploy_job(config, tmp_path):  # noqa: F811
+    app, url = create_app(config, start_worker=False, mount_mcp=False), BASE + "/notebook/rebuild"
+    with TestClient(app) as c:
+        assert c.post(url, headers=auth("read-test-token")).status_code == 403
+        asked = c.post(url, headers=auth("write-test-token")).json()["id"]
+        [request] = tmp_path.rglob("rebuild-request")
+        assert request.read_text() == asked
+        look = lambda: c.get(url, params={"id": asked}, headers=auth("read-test-token")).json()  # noqa: E731
+        assert look() == {"lines": [], "done": False}
+        (request.parent / "rebuild-status").write_text(f"{'c' * 32}\tdone\t\tan earlier one\n{asked}\tpull\tgood\tfetched\n{asked}\tdone\tgood\trestarted\n{asked}\tha")
+        assert [n["text"] for n in look()["lines"]] == ["fetched", "restarted"]
+        assert c.get(url, params={"id": "../x"}, headers=auth("read-test-token")).status_code == 422

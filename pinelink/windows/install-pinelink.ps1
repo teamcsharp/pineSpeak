@@ -13,6 +13,8 @@
 #>
 param(
   [switch]$SystemService,
+  # F5: everything is made again, also what did not change.
+  [switch]$Rebuild,
   [string]$SparkUrl = "",
   [string]$ApiKey = "",
   [int]$Port = 8189,
@@ -254,7 +256,7 @@ Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-local-asr.py") (Join-Pat
 Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-live-input.cs") (Join-Path $InstallDir "pinespeak-live-input.cs")
 Copy-Item -Force $MyInvocation.MyCommand.Path (Join-Path $InstallDir "install-pinelink.ps1")
 $TrayCsSrc = @((Join-Path $ScriptDir "PineLinkTray.cs"), (Join-Path $PineLinkSrc "windows\PineLinkTray.cs")) | Where-Object { Test-Path $_ } | Select-Object -First 1
-$TrayChanged = -not (Test-Path (Join-Path $InstallDir "PineLinkTray.exe"))
+$TrayChanged = $Rebuild -or -not (Test-Path (Join-Path $InstallDir "PineLinkTray.exe"))
 if ($TrayCsSrc) {
   $TrayOld = Join-Path $InstallDir "PineLinkTray.cs"
   if (-not (Test-Path $TrayOld) -or (Get-FileHash $TrayOld).Hash -ne (Get-FileHash $TrayCsSrc).Hash) { $TrayChanged = $true }
@@ -264,7 +266,7 @@ if ($TrayCsSrc) {
 # without it the Notebook opens in Edge.
 $RunnerDir = Join-Path $env:LOCALAPPDATA "PineBoxDesktop\runner"
 $WindowNames = @("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html")
-$WindowMore = @("pinespeak-voice.html")  # newer; an older Pine Box does not hand it on
+$WindowMore = @("pinespeak-voice.html", "pinespeak-menu.html")  # newer; an older Pine Box does not hand it on
 $WindowSrc = @((Join-Path $PineLinkSrc "window"), $PineLinkSrc, (Join-Path $RunnerDir "desktop\pinelink")) |
   Where-Object { $d = $_; -not ($WindowNames | Where-Object { -not (Test-Path (Join-Path $d $_)) }) } | Select-Object -First 1
 $ElectronDir = Join-Path $RunnerDir "node_modules\electron\dist"
@@ -460,7 +462,7 @@ for ($i = 0; $i -lt 40; $i++) {
     if ($resp.ok -eq $true) {
       $online = $true
       $lastResp = $resp
-      if ($resp.ready -eq $true -or $resp.loading -eq $false) {
+      if ($Rebuild -or $resp.ready -eq $true -or $resp.loading -eq $false) {
         break
       }
     }

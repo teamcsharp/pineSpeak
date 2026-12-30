@@ -1201,6 +1201,7 @@ function createWidget(options){
   let screen=null,ready=false,destroyed=false,pendingPoint=null;
   let win=null,timer=null,lastState=null,point=null,visible=false,historyOpen=false,historyPoint=null,historyEpoch=0;
   let windowShown=false,searchFocused=false,lastBounds=null;
+  let playing=null,playingTimer=null;
   let nabu=null,nabuTimer=null,nabuHidden=false,menuOpen=false,menuTimer=null;
   let historyReads=0,copyBusy=false,insertBusy=false,historyInsertAbort=null,historyEnableAbort=null,enableBusy=false,dismissed=false,dismissedGeneration=null,historyGuard=null;
   const own=event=>{
@@ -1523,7 +1524,7 @@ function createWidget(options){
     const marginX=Math.min(12,Math.max(0,Math.floor(area.width/10)));
     const marginY=Math.min(20,Math.max(0,Math.floor(area.height/10)));
     const width=Math.max(1,Math.min(historyOpen?380:300,area.width-marginX*2));
-    const height=Math.max(1,Math.min(historyOpen?430:menuOpen?148:58,area.height-marginY*2));
+    const height=Math.max(1,Math.min(historyOpen?430:(menuOpen?148:58)+(playing?16:0),area.height-marginY*2));
     const desiredX=(historyOpen&&historyPoint&&Number.isFinite(historyPoint.x)&&typeof win.getNativeWindowHandle==='function')
       ?Math.max(area.x+marginX,Math.min(area.x+area.width-width-marginX,Math.round(historyPoint.x-width/2)))
       :Math.round(area.x+(area.width-width)/2);
@@ -1561,7 +1562,7 @@ function createWidget(options){
       if(!created.isDestroyed()){created.hide();created.destroy();}
     });
     created.webContents.once('did-finish-load',()=>{
-      loaded=true;loadedWindows.add(created);teach(created);
+      loaded=true;loadedWindows.add(created);teach(created);if(playing)tellPlaying(created);
       if(prewarm&&!created.isDestroyed())try{onWindowReady(created);}catch{}
       if(spare===created){dropRetired();notifySpare();return;}
       if(historyOpen&&historyGuard&&!historyGuard()){releaseHistory();notifyHistory();update(lastState||getStatus());return;}
@@ -1577,6 +1578,22 @@ function createWidget(options){
   function teach(target){
     if(!target||target.isDestroyed()||!loadedWindows.has(target))return;
     try{Promise.resolve(target.webContents.executeJavaScript?.('setOwnProjects('+JSON.stringify(ownProjects.map(({id,name,icon})=>({id,name,icon})))+')')).catch(()=>{});}catch{}
+  }
+  // What others hear instead of you, while it sounds. PineLink sends a font along, another one every time.
+  function tellPlaying(target){
+    if(!target||target.isDestroyed()||!loadedWindows.has(target))return;
+    try{Promise.resolve(target.webContents.executeJavaScript?.('setPlaying('+JSON.stringify(playing)+')')).catch(()=>{});}catch{}
+  }
+  function showPlaying(data){
+    if(destroyed)return;
+    const title=typeof data?.title==='string'?data.title.slice(0,300):'';
+    const font=title&&typeof data.font?.data==='string'&&/^[A-Za-z0-9+/=]+$/.test(data.font.data)?data.font.data:'';
+    cancel(playingTimer);playingTimer=null;
+    if(!title&&!playing)return;
+    playing=title?{title,font}:null;
+    // PineLink may go away in the middle of a recording.
+    if(playing){playingTimer=schedule(()=>showPlaying(null),900000);playingTimer?.unref?.();}
+    tellPlaying(win);tellPlaying(spare);position();
   }
   function shown(state){
     return nabu?{...nabu,enabled:state?.enabled===true,base_mode:state?.mode,history_warning:state?.history_warning,
@@ -1658,7 +1675,7 @@ function createWidget(options){
     if(typeof app.whenReady==='function')Promise.resolve(app.whenReady()).then(activate).catch(()=>{});
     else app.once?.('ready',activate);
   }else activate();
-  return {update,target,destroy,showNabu,refreshProjects:()=>{teach(win);teach(spare);if(historyOpen)notifyHistory();},inUse:()=>historyOpen||menuOpen||nabu!==null,openHistory:(nativePoint,current)=>{
+  return {update,target,destroy,showNabu,showPlaying,refreshProjects:()=>{teach(win);teach(spare);if(historyOpen)notifyHistory();},inUse:()=>historyOpen||menuOpen||nabu!==null,openHistory:(nativePoint,current)=>{
     if(destroyed||typeof current==='function'&&!current())return {open:false};
     if(nativePoint)target(nativePoint);return setHistory(true,current);
   },toggleHistory:(nativePoint,current)=>{
@@ -1674,7 +1691,7 @@ function createWidget(options){
 // PineLink runs from its own folder, so Pine Box carries new versions to it.
 // Paths are relative to Pine Box's desktop folder; the installed copy is flat.
 const PINELINK_FILES=Object.freeze(['pinelink/pinelink_service.py','pinelink/pinelink_cli.py','pinelink/pinelink.cmd','pinelink/local_ble.py',
-  'pinelink/library_backup.py','pinelink/profiler.html','pinelink/PineLinkTray.cs','pinelink/install-pinelink.ps1','pinelink/pinespeak-window.cjs','pinelink/pinespeak-window-preload.cjs','pinelink/pinespeak-widget-preload.cjs','pinelink/pinespeak-widget.html','pinelink/pinespeak-voice.html',
+  'pinelink/library_backup.py','pinelink/profiler.html','pinelink/PineLinkTray.cs','pinelink/install-pinelink.ps1','pinelink/pinespeak-window.cjs','pinelink/pinespeak-window-preload.cjs','pinelink/pinespeak-widget-preload.cjs','pinelink/pinespeak-widget.html','pinelink/pinespeak-voice.html','pinelink/pinespeak-menu.html',
   'pinespeak-local-asr.py','pinespeak-live-input.cs']);
 const PINELINK_NEEDED=Object.freeze(['pinelink/pinelink_service.py','pinelink/install-pinelink.ps1','pinespeak-local-asr.py','pinespeak-live-input.cs']);
 class PineLinkUpdater{
@@ -2123,6 +2140,7 @@ function install(options){
   };
   if(usePineLinkFastPath&&widget){ownTimer=setTimeout(learnProjects,2000);ownTimer.unref?.();}
   const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
+    if(name==='voice.playing')widget.showPlaying(data);
     if(name==='nabu.activity')widget.showNabu(String(data?.phase||''),data?.text);
     // Three taps start with two, which opened History. What the third does replaces it.
     if(name==='notebook.open'||name==='history.close')widget.closeHistory();

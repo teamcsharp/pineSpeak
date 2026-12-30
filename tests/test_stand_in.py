@@ -96,3 +96,30 @@ def test_the_notebook_gets_the_whole_picture(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "config.json").read_text())["stand_in"]["style"] == "robot" and service.load_config()["stand_in"]["style"] == "robot"
     assert ask("/local/voice/status", "POST", body={"live": True})[0] == 200 and me.stand_in.live
     assert ask("/local/voice/none")[0] == 404
+
+
+def test_the_bubble_is_told_what_others_hear_once_and_when_it_ends():
+    s, shown = service.StandIn({"style": "songs"}), []
+    s.show = shown.append
+    for playing in ("", "", "Live at the Pines, part 2.MP3", "Live at the Pines, part 2.MP3", "Nanny", "", ""):
+        s.told({"live": True, "playing": playing})
+    s.told({"live": True})  # an older window program does not say it
+    assert shown == ["", "Live at the Pines, part 2", "Nanny", ""]
+
+
+def font(ranges, picture=0, kind=(3, 1)):
+    import struct
+    n, ends, starts = len(ranges), [b for _, b in ranges], [a for a, _ in ranges]
+    sub = struct.pack(">HHHHHHH", 4, 0, 0, n * 2, 0, 0, 0) + struct.pack(f">{n}H", *ends) + b"\0\0" + struct.pack(f">{n}H", *starts)
+    cmap, os2 = struct.pack(">HHHHI", 0, 1, *kind, 12) + sub, bytes(32) + bytes([picture]) + bytes(20)
+    at = 12 + 32
+    return b"\0\1\0\0" + struct.pack(">HHHH", 2, 0, 0, 0) + b"cmap" + struct.pack(">III", 0, at, len(cmap)) + b"OS/2" + struct.pack(">III", 0, at + len(cmap), len(os2)) + cmap + os2
+
+
+def test_only_fonts_with_letters_write_a_name():
+    whole = [(32, 126), (0xFFFF, 0xFFFF)]
+    assert service.can_write(font(whole))
+    assert not service.can_write(font(whole, picture=5))
+    assert not service.can_write(font(whole, kind=(3, 0)))  # signs in the place of letters
+    assert not service.can_write(font([(65, 90), (0xFFFF, 0xFFFF)]))  # capitals only
+    assert not service.can_write(b"") and not service.can_write(font(whole)[:60]) and not service.can_write(b"wOF2" + bytes(80))

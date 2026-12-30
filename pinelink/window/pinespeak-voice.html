@@ -54,21 +54,23 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
   apply(){node.port.postMessage({set});const echo=set.style==='robot';back.gain.value=echo?.38:0;tail.gain.value=echo?.45:0;},
   async on(want){node.port.postMessage({on:want});if(want&&['songs','file'].includes(set.style)){const mine=me.turn=(me.turn||0)+1,section=long=>{if(set.style==='songs'&&Number.isFinite(long)&&long>30)player.currentTime=Math.random()*(long-25);};
     // the next song is still on its way: another part of the last one, rather than nothing
-    if(!song&&me.url){section(player.duration);void fetchSong();await player.play().catch(()=>{});return;}
+    if(!song&&me.url){section(player.duration);void fetchSong();await player.play().catch(()=>{});void report().catch(()=>{});return;}
     if(!song)await fetchSong();if(mine!==me.turn)return;if(song){if(me.url)URL.revokeObjectURL(me.url);player.src=me.url=URL.createObjectURL(song.blob);const long=await new Promise(r=>{player.onloadedmetadata=()=>r(player.duration);player.onerror=()=>r(0);setTimeout(r,3000,0);});
     // a section from anywhere in it, a new one every time
-    if(mine!==me.turn||!song)return;section(long);me.title=song.name;await player.play().catch(()=>{});if(set.style==='songs'){song=null;void fetchSong();}}}
+    if(mine!==me.turn||!song)return;section(long);me.title=song.name;await player.play().catch(()=>{});void report().catch(()=>{});if(set.style==='songs'){song=null;void fetchSong();}}}
    else if(!want&&(me.turn=(me.turn||0)+1))setTimeout(()=>{if(!(me===live?recording:trial===me))player.pause();},60);},
+  heard(){return !player.paused&&!!me.title;},
   close(){stream?.getTracks().forEach(t=>t.stop());player.pause();if(me.url)URL.revokeObjectURL(me.url);void ctx.close();}};
  stream?.getAudioTracks()[0]?.addEventListener('ended',()=>{if(me===live)setTimeout(rebuild,800);});me.apply();return me;}catch(e){void ctx.close();throw e;}}
 let fetching=null;function fetchSong(){return fetching||=(async()=>{try{const s=await stand.song();if(s){const end=s.name.split('.').pop().toLowerCase();song={name:s.name,blob:new Blob([s.data],{type:{mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',opus:'audio/ogg',m4a:'audio/mp4',flac:'audio/flac'}[end]||''})};}}catch(e){trouble='No song could be read: '+e.message;}finally{fetching=null;}})();}
 async function rebuild(){const mine=++turn;live?.close();live=null;trouble='';if(!set||set.style==='off')return;const {out}=await devices();if(mine!==turn)return;if(!out){trouble='';return;}
  try{const made=await engine(out.deviceId,false);if(mine!==turn)return made.close();live=made;if(recording)void live.on(true);if(set.style==='songs'||set.style==='file')void fetchSong();}catch(e){trouble='The virtual microphone could not be opened: '+e.message;}}
 async function preview(){trial?.close();trial=null;try{const t=trial=await engine('',true);await t.on(true);setTimeout(()=>{if(trial===t){trial=null;t.close();}},8000);}catch(e){trouble=e.message;}}
-stand.on('voice',m=>{if(m.recording!==undefined&&m.recording!==recording){recording=m.recording;void live?.on(recording);}
+stand.on('voice',m=>{if(m.recording!==undefined&&m.recording!==recording){recording=m.recording;void live?.on(recording);void report().catch(()=>{});}
  if(m.settings){const old=set;set=m.settings;if(!old||old.mic!==set.mic||(old.style==='off')!==(set.style==='off')){song=null;void rebuild();}else{if(old.style!==set.style||old.file!==set.file||old.folder!==set.folder)song=null;live?.apply();if(['songs','file'].includes(set.style)&&!song)void fetchSong();}}
  if(m.preview)void preview();});
 let again=0;navigator.mediaDevices.addEventListener('devicechange',()=>{clearTimeout(again);again=setTimeout(rebuild,1200);});
-const report=async()=>{const d=await devices();stand.status({mics:d.mics.map(m=>m.name),mic:live?.mic||trial?.mic||'',output:d.out?.label||'',live:!!live,trying:!!trial,title:(trial||live)?.title||'',level:Math.round(Math.min(1,level||0)*100)/100,trouble});};
+const NAMES={wah:'Nanny',brr:'Brr brr brr',robot:'Broken robot',melody:'Gentle melody'};
+const report=async()=>{const d=await devices();stand.status({mics:d.mics.map(m=>m.name),mic:live?.mic||trial?.mic||'',output:d.out?.label||'',live:!!live,trying:!!trial,title:(trial||live)?.title||'',playing:!live||!recording||set.style==='silence'?'':['songs','file'].includes(set.style)?live.heard()?live.title:'':NAMES[set.style]||'',level:Math.round(Math.min(1,level||0)*100)/100,trouble});};
 setInterval(()=>void report().catch(()=>{}),1500);stand.ready();
 </script></html>

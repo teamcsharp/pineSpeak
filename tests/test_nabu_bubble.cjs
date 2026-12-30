@@ -5,13 +5,13 @@ function setup(status){
   class Window extends EventEmitter{
     constructor(){super();win=this;this.shown=false;this.dead=false;this.webContents=new EventEmitter();this.webContents.mainFrame={};
       this.webContents.send=(n,v)=>{if(n==='pinespeak:activity-state')sent.push(v);};this.webContents.setWindowOpenHandler=()=>{};}
-    isDestroyed(){return this.dead;}isVisible(){return this.shown;}setBounds(){}setAlwaysOnTop(){}showInactive(){this.shown=true;}hide(){this.shown=false;}destroy(){this.dead=true;}async loadFile(){}
+    isDestroyed(){return this.dead;}isVisible(){return this.shown;}setBounds(b){this.bounds=b;}setAlwaysOnTop(){}showInactive(){this.shown=true;}hide(){this.shown=false;}destroy(){this.dead=true;}async loadFile(){}
   }
   const widget=createWidget({BrowserWindow:Window,screen:{getCursorScreenPoint:()=>({x:0,y:0}),getDisplayNearestPoint:()=>({workArea:{x:0,y:0,width:1920,height:1000}})},
     ipcMain:{handle:(n,h)=>{handlers[n]=h;}},getStatus:()=>status,onStop:()=>{stops++;},onDismiss:()=>{dismissals++;},
     schedule:(fn,ms)=>{timers.set(++seq,{fn,ms});return seq;},cancel:id=>timers.delete(id)});
   const event=()=>({sender:win.webContents,senderFrame:win.webContents.mainFrame});
-  return {widget,sent,shown:()=>win.shown,close:()=>handlers['pinespeak:activity-stop'](event()),read:()=>handlers['pinespeak:activity-status'](event()),
+  return {widget,sent,win:()=>win,shown:()=>win.shown,close:()=>handlers['pinespeak:activity-stop'](event()),read:()=>handlers['pinespeak:activity-status'](event()),
     expire:()=>{const [id,t]=[...timers].at(-1);timers.delete(id);t.fn();},timers,counts:()=>[stops,dismissals]};
 }
 const ARMED={enabled:true,mode:'button',state:'armed',live_speak_active:true,activity_visible:false,inserted_segments:7};
@@ -43,4 +43,14 @@ test('the PineLink feed survives split chunks and a dropped link',async()=>{
   const stop=listenToPineLink('http://127.0.0.1:'+server.address().port+'/events',(n,d)=>{if(n==='nabu.activity')got.push(d.phase);},{retryMs:10});
   for(let i=0;i<100&&got.length<2;i++)await new Promise(r=>setTimeout(r,20));
   stop();server.closeAllConnections();server.close();assert.deepEqual(got,['listening','listening']);
+});
+test('the bubble names what others hear, while it sounds',()=>{
+  const status={...ARMED,state:'listening',activity_visible:true},f=setup(status),ran=[];
+  f.widget.update(status);const w=f.win();w.webContents.executeJavaScript=async s=>{ran.push(s);};w.webContents.emit('did-finish-load');ran.length=0;
+  const low=w.bounds.height;
+  f.widget.showPlaying({title:''});assert.equal(ran.length,0);
+  f.widget.showPlaying({title:'A "song" </script>',font:{family:'x',data:'AAAA'}});
+  assert.equal(ran.at(-1),'setPlaying('+JSON.stringify({title:'A "song" </script>',font:'AAAA'})+')');assert.equal(w.bounds.height,low+16);
+  f.widget.showPlaying({title:'B',font:{data:'no");evil('}});assert.equal(ran.at(-1),'setPlaying({"title":"B","font":""})');
+  f.widget.showPlaying({title:'',font:null});assert.equal(ran.at(-1),'setPlaying(null)');assert.equal(w.bounds.height,low);
 });

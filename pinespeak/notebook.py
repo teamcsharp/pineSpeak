@@ -853,6 +853,29 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         except (httpx.HTTPError, commands.CommandError) as exc:
             raise HTTPException(503, str(exc) or "No answer")
 
+    rebuilds = board_dir.parent
+
+    @app.post(base + "/notebook/rebuild")
+    def rebuild(client=write):
+        """F5: this service may not change its own files, so the deploy job, which looks every 20 seconds, is asked to."""
+        asked, new = uuid.uuid4().hex, rebuilds / "rebuild-request.new"
+        new.write_text(asked)
+        new.replace(rebuilds / "rebuild-request")
+        return {"id": asked}
+
+    @app.get(base + "/notebook/rebuild")
+    def rebuilding(id: str = Query(pattern=r"^[0-9a-f]{32}$"), client=read):
+        """What the deploy job has done so far, one line for each step."""
+        lines = []
+        try:
+            for line in (rebuilds / "rebuild-status").read_text("utf-8").splitlines():
+                asked, step, kind, text = line.split("\t", 3)
+                if asked == id:
+                    lines.append({"step": step, "kind": kind, "text": text})
+        except (OSError, ValueError):
+            pass
+        return {"lines": lines, "done": any(n["step"] == "done" for n in lines)}
+
     @app.get(base + "/notebook/casual")
     async def casual_view(client=read):
         """Is casual speak on, and which document is being spoken?"""
