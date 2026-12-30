@@ -1493,7 +1493,7 @@ class StandIn:
     PineSpeak's window program passes your microphone on to a virtual one, which Discord listens to, and swaps
     the sound during a recording. This keeps the choices, says when something is recorded, and hands out songs."""
 
-    STYLES = ("off", "wah", "brr", "robot", "melody", "songs", "file", "silence")
+    STYLES = ("off", "wah", "brr", "robot", "melody", "chorus", "chord", "songs", "file", "silence")
     SONGS = r"\\10.89.1.125\QuickSwap\PineBoxRecordings\Live Events"
     VIRTUAL = re.compile(r"steam streaming microphone|vb-audio|voicemeeter", re.I)
     KINDS = {".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac"}

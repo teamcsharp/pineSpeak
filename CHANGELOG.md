@@ -10,6 +10,8 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 The widget's list goes back to the very first entry as it is scrolled, and icons at its top show only one category, program, product or project.
 
+Two new sounds can replace your voice: Ambient chorus and High chord.
+
 The sound that replaces your voice reaches every program: while one is chosen, the virtual microphone is Windows' own microphone. The one you had comes back when it is switched off.
 
 The desktop widget answers every click at once, follows Windows' double-click speed, and is resized by dragging a corner, also to the size of other widgets on the desktop.
