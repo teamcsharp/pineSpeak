@@ -68,6 +68,8 @@ class MovePart(BaseModel):
     on: bool
     start: int = Field(ge=0, le=8000)
     length: int = Field(ge=50, le=8000)
+    x: int = Field(default=0, ge=-3000, le=3000)  # moved from its place, in thousandths of the size of the letters
+    y: int = Field(default=0, ge=-3000, le=3000)
 
 
 class MoveParts(BaseModel):

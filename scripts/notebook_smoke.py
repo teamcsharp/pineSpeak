@@ -788,6 +788,39 @@ def transitions(page, app, shots):
     page.fill("dialog #pop input", "kitchen")
     page.locator("dialog #pop .row", has_text="Kitchen").click()
     until(lambda: "Kitchen" in page.locator(".engine .sets button").nth(0).inner_text(), "another font")
+    # Every row has the same space to the next, whatever the fonts: measured on the letters' own boxes.
+    gaps = page.evaluate("""() => { const r = [...document.querySelector('.engine .wstage .when .in').children].map(n => n.getBoundingClientRect()); return r.slice(1).map((q, k) => q.top - r[k].bottom); }""")
+    assert len(gaps) == 4 and max(gaps) - min(gaps) < .6 and 10 < gaps[0] < 16, gaps
+    # A part of the picture is clicked, then moved with the arrow keys, the arrows around it, or by dragging.
+    page.locator(".engine .run input").evaluate("n => { n.value = n.max; n.dispatchEvent(new Event('input')); }")
+    month, spot = page.locator(".engine .wstage .wword.over"), lambda: page.evaluate("(() => { const r = q => document.querySelector(q).getBoundingClientRect(); return [r('.engine .wstage .wword.over').top - r('.engine .wstage .clock').top, r('.engine .wstage .wword.over').left - r('.engine .wstage .clock').left]; })()")
+    m = month.bounding_box()
+    start = spot()
+    page.mouse.click(m["x"] + m["width"] / 2, m["y"] + m["height"] / 2)
+    until(lambda: page.locator(".engine .wpick button").count() == 4, "a frame with arrows")
+    page.keyboard.press("ArrowUp")
+    page.keyboard.press("ArrowUp")
+    until(lambda: abs(spot()[0] - start[0] + 2) < .6 and abs(spot()[1] - start[1]) < .6, "up by two")
+    page.locator(".engine .wpick button[title*='Move right']").click()
+    until(lambda: abs(spot()[1] - start[1] - 1) < .6, "right by one")
+    page.keyboard.press("Shift+ArrowLeft")
+    until(lambda: abs(spot()[1] - start[1] + 9) < .8, "left by ten")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-pickpart.png"))
+    m = month.bounding_box()
+    page.mouse.move(m["x"] + m["width"] / 2, m["y"] + m["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(m["x"] + m["width"] / 2 + 30, m["y"] + m["height"] / 2, steps=5)
+    page.mouse.up()
+    until(lambda: abs(spot()[1] - start[1] - 21) < 1.5, "dragged")
+    moved = page.evaluate("parseFloat(document.querySelector('#doc .when .wword.over').style.translate)")
+    assert moved > 5, ("the page's own follows", moved)
+    page.click(".engine .wtold >> text=Put back")
+    until(lambda: abs(spot()[1] - start[1]) < .6 and abs(spot()[0] - start[0]) < .6, "put back")
+    page.keyboard.press("Shift+ArrowUp")
+    page.keyboard.press("Escape")
+    until(lambda: page.locator(".engine .wpick").count() == 0, "let go")
+    assert page.locator("#dialog[open]").count() == 1
     # The wheel over a field changes it: the next font, choice or size.
     def wheel(field, by):
         field.hover()
@@ -824,7 +857,7 @@ def transitions(page, app, shots):
     page.click(".engine >> text=Save as default")
     until(lambda: page.locator("#dialog[open]").count() == 0, "engine closed")
     kept = page.evaluate("api('/notebook/transition').then(r => r.design)")
-    assert kept["motion"] == "flip" and kept["parts"]["line"]["start"] > 1600 and kept["parts"]["month"]["on"] and "Kitchen" in kept["time_font"], kept
+    assert kept["motion"] == "flip" and kept["parts"]["line"]["start"] > 1600 and kept["parts"]["month"]["on"] and kept["parts"]["month"]["y"] < -50 and "Kitchen" in kept["time_font"], kept
     assert page.locator("#pop").count() == 1 and page.evaluate("$('pop').parentElement === document.body")
     until(lambda: page.locator("#doc .when .faces").count() > 5, "used on the page")
     page.click("#ribbon >> text=Every page")

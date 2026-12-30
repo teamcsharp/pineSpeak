@@ -889,7 +889,7 @@ def test_the_transition_design_is_shared_and_pages_can_differ(config):
     (share / "a.ttf").write_bytes(font("Neon"))
     config.font_dirs = (share,)
     app, url, writer = create_app(config, start_worker=False, mount_mcp=False), BASE + "/notebook/transition", auth("write-test-token")
-    part = {"on": True, "start": 100, "length": 600}
+    part = {"on": True, "start": 100, "length": 600, "x": 0, "y": -40}
     design = {"on": True, "place": "left", "size": 100, "colour": "#a3a5a6", "time_font": "Neon", "day_font": "Bfont", "seconds": True, "hour24": False,
               "month": "month", "motion": "roll", "landing": "soft", "speed": 100, "parts": {k: part for k in ("month", "digits", "ampm", "line", "day", "spread", "icons")}}
     with TestClient(app) as c:
@@ -898,7 +898,7 @@ def test_the_transition_design_is_shared_and_pages_can_differ(config):
         assert c.post(url, json=design, headers=writer).json()["design"] == design
         assert any((config.data_dir / "fonts").glob("*.ttf"))  # kept, for when the font folder is away
         older = {**design, "parts": {k: v for k, v in design["parts"].items() if k != "icons"}}  # a window from before the icons
-        assert c.post(url, json=older, headers=writer).json()["design"]["parts"]["icons"] == {"on": True, "start": 2900, "length": 900}
+        assert c.post(url, json=older, headers=writer).json()["design"]["parts"]["icons"] == {"on": True, "start": 2900, "length": 900, "x": 0, "y": 0}
         c.post(url, json=design, headers=writer)
         for bad in ({"colour": "red;}"}, {"time_font": 'x"; color:red'}, {"speed": 0}, {"parts": {}}, {"extra": 1}):
             assert c.post(url, json={**design, **bad}, headers=writer).status_code == 422, bad
