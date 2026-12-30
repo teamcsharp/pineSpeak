@@ -6,3 +6,9 @@ test('a failed install says what is missing',()=>{
   assert.match(installerProblem({message:'Native text helper timed out.'}),/10 minutes/);
   assert.match(installerProblem(undefined),/did not finish/);
 });
+test('it says whether PineLink became a Windows service',()=>{
+  const {serviceNote}=require('../integrations/pinespeak-live-link.cjs');
+  assert.match(serviceNote('PineLink installed\r\nSERVICE: installed\r\nPineLink is running'),/starts with this computer/);
+  assert.match(serviceNote('SERVICE: not installed. The operation was canceled by the user.\r\n'),/when you sign in.*permission/);
+  assert.equal(serviceNote(undefined),'');
+});

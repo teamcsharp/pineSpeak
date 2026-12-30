@@ -16,7 +16,9 @@ Quick Board, at the bottom left of the Notebook, keeps anything pasted or droppe
 
 Media dragged over a page can be dropped anywhere in it: lines show the places, above, below, between and further down.
 
-The Notebook's list is set apart by day and hour, and can be sorted by 15 minutes, day, PC, application, command, product, length or name. The headings can be turned off.
+The Notebook's list is set apart by day and hour, and can be sorted by 15 minutes, day, PC, application, command, product, length or name. The headings can be turned off. The mouse wheel over a calendar sheet goes from day to day, and a click on the name of a PC, application, command or product chooses which one comes first.
+
+Pine Box's install button for Live Link now also adds a Windows service, PineLink, that starts with the computer. It starts PineLink on the user's desktop at sign-in, and again if it stops.
 
 F5 takes the Notebook window apart into cubes, shows the rebuild in a terminal, and puts the new window together again.
 

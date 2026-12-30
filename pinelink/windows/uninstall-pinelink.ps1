@@ -4,13 +4,16 @@
 #>
 $ErrorActionPreference = "SilentlyContinue"
 
+# The service first: it would start PineLink again. Removing it needs an administrator.
+if (Get-Service PineLink) {
+  $remove = "Stop-Service PineLink -Force; sc.exe delete PineLink; Remove-Item -Recurse -Force (Join-Path `$env:ProgramFiles 'PineLink')"
+  Start-Process powershell.exe -ArgumentList "-NoProfile -Command `"$remove`"" -Verb RunAs -WindowStyle Hidden -Wait
+}
+
 Stop-ScheduledTask -TaskName "PineLink"
 Unregister-ScheduledTask -TaskName "PineLink" -Confirm:$false
 Stop-ScheduledTask -TaskName "PineLinkTray"
 Unregister-ScheduledTask -TaskName "PineLinkTray" -Confirm:$false
-
-sc.exe stop PineLink 2>$null | Out-Null
-sc.exe delete PineLink 2>$null | Out-Null
 
 Get-Process PineLinkTray -ErrorAction SilentlyContinue | Stop-Process -Force
 foreach ($kind in '*', 'Directory', 'Directory\Background') {

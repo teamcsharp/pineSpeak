@@ -541,10 +541,36 @@ def sections(page, shots):
     for name in ("By PC used", "By application", "By command", "By length", "By day"):
         choose(name)
         until(lambda: name in page.locator("#sortBy").get_attribute("title") and heads() and sorted(names()) == sorted(newest), name)
+    # A click on a section's name chooses what comes first, and that is remembered.
+    choose("By application")
+    until(lambda: len(heads(".pick")) >= 1, "sections to choose from")
+    last = page.locator("#rows .pick .t").last.inner_text()
+    page.locator("#rows .pick").first.click()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-first.png"))
+    assert page.locator("#menu [role=menuitem]").count() == len(heads(".pick")) + 1
+    page.locator("#menu [role=menuitem]").filter(has_text=last).first.click()
+    until(lambda: page.locator("#rows .pick .t").first.inner_text() == last, "the chosen one first")
+    assert sorted(names()) == sorted(newest)
+    choose("By day")
     choose("Section headings")
     until(lambda: heads() == [] and len(names()) == 6, "headings off")
     choose("Section headings")
     choose("By hour")
+    # The wheel over the calendar sheet goes from day to day.
+    until(lambda: len(heads(".date")) == 2, "two days again")
+    top = lambda: page.evaluate("""() => { const r = document.getElementById('rows').getBoundingClientRect();
+        return document.elementFromPoint(r.left + 80, r.top + 24).closest('.date')?.dataset.day; }""")
+    days = page.evaluate("[...document.querySelectorAll('#rows .date')].map(h => h.dataset.day)")
+    page.locator("#rows .leaf").first.hover()
+    assert top() == days[0]
+    page.mouse.wheel(0, 100)
+    until(lambda: top() == days[1], "the next day")
+    page.mouse.wheel(0, 100)
+    page.wait_for_timeout(150)
+    assert top() == days[1], "stays on the last day"
+    page.mouse.wheel(0, -100)
+    until(lambda: top() == days[0], "back a day")
 
 
 def rebuild(page, shots):

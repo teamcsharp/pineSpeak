@@ -97,6 +97,11 @@ function formatDialogue(value) {
 }
 function hasWords(value){return /[\p{L}\p{N}]/u.test(String(value||''));}
 // PowerShell wraps its message to the console width and adds the script position.
+// What the installer said about starting with Windows.
+function serviceNote(output) {
+  const said=/^SERVICE: (.*)$/m.exec(String(output||''))?.[1]?.trim();
+  return !said?'':said==='installed'?' It is a Windows service now and starts with this computer.':' It starts when you sign in, but not as a Windows service, because Windows did not give permission. Click install again to allow it.';
+}
 function installerProblem(error) {
   const text=String(error?.stderr||'').split(/\r?\n\s*(?:At |\+ )/)[0].replace(/\s+/g,' ').trim();
   return text.replace(/^.*?\.ps1\s*:\s*/i,'').slice(0,240)||(/timed out/.test(error?.message||'')?'The installation took longer than 10 minutes.':'The PineLink installer did not finish.');
@@ -2045,7 +2050,9 @@ function install(options){
     if(!installer)throw Error('PineLink installer script was not found on this computer.');
     pineLinkInstallBusy=true;
     try{
-      try{await child('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',installer],'',600000);}
+      // Asks Windows for permission once, to add the service that starts with the computer.
+      let service='';
+      try{service=serviceNote(await child('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',installer,'-SystemService'],'',600000));}
       catch(error){throw Error(installerProblem(error));}
       const url=(process.env.PINELINK_URL||'http://127.0.0.1:8189').replace(/\/+$/,'');
       for(let i=0;i<24;i++){
@@ -2060,11 +2067,11 @@ function install(options){
       return {
         ok:st.running,
         ...st,
-        message:st.ready
+        message:(st.ready
           ?('PineLink service installed & running ('+(st.model||'local Parakeet')+').')
           :st.running
             ?(st.parakeet_found?'PineLink service installed; warming local Parakeet V3\u2026':'PineLink service installed (using Spark fallback; Handy Parakeet V3 not found).')
-            :'PineLink installer ran, but service did not respond yet.'
+            :'PineLink installer ran, but service did not respond yet.')+service
       };
     }finally{pineLinkInstallBusy=false;}
   }
@@ -2147,4 +2154,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,setOwnProjects,projectsIn,entryProjects,install,installerProblem,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,setOwnProjects,projectsIn,entryProjects,install,installerProblem,serviceNote,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

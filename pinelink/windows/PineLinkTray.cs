@@ -2407,10 +2407,23 @@ namespace PineLinkTrayApp
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PineLink");
         }
 
+        // The Windows service brings PineLink back when it stops, unless it was stopped here.
+        private static void MarkStopped(bool stopped)
+        {
+            try
+            {
+                string mark = Path.Combine(DataDir(), "stopped");
+                if (stopped) File.WriteAllText(mark, "Stopped from the tray icon.");
+                else File.Delete(mark);
+            }
+            catch { }
+        }
+
         private void StartService()
         {
             ThreadPool.QueueUserWorkItem(_ =>
             {
+                MarkStopped(false);
                 try
                 {
                     var psi = new ProcessStartInfo("schtasks.exe", "/run /tn PineLink")
@@ -2445,6 +2458,7 @@ namespace PineLinkTrayApp
         {
             ThreadPool.QueueUserWorkItem(_ =>
             {
+                MarkStopped(true);
                 try
                 {
                     Process.Start(new ProcessStartInfo("powershell.exe",
@@ -2579,6 +2593,7 @@ namespace PineLinkTrayApp
             if (_historyForm != null && !_historyForm.IsDisposed) _historyForm.Dispose();
             if (stopServiceFirst)
             {
+                MarkStopped(true);
                 try
                 {
                     Process.Start(new ProcessStartInfo("powershell.exe",

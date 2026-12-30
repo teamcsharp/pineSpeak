@@ -7,17 +7,181 @@
   "PineLink" with automatic restart on failure so it has full Win32 clipboard,
   SendInput, GPU/DirectML, and Handy model access), and starts it immediately.
 
-  Pass -SystemService (from an elevated Administrator PowerShell) to additionally
-  compile and register a native Windows SCM service (`services.msc`) named PineLink.
+  Pass -SystemService to also register a Windows service (`services.msc`) named PineLink that starts
+  with the computer. Windows asks for permission once. If that is refused, everything else stays
+  installed and PineLink starts at sign-in. Pine Box's install button passes it.
 #>
 param(
   [switch]$SystemService,
   [string]$SparkUrl = "",
   [string]$ApiKey = "",
-  [int]$Port = 8189
+  [int]$Port = 8189,
+  # Used by the installer itself, for the part that needs an administrator.
+  [switch]$ServiceOnly,
+  [string]$ForUser = "",
+  [string]$ForData = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+# --- the Windows service -----------------------------------------------------
+# A service cannot type or paste: Windows gives it no desktop. So it starts PineLink's own task on the
+# desktop of the user it was installed for, as soon as that user has signed in, and again if it stops.
+$HostVersion = "1"
+$HostSource = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.ServiceProcess;
+using System.Threading;
+
+public class PineLinkHost : ServiceBase
+{
+    [StructLayout(LayoutKind.Sequential)] struct Session { public int Id; public IntPtr Name; public int State; }
+    [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSEnumerateSessions(IntPtr server, int reserved, int version, out IntPtr list, out int count);
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool WTSQuerySessionInformation(IntPtr server, int id, int what, out IntPtr text, out int size);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr memory);
+
+    readonly string user, stoppedFile;
+    readonly int port;
+    readonly ManualResetEvent stop = new ManualResetEvent(false);
+    Thread watch;
+
+    public PineLinkHost(string user, string dataDir, int port)
+    {
+        ServiceName = "PineLink"; CanStop = true; CanShutdown = true;
+        this.user = user; this.port = port; stoppedFile = Path.Combine(dataDir, "stopped");
+    }
+
+    static string Ask(int session, int what)
+    {
+        IntPtr text; int size;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, session, what, out text, out size)) return "";
+        try { return Marshal.PtrToStringUni(text) ?? ""; } finally { WTSFreeMemory(text); }
+    }
+
+    // The session this user is signed in to, or -1. An active one is preferred to one that was left.
+    public int SignedIn()
+    {
+        IntPtr list; int count, found = -1;
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out list, out count)) return -1;
+        try
+        {
+            for (int n = 0; n < count; n++)
+            {
+                Session s = (Session)Marshal.PtrToStructure(new IntPtr(list.ToInt64() + (long)n * Marshal.SizeOf(typeof(Session))), typeof(Session));
+                if (s.State != 0 && s.State != 4) continue;
+                if (!string.Equals(Ask(s.Id, 7) + "\\" + Ask(s.Id, 5), user, StringComparison.OrdinalIgnoreCase)) continue;
+                if (s.State == 0) return s.Id;
+                found = s.Id;
+            }
+        }
+        finally { WTSFreeMemory(list); }
+        return found;
+    }
+
+    public bool Answers()
+    {
+        try
+        {
+            using (TcpClient c = new TcpClient())
+            {
+                IAsyncResult r = c.BeginConnect("127.0.0.1", port, null, null);
+                if (!r.AsyncWaitHandle.WaitOne(1500)) return false;
+                c.EndConnect(r); return true;
+            }
+        }
+        catch { return false; }
+    }
+
+    static dynamic Task()
+    {
+        dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+        service.Connect();
+        return service.GetFolder("\\").GetTask("PineLink");
+    }
+
+    public static int TaskState() { return (int)Task().State; }
+
+    // Stopped from the tray icon: stay stopped until started there, or until the next sign-in.
+    public bool StoppedByHand(DateTime since) { return File.Exists(stoppedFile) && File.GetLastWriteTimeUtc(stoppedFile) > since; }
+
+    void Watch()
+    {
+        int session = -1, missed = 0; DateTime since = DateTime.MinValue; bool told = false;
+        do
+        {
+            try
+            {
+                int now = SignedIn();
+                if (now < 0) { session = -1; continue; }
+                if (now != session) { session = now; since = DateTime.UtcNow; missed = 2; }  // just signed in: start at once
+                if (Answers() || StoppedByHand(since)) { missed = 0; continue; }
+                if (++missed < 3) continue;  // an update restarts it by itself within a few seconds
+                missed = -6;                 // then give it time to come up
+                Task().RunEx(null, 4, session, null);
+                EventLog.WriteEntry("Started PineLink for " + user + ".");
+                told = false;
+            }
+            catch (Exception e) { if (!told) { told = true; try { EventLog.WriteEntry("PineLink could not be started: " + e.Message, System.Diagnostics.EventLogEntryType.Warning); } catch { } } }
+        } while (!stop.WaitOne(5000));
+    }
+
+    protected override void OnStart(string[] args) { stop.Reset(); watch = new Thread(Watch); watch.IsBackground = true; watch.Start(); }
+    protected override void OnStop() { stop.Set(); if (watch != null) watch.Join(6000); try { Task().Stop(0); } catch { } }
+    protected override void OnShutdown() { stop.Set(); }
+
+    public static void Main(string[] a)
+    {
+        bool check = a.Length > 0 && a[0] == "/check"; int at = check ? 1 : 0;
+        PineLinkHost host = new PineLinkHost(a[at], a[at + 1], int.Parse(a[at + 2]));
+        if (check) Console.WriteLine("session=" + host.SignedIn() + " answers=" + host.Answers() + " task=" + TaskState() + " stopped=" + host.StoppedByHand(DateTime.MinValue));
+        else ServiceBase.Run(host);
+    }
+}
+'@
+
+function Get-Csc {
+  $fw = @("Framework64", "Framework") | ForEach-Object { Join-Path $env:WINDIR "Microsoft.NET\$_\v4.0.30319" } | Where-Object { Test-Path (Join-Path $_ "csc.exe") } | Select-Object -First 1
+  if (-not $fw) { throw "The C# compiler that comes with Windows was not found." }
+  return (Join-Path $fw "csc.exe")
+}
+
+function Build-ServiceHost([string]$Folder) {
+  $src = Join-Path $Folder "PineLinkServiceHost.cs"
+  Set-Content -Path $src -Value $HostSource -Encoding UTF8
+  & (Get-Csc) /nologo /target:exe /optimize+ "/out:$(Join-Path $Folder 'PineLinkServiceHost.exe')" /reference:System.ServiceProcess.dll /reference:Microsoft.CSharp.dll /reference:System.Core.dll $src | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "The PineLink service could not be built." }
+}
+
+function Test-ServiceCurrent {
+  $have = Get-CimInstance Win32_Service -Filter "Name='PineLink'" -ErrorAction SilentlyContinue
+  return [bool]($have -and $have.State -eq "Running" -and $have.StartMode -eq "Auto" -and "$($have.Description)".EndsWith("(v$HostVersion)") -and
+    "$($have.PathName)".IndexOf("`"$ForUser`"", [StringComparison]::OrdinalIgnoreCase) -ge 0)
+}
+
+# Only this part needs an administrator. It is kept where only administrators can change it.
+function Install-PineLinkService {
+  $folder = Join-Path $env:ProgramFiles "PineLink"
+  New-Item -ItemType Directory -Force -Path $folder | Out-Null
+  if (Get-Service PineLink -ErrorAction SilentlyContinue) {
+    Stop-Service PineLink -Force -ErrorAction SilentlyContinue
+    sc.exe delete PineLink | Out-Null
+    for ($i = 0; $i -lt 20 -and (Get-Service PineLink -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+  }
+  Build-ServiceHost $folder
+  $run = "`"$(Join-Path $folder 'PineLinkServiceHost.exe')`" `"$ForUser`" `"$ForData`" $Port"
+  New-Service -Name PineLink -BinaryPathName $run -StartupType Automatic -DisplayName "PineLink (Live Link)" `
+    -Description "Starts PineLink, which runs Live Link and PineSpeak on this computer, when $ForUser signs in, and again if it stops. (v$HostVersion)" | Out-Null
+  sc.exe failure PineLink reset= 86400 actions= restart/3000/restart/5000/restart/30000 | Out-Null
+  Start-Service PineLink
+}
+
+if (-not $ForUser) { $ForUser = "$env:USERDOMAIN\$env:USERNAME" }
+if (-not $ForData) { $ForData = Join-Path $env:APPDATA "PineLink" }
+if ($ServiceOnly) { Install-PineLinkService; exit 0 }
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ParentDir = Split-Path -Parent $ScriptDir
@@ -166,54 +330,33 @@ if ($TrayChanged -and (Test-Path $TrayCs)) {
   }
 }
 
-if ($SystemService) {
-  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-  if (-not $isAdmin) {
-    throw "-SystemService requires an elevated Administrator PowerShell."
-  }
-  $fw = @("Framework64", "Framework") | ForEach-Object { Join-Path $env:WINDIR "Microsoft.NET\$_\v4.0.30319" } | Where-Object { Test-Path (Join-Path $_ "csc.exe") } | Select-Object -First 1
-  if (-not $fw) { throw "Windows .NET csc.exe compiler not found." }
-  $hostExe = Join-Path $InstallDir "PineLinkServiceHost.exe"
-  $hostCs = Join-Path $ScriptDir "PineLinkServiceHost.cs"
-  & (Join-Path $fw "csc.exe") /nologo /target:exe "/out:$hostExe" "/reference:$(Join-Path $fw 'System.ServiceProcess.dll')" $hostCs
-  if ($LASTEXITCODE -ne 0) { throw "Failed to compile PineLinkServiceHost.exe" }
+$TaskName = "PineLink"
+$ServiceScript = Join-Path $InstallDir "pinelink_service.py"
+$Action = New-ScheduledTaskAction -Execute $PythonW -Argument "`"$ServiceScript`"" -WorkingDirectory $InstallDir
+$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$Settings = New-ScheduledTaskSettingsSet `
+  -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) `
+  -RestartCount 999 `
+  -RestartInterval (New-TimeSpan -Minutes 1) `
+  -MultipleInstances IgnoreNew
+# Task Scheduler defaults to 7 (Below Normal CPU, low I/O), which starves taps.
+$Settings.Priority = 4
+$Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 
-  sc.exe stop PineLink 2>$null | Out-Null
-  sc.exe delete PineLink 2>$null | Out-Null
-  Start-Sleep -Milliseconds 500
-  sc.exe create PineLink binPath= "`"$hostExe`"" start= auto DisplayName= "PineLink Local Voice & Transcription Service" | Out-Null
-  sc.exe description PineLink "Low-level Windows local ASR and Spark pendant bridge for PineSpeak & PineBox." | Out-Null
-  sc.exe failure PineLink reset= 86400 actions= restart/3000/restart/5000/restart/10000 | Out-Null
-  sc.exe start PineLink | Out-Null
-  Write-Host "Installed and started Windows SCM Service 'PineLink'."
-} else {
-  $TaskName = "PineLink"
-  $ServiceScript = Join-Path $InstallDir "pinelink_service.py"
-  $Action = New-ScheduledTaskAction -Execute $PythonW -Argument "`"$ServiceScript`"" -WorkingDirectory $InstallDir
-  $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-  $Settings = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) `
-    -RestartCount 999 `
-    -RestartInterval (New-TimeSpan -Minutes 1) `
-    -MultipleInstances IgnoreNew
-  # Task Scheduler defaults to 7 (Below Normal CPU, low I/O), which starves taps.
-  $Settings.Priority = 4
-  $Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask `
+  -TaskName $TaskName `
+  -Action $Action `
+  -Trigger $Trigger `
+  -Settings $Settings `
+  -Principal $Principal `
+  -Description "PineLink local Windows transcription & Spark pendant bridge service (http://127.0.0.1:$Port)" `
+  -Force | Out-Null
 
-  Register-ScheduledTask `
-    -TaskName $TaskName `
-    -Action $Action `
-    -Trigger $Trigger `
-    -Settings $Settings `
-    -Principal $Principal `
-    -Description "PineLink local Windows transcription & Spark pendant bridge service (http://127.0.0.1:$Port)" `
-    -Force | Out-Null
-
-  Start-ScheduledTask -TaskName $TaskName
-  Write-Host "Registered and started Windows background service task '$TaskName'."
-}
+Remove-Item (Join-Path $DataDir "stopped") -Force -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName $TaskName
+Write-Host "Registered and started Windows background service task '$TaskName'."
 
 # Register & start the Pine Tree system tray icon by the Windows clock
 if (Test-Path $TrayExe) {
@@ -238,6 +381,28 @@ if (Test-Path $TrayExe) {
     -Force | Out-Null
   Start-ScheduledTask -TaskName $TrayTaskName
   Write-Host "Started PineLink pine-tree tray icon by the clock."
+}
+
+if ($SystemService) {
+  if (Test-ServiceCurrent) {
+    Write-Host "SERVICE: installed"
+  } else {
+    try {
+      $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+      if ($isAdmin) {
+        Install-PineLinkService
+      } else {
+        $again = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $InstallDir 'install-pinelink.ps1')`" -ServiceOnly -ForUser `"$ForUser`" -ForData `"$ForData`" -Port $Port"
+        $p = Start-Process powershell.exe -ArgumentList $again -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "The part that needs an administrator did not finish." }
+      }
+      if (-not (Test-ServiceCurrent)) { throw "The service is not running." }
+      Write-Host "SERVICE: installed"
+    } catch {
+      # Not fatal: the task above still starts PineLink at sign-in.
+      Write-Host "SERVICE: not installed. $($_.Exception.Message)"
+    }
+  }
 }
 
 # Wait for HTTP endpoint to come online and initialize local Parakeet model
