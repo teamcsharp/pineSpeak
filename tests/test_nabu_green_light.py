@@ -226,3 +226,46 @@ def test_green_gets_dimmer_and_brighter_with_the_volume(controller_class):  # no
         await volume(1.0, 1.0)
         assert shown[-1] == 180
     asyncio.run(main())
+
+
+def test_the_ring_is_blue_during_casual_speak(controller_class):  # noqa: F811
+    mod = controller_class
+
+    async def main():
+        c = build(mod)
+        calls = []
+
+        async def call(domain, service, data, blocking=False):
+            calls.append(data.get("rgb_color"))
+            c.hass.states.set(mod.NABU_LED_ENTITY, "on" if service == "turn_on" else "off", rgb_color=data.get("rgb_color"), brightness=data.get("brightness"))
+        c.hass.services = types.SimpleNamespace(async_call=call)
+        del c._set_led
+        for casual in (False, True, False, True):
+            c.casual = casual
+            for _ in range(3):
+                await c.async_update_ready()
+        assert calls == [mod.DICTATION_LED_RGB, mod.CASUAL_LED_RGB] * 2  # each change once
+        c.missing = "speech"
+        await c.async_update_ready()
+        assert calls[-1] is None and len(calls) == 5
+        c.hass.states.set(mod.NABU_LED_ENTITY, "on", rgb_color=(24, 187, 242))  # the speaker's own colour
+        await c.async_update_ready()
+        assert len(calls) == 5
+    asyncio.run(main())
+
+
+def test_casual_speak_needs_no_computer_for_the_light(nabu_app):  # noqa: F811
+    from fastapi.testclient import TestClient
+    from pinespeak import api
+    from pinespeak.casual import Casual
+    app = nabu_app[0]
+    voice = {"Authorization": "Bearer nabu-voice-tok"}
+    with TestClient(app) as client:
+        client.post(api.BASE + "/nabu/mode", json={"mode": "dictation", "device_id": "Nabu_09f8a8"}, headers=voice)
+        ask = lambda: client.get(api.BASE + "/nabu/ready", headers=voice).json()  # noqa: E731
+        assert (ask()["reason"], ask()["casual"]) == ("pc", False)
+        speech = Casual(app.state.store)
+        speech.switch(devices=["pendant"])
+        assert ask()["casual"] is False
+        speech.switch(devices=["nabu"])
+        assert ask()["casual"] is True and ask()["reason"] in (None, "speech")

@@ -859,8 +859,11 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
 
     @app.get(BASE+"/nabu/ready")
     async def nabu_ready(client=passive_device):
-        """The speaker's green light: would words spoken now be typed on the active PC?"""
+        """The speaker's light: would words spoken now be typed on the active PC, or go into the casual speak document?"""
+        casual="nabu" in (await asyncio.to_thread(speech.view))["devices"]
         reason=nabu.not_ready()
+        if casual and reason in ("pc","locked"):
+            reason=None  # the document takes them without a computer
         if reason is None:
             if time.monotonic()-speech_ok["at"]>2:
                 try:
@@ -870,7 +873,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                 speech_ok.update(at=time.monotonic(),ok=ok)
             if not speech_ok["ok"]:
                 reason="speech"
-        return {"ok":True,"ready":reason is None,"reason":reason}
+        return {"ok":True,"ready":reason is None,"reason":reason,"casual":casual}
 
     @app.post(BASE+"/nabu/activity")
     def nabu_activity(req:NabuActivity,client=passive_device):

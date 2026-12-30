@@ -10,6 +10,8 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 The widget's list goes back to the very first entry as it is scrolled, and icons at its top show only one category, program, product or project.
 
+Nabu's ring is blue while casual speak is on for it.
+
 The car in PineNote's product menu lists everything said to the pendant on the go.
 
 Dropping something on the widget sends its particles out in a shockwave, and they gather round the tree again.

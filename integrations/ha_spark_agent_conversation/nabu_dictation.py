@@ -43,6 +43,7 @@ OUTBOX_RETRY_SECONDS = 5.0
 # Later than this the words go to history only: the user has moved on.
 OUTBOX_INSERT_SECONDS = 15.0
 DICTATION_LED_RGB = [34, 211, 138]  # PineLink emerald green
+CASUAL_LED_RGB = [20, 145, 255]  # the blue of the desktop widget during casual speak, as deep as lights need it
 DICTATION_LED_BRIGHTNESS = 180  # at full volume; follows the volume down from there
 DICTATION_LED_MIN_BRIGHTNESS = 64  # about the dimmest the ring can show clearly
 # A press older than this is Home Assistant replaying the last one on reconnect.
@@ -101,6 +102,7 @@ class NabuDictationController:
         self._ready_streak = 0
         self._ready_task: asyncio.Task | None = None
         self._ready_wake = asyncio.Event()
+        self.casual = False  # words go into the casual speak document
         self._led_wanted = DICTATION_LED_BRIGHTNESS
         self._led_resend = False
         # On-screen bubble: a turn starts when the button is pressed.
@@ -324,11 +326,11 @@ class NabuDictationController:
         await self._handle_stop()
 
     async def _handle_stop(self, _event: Event | None = None) -> None:
-        """Nothing is checked from here on, so the ring must not stay green."""
+        """Nothing is checked from here on, so the ring must not stay lit."""
         if self._ready_task and not self._ready_task.done():
             self._ready_task.cancel()
         self.ready = False
-        if self._led_is_green():
+        if self._led_is_ours():
             await self._set_led(False)
 
     def _is_new_press(self, pressed_at: str) -> bool:
@@ -430,13 +432,19 @@ class NabuDictationController:
             self._led_resend = True  # the ring's own animation has just ended
 
     def _led_is_green(self) -> bool:
+        return self._led_is(DICTATION_LED_RGB)
+
+    def _led_is_ours(self) -> bool:
+        return self._led_is(DICTATION_LED_RGB) or self._led_is(CASUAL_LED_RGB)
+
+    def _led_is(self, colour: list[int]) -> bool:
         state = self.hass.states.get(NABU_LED_ENTITY)
         rgb = state.attributes.get("rgb_color") if state and state.state == "on" else None
         if not rgb or not max(rgb):
             return False
         shown = [c * 255 / max(rgb) for c in rgb]
-        green = [c * 255 / max(DICTATION_LED_RGB) for c in DICTATION_LED_RGB]
-        return all(abs(a - b) < 30 for a, b in zip(shown, green))
+        wanted = [c * 255 / max(colour) for c in colour]
+        return all(abs(a - b) < 30 for a, b in zip(shown, wanted))
 
     def _led_brightness(self) -> int:
         player = self.hass.states.get(NABU_PLAYER_ENTITY)
@@ -480,6 +488,7 @@ class NabuDictationController:
                 data = await resp.json()
         except (ClientError, TimeoutError, ValueError):
             return "pinespeak"
+        self.casual = data.get("casual") is True
         if data.get("ready") is True:
             return None
         reason = str(data.get("reason") or "pinespeak")
@@ -503,12 +512,12 @@ class NabuDictationController:
         satellite = self.hass.states.get(NABU_SATELLITE_ENTITY)
         if satellite is None or satellite.state != "idle":
             return  # the ring is showing listening, thinking or speaking
-        green = self._led_is_green()
+        right = self._led_is(CASUAL_LED_RGB if self.casual else DICTATION_LED_RGB)
         level_is_off = self._led_level_is_off()
-        if ready and (self._led_resend or not green or level_is_off):
+        if ready and (self._led_resend or not right or level_is_off):
             self._led_resend = False
             await self._set_led(True)
-        elif not ready and green:
+        elif not ready and self._led_is_ours():
             await self._set_led(False)
 
     async def _ready_loop(self) -> None:
@@ -520,7 +529,7 @@ class NabuDictationController:
             except Exception:
                 _LOGGER.exception("Nabu readiness check failed")
                 self._ready_streak, self.ready = 0, False
-                if self._led_is_green():
+                if self._led_is_ours():
                     await self._set_led(False)
             self._ready_wake.clear()
             try:
@@ -540,7 +549,7 @@ class NabuDictationController:
                     "turn_on",
                     {
                         "entity_id": NABU_LED_ENTITY,
-                        "rgb_color": DICTATION_LED_RGB,
+                        "rgb_color": CASUAL_LED_RGB if self.casual else DICTATION_LED_RGB,
                         "brightness": self._led_brightness(),
                     },
                     blocking=False,
