@@ -88,8 +88,11 @@ def get(db, fid):
 
 
 def copy(db, page, to):
+    """{old file id: its id on the copy}"""
+    made = {}
     for row in db.execute("SELECT * FROM prompt_files WHERE page=? ORDER BY rowid", (page,)).fetchall():
-        add(db, to, row["name"], row["blob"], row["size"], row["sha256"], row["folder"])
+        made[row["id"]] = add(db, to, row["name"], row["blob"], row["size"], row["sha256"], row["folder"])
+    return made
 
 
 def of_page(db, page, top=None):

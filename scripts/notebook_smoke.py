@@ -515,6 +515,92 @@ def words_and_devices(page, app):
     assert rows.filter(has_text="So the Tailscale").count() == 1
 
 
+def insertion_lines(page, shots):
+    """Drag media over a page: lines show where it can go, and it lands there."""
+    said, body = page.locator("#say"), page.locator("#doc .body").first
+    page.keyboard.press("Escape")
+    page.locator('#side >> text="All requests"').click()
+    page.locator("#add").click()
+    until(lambda: page.locator("#doc .title").input_value() == "Untitled page", "a new page")
+    body.click()
+    page.keyboard.press("Control+A")
+    words = "First sentence here. " + "Second one goes on for quite a while so that the paragraph is several lines tall, as spoken requests are. " * 5
+    page.evaluate("(w) => { const b = document.querySelector('#doc .body'); b.innerHTML = '<p>' + w.trim() + '</p><p>Last words</p>'; b.dispatchEvent(new Event('input')); }", words)
+    until(lambda: "Saved" in page.locator("#saved").inner_text(), "Saved")
+    page.evaluate("""async () => {
+      const c = document.createElement('canvas'); c.width = 320; c.height = 180; const g = c.getContext('2d'); g.fillStyle = '#c33'; g.fillRect(0, 0, 320, 180);
+      const png = await new Promise(d => c.toBlob(d, 'image/png'));
+      const rec = new MediaRecorder(c.captureStream(20), {mimeType: 'video/webm'}), parts = []; rec.ondataavailable = e => parts.push(e.data);
+      const over = new Promise(d => rec.onstop = d); rec.start(); for (let k = 0; k < 12; k++) { g.fillStyle = k % 2 ? '#3c3' : '#33c'; g.fillRect(0, 0, 320, 180); await new Promise(d => setTimeout(d, 50)); } rec.stop(); await over;
+      window.kept = {'red.png': png, 'film.webm': new Blob(parts, {type: 'video/webm'}), 'song.zip': new Blob(['zip'])};
+      window.drag = (what, x, y, name) => { const d = new DataTransfer(); d.items.add(new File([kept[name]], name, {type: kept[name].type}));
+        document.elementFromPoint(x, y).dispatchEvent(new DragEvent(what, {dataTransfer: d, clientX: x, clientY: y, bubbles: true, cancelable: true})); };
+    }""")
+    place = lambda n: body.locator("> *").nth(n).bounding_box()
+    on, lines = page.locator("#slots .slot.on"), page.locator("#slots .slot")
+    over = lambda x, y, name="red.png": page.evaluate("([x, y, n]) => drag('dragover', x, y, n)", [x, y, name])
+
+    def drop(x, y, name):
+        over(x, y, name)
+        page.evaluate("([x, y, n]) => drag('drop', x, y, n)", [x, y, name])
+        assert lines.count() == 0
+        until(lambda: body.locator(f'img[alt="{name}"][data-file]').count() == 1, name + " in the text and kept")
+        until(lambda: "Saved" in page.locator("#saved").inner_text(), "Saved")
+    kinds = lambda: body.evaluate("b => [...b.children].map(n => n.querySelector('img')?.alt || n.textContent.trim().slice(0, 14))")
+    first, last = place(0), place(1)
+    x, view = first["x"] + 200, page.locator("#page").bounding_box()
+    over(x, first["y"] - 5)
+    assert lines.count() == 4 and on.inner_text() == "Above this entry", (lines.count(), on.inner_text())
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-lines.png"))
+    over(x, last["y"] + last["height"] + 6)
+    assert on.inner_text() == "Below this entry"
+    over(x, (first["y"] + first["height"] + last["y"]) / 2)
+    assert on.inner_text() == "Between these paragraphs"
+    over(x, view["y"] + view["height"] - 20)
+    assert on.inner_text() == "New paragraph further down"
+    over(x, first["y"] + first["height"] / 2)
+    assert on.inner_text() == "Between these sentences"
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-split.png"))
+    until(lambda: lines.count() == 0, "the lines go when the drag leaves")
+    # Further down: a line of space first. Above: before the words. No cards for what is in the text.
+    drop(x, view["y"] + view["height"] - 20, "song.zip")
+    assert kinds() == ["First sentence", "Last words", "", "song.zip", ""], kinds()
+    drop(x, place(0)["y"] - 5, "red.png")
+    assert kinds()[:2] == ["red.png", "First sentence"], kinds()
+    until(lambda: page.locator("#doc .files").count() == 0, "no cards for them")
+    whole = body.inner_text().split()
+    long = place(1)
+    drop(x, long["y"] + long["height"] / 2, "film.webm")
+    assert kinds()[1:4] == ["First sentence", "film.webm", "Second one goe"] and body.inner_text().split() == whole, kinds()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-media.png"))
+    # It is kept, and the film plays when clicked.
+    until(lambda: "Saved" in page.locator("#saved").inner_text(), "Saved")
+    page.reload()
+    page.locator("#rows .row", has_text="Untitled page").first.click()
+    assert kinds()[:4] == ["red.png", "First sentence", "film.webm", "Second one goe"]
+    body.locator('img[alt="film.webm"]').click()
+    until(lambda: page.locator("#dialog video").evaluate("v => v.videoWidth") == 320, "the film opens")
+    page.click('#dialog >> text="Take out of the text"')
+    until(lambda: page.locator("#doc .files .file", has_text="film.webm").count() == 1, "its card is back")
+    page.click("#undo")
+    until(lambda: "film.webm" in kinds() and page.locator("#doc .files").count() == 0, "undone")
+    # A picture in the text moves; it is not added again.
+    end = body.locator("> *").last.bounding_box()
+    page.evaluate("""([x, y]) => { const n = document.querySelector('#doc .body img[alt="red.png"]'), d = new DataTransfer(), o = {dataTransfer: d, clientX: x, clientY: y, bubbles: true, cancelable: true};
+      n.dispatchEvent(new DragEvent('dragstart', o)); const at = document.querySelector('#page'); at.dispatchEvent(new DragEvent('dragover', o)); at.dispatchEvent(new DragEvent('drop', o)); n.dispatchEvent(new DragEvent('dragend', o)); }""",
+                  [x, min(end["y"] + end["height"] + 6, view["y"] + view["height"] - 60)])
+    until(lambda: kinds()[0] == "First sentence" and kinds().count("red.png") == 1, "moved")
+    # Deleting the file takes its picture out of the text.
+    body.locator('img[alt="song.zip"]').click()
+    page.locator("#dialog").get_by_label("Delete this file").click()
+    page.click("#dialog >> text=Delete >> nth=-1")
+    until(lambda: "song.zip" not in kinds(), "deleted")
+    assert not said.is_visible() or "bad" not in (said.get_attribute("class") or ""), said.inner_text()
+
+
 def quick_board(browser, port, root, shots, problems):
     """Paste and drop anything on the Quick Board, through a real PineLink, and take it out again."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -539,6 +625,11 @@ def quick_board(browser, port, root, shots, problems):
     page.goto(f"http://127.0.0.1:{front.server_address[1]}/notebook")
     rows, quick, said = page.locator("#rows .row"), page.locator("#quick"), page.locator("#say")
     until(lambda: rows.count() == 5, "the newest day")
+    if "--lines" in sys.argv:
+        insertion_lines(page, shots)
+        context.close()
+        front.shutdown()
+        return
     box, side = quick.bounding_box(), page.locator("#side").bounding_box()
     assert "Quick Board" in quick.inner_text() and abs(box["y"] + box["height"] - side["y"] - side["height"]) < 12, (box, side)
     # Only pointing at it: Ctrl+V keeps a link, and the page that was open stays open.
@@ -950,7 +1041,7 @@ def main():
                 page.click('#tabs >> text="View"')
                 page.click("#heads")
                 page.click('#tabs >> text="Home"')
-            if "--board" in sys.argv:
+            if "--board" in sys.argv or "--lines" in sys.argv:
                 quick_board(browser, port, root, shots, problems)
                 browser.close()
                 server.should_exit = True

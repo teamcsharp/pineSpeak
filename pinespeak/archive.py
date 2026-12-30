@@ -521,7 +521,10 @@ def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=Fals
                    "filed_day,place,parent,board) VALUES(?,'note',?,?,?,?,?,?,?,?,?,1,?,1,?,?,?,?)",
                    (made[i], row["text"], row["text"], row["page"], row["title"], row["spoken_at"], now, now, row["tags"], row["projects"], row["idea"],
                     day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent), row["board"]))
-        board.copy(db, i, made[i])
+        page = row["page"]
+        for old, new in board.copy(db, i, made[i]).items():
+            page = page and page.replace(f'data-file="{old}"', f'data-file="{new}"')
+        db.execute("UPDATE prompts SET page=? WHERE id=?", (page, made[i]))
     return [get(db, i) for i in made.values()]
 
 
@@ -603,6 +606,10 @@ class _Cleaner(HTMLParser):
             if not _PICTURE.fullmatch(given.get("src") or ""):
                 return
             kept = ' src="' + given["src"] + '"'
+            if given.get("alt"):
+                kept += ' alt="' + html.escape(given["alt"][:200]) + '"'
+            if re.fullmatch(r"[0-9a-f]{32}", given.get("data-file") or ""):  # the file on the page that this picture stands for
+                kept += ' data-file="' + given["data-file"] + '"'
         for name, value in attrs:
             if name == "style":
                 rules = []

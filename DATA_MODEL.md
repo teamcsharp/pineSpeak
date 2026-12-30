@@ -32,3 +32,5 @@ The notebook adds four tables with CREATE TABLE IF NOT EXISTS and no schema vers
 prompts.whole marks a short page as meant, so it is not listed as a failed capture; which pages are is worked out when listed and never stored.
 
 The Quick Board adds prompts.board and the table prompt_files (one row per file on a page). The files themselves are in data/board, named by prompt_files.blob; copied pages share one, and it is deleted with the last row that names it. References from pages to entries are worked out when shown and never stored; only corrections are: board_words (words added to or taken off an entry), board_choices (an entry put on or taken off one page) and board_settings (how closely words must match, and words to ignore).
+
+A picture in prompts.page may carry data-file, the prompt_files.id it stands for (the page holds a small preview). Copying a page points it at the copied file.

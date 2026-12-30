@@ -14,6 +14,8 @@ Playing a recording slides a media player down over the page: pictures of what t
 
 Quick Board, at the bottom left of the Notebook, keeps anything pasted or dropped on it (links, text, pictures, films, folders, programs, any file up to 8 GB) as an entry that every computer can copy from. The files are also sorted by kind into the shared folder.
 
+Media dragged over a page can be dropped anywhere in it: lines show the places, above, below, between and further down.
+
 A dot at the top of the Notebook's list shows failed captures (silence, noises, stray words) by kind, to look over and delete at once. Clear noises stay out of the other lists.
 
 Fewer accidental captures: silence ends a recording only after 3 seconds when hardly anything was said yet, noises are never typed, a lost "stopped" message no longer leaves a recording open, and closing the bar over a recording keeps liveSpeak on. Pendant firmware 1.0.6 no longer starts a second recording when you hold the button to stop one that silence just ended.

@@ -69,6 +69,7 @@ Clicking the title of Clipboard History opens the Notebook too.
 - **In every list**, a green copy icon marks what came in through the Quick Board. Click it to list all of that together; click it again to go back to the list you were in.
 - **On another computer**, open the Quick Board, choose the entry and press **Ctrl+C**, then **Ctrl+V** in a folder or program. Each file also has buttons to copy it, save it to Downloads or delete it, and can be dragged out. Pictures can be copied as a picture, and films and recordings can have their speech written down on the page.
 - **An entry is a page:** give it a title, headings, text, tags and products, or move it. Drop more files on an open page, or use **Add files**.
+- **Into the text:** drag media over an open page and lines show where it can go: above the entry, below it, between its paragraphs, and further down as a new paragraph. The nearest one lights up; deep inside a long paragraph it is the nearest end of a sentence. Pictures show in the text, a film shows a frame (click to play), anything else a label with its name (click to open). Double-click a picture for the original. Drag them again to move them; **Take out of the text** turns one back into a card at the top.
 - **In the shared folder**, files are under `Quick Board\Pictures`, `Videos`, `Audio`, `3D`, `Documents`, `Archives`, `Programs`, `Playlists`, `Folders`, `Other`, `Links` and `Notes`. Spark keeps the original in `data/board`; the one PC with `backup_dir` set copies them, straight away for its own and within a minute for the others. Deleting an entry or file removes both. Everything is kept until it is deleted.
 
 **References:** when something said mentions a Quick Board entry, the entry is listed at the bottom of that page. Click it to see the words that matched, and to correct them:
@@ -161,4 +162,4 @@ Under `/api/v1/pinespeak`; reading needs `read`, changing needs `write`.
 - `GET /notebook/screen`, `/notebook/screen/original`, `/notebook/screen/{moment}/frames`; `POST /notebook/screen/{moment}` (`name`, `step`, `frames`), `.../original`, `.../show`, `/notebook/screen/every`
 - `POST /nabu/notebook` (write and device) opens the notebook on the active PC
 
-Browser check: `python scripts/notebook_smoke.py`, and again with `--ribbon` (needs Playwright; uses a temporary library).
+Browser check: `python scripts/notebook_smoke.py`, and again with `--ribbon`, `--board` and `--lines` (needs Playwright; uses a temporary library).

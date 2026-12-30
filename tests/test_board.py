@@ -337,3 +337,17 @@ def test_the_browser_extension_has_the_id_pinelink_expects(tmp_path):
     manifest = json.loads((tmp_path / "ext/manifest.json").read_text())
     digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
     assert link.EXTENSION_ORIGIN == "chrome-extension://" + "".join(chr(97 + int(c, 16)) for c in digest)
+
+
+def test_a_picture_in_the_text_keeps_its_file_also_on_a_copy(tmp_path):
+    from pinespeak import archive, board
+    from pinespeak.store import Store
+    look = "data:image/webp;base64,iVBORw0="
+    with Store(tmp_path / "book.sqlite").connection() as db:
+        page = archive.create(db, "<p>Look</p>")["id"]
+        fid = board.add(db, page, "film.mp4", "b" * 32, 3, "0" * 64)
+        text = f'<p><img src="{look}" alt="film &amp; more.mp4" data-file="{fid}"></p>'
+        assert archive.update(db, page, {"page": text}, "me")["page"] == text
+        assert "data-file" not in archive.clean(f'<img src="{look}" data-file="../x">') and archive.clean(f'<img data-file="{fid}">') == ""
+        copy = archive.arrange(db, [page], copy=True)[0]
+        assert copy["files"][0]["id"] != fid and copy["page"] == text.replace(fid, copy["files"][0]["id"])
