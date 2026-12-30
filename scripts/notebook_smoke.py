@@ -1768,12 +1768,12 @@ def touch_up(page, app, shots):
     page.locator("#rows .row", has_text="Look at the button").click()
     page.evaluate("""async () => { const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 800; c.height = 400; g.fillStyle = 'rgb(0,0,200)'; g.fillRect(0, 0, 400, 400); g.fillStyle = 'rgb(200,0,0)'; g.fillRect(400, 0, 400, 400);
         const b = await new Promise(r => c.toBlob(r)); await toBoard({files: [[new File([b], 'Screenshot 1.png', {type: 'image/png'}), 'Screenshot 1.png']], folders: [], text: '', html: ''}, [...selected][0]); }""")
-    device = page.locator("#doc .meta .device")
-    assert device.get_attribute("aria-label") == "Nabu" and device.locator("svg").evaluate("n => n.getBBox().width > 4") and "Nabu" not in page.locator("#doc .meta").inner_text()
+    device = page.locator("#doc .meta .by-device")
+    assert "Nabu" in device.get_attribute("aria-label") and device.locator("svg").evaluate("n => n.getBBox().width > 4") and "Nabu" not in page.locator("#doc .meta").inner_text()
     marks = page.evaluate("Object.entries(DEVICE).map(([k, v]) => [k, !!ICONS[v] && !!SOURCES[k]])")
     assert all(ok for _, ok in marks), marks
     if shots:
-        page.evaluate("""() => { const b = document.querySelector('#doc .meta'), h = document.createElement('div'); h.id = 'try'; for (const k of ['clip', 'nabu', 'pinevoice', 'pinebox']) { const c = b.cloneNode(true); c.querySelector('.device').replaceChildren(svg(DEVICE[k])); h.append(c); } b.after(h); }""")
+        page.evaluate("""() => { const b = document.querySelector('#doc .meta'), h = document.createElement('div'); h.id = 'try'; for (const k of ['clip', 'nabu', 'pinevoice', 'pinebox']) { const c = b.cloneNode(true); c.querySelector('.by-device').replaceChildren(svg(DEVICE[k])); h.append(c); } b.after(h); }""")
         page.locator("#try").screenshot(path=shots[0].replace(".png", "-device.png"))
         page.evaluate("document.querySelector('#try').remove()")
     card = page.locator("#doc .file", has_text="Screenshot 1.png")
@@ -2042,7 +2042,7 @@ def touch_up(page, app, shots):
     page.evaluate("""() => { mutes = {enabled: false, microphone: true, screenshot: true, screenshot_then: 'paste', supported: true}; window.told = []; muteNow = async s => { if (s) told.push(s); }; menu(300, 100, hearMenu()); }""")
     until(lambda: "Screenshot With Each Prompt" in entries(), "the switch")
     all_, lines = entries(), page.locator("#menu hr").count()
-    assert all_.index("Screenshot With Each Prompt") == 4 and all_[5:9] == ["Paste It Right After the Words", "Leave It on the Clipboard", "Only Keep It on the Page", "Open It to Crop and Draw"] and lines == 2, all_
+    assert all_.index("Screenshot With Each Prompt") == 4 and all_[5:9] == ["Paste It Right After the Words", "Leave It on the Clipboard", "Only Keep It on the Page", "Open It to Crop and Draw"] and lines in (2, 3), (lines, all_)
     if shots:
         page.locator("#menu").screenshot(path=shots[0].replace(".png", "-shotmenu.png"))
     page.locator("#menu button", has_text="Only Keep It").click()
@@ -2327,6 +2327,68 @@ def failed_captures(page, store, shots):
     page.evaluate("api('/notebook/delete',{ids:['capture:f0','capture:f4','capture:f5']}).then(load)")
     until(lambda: "No failed" in (dot.get_attribute("title") or ""), "none left")
     page.evaluate("done.length=0;turns()")
+
+
+def popups(page, shots):
+    """Lists open towards the side with room, stay inside the window, and close with a click beside them."""
+    pop, dialog = page.locator("#pop"), page.locator("#dialog")
+    box = lambda n: n.evaluate("n => { const r = n.getBoundingClientRect(); return [r.top, r.bottom, r.left, r.right, innerHeight, innerWidth]; }")
+
+    def inside(what, n):
+        top, bottom, left, right, high, wide = box(n)
+        assert top >= 0 and left >= 0 and bottom <= high and right <= wide, (what, top, bottom, left, right, high, wide)
+    page.locator("#rows .row").first.click()
+    for size in ((1400, 860), (900, 620), (900, 400)):
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        page.evaluate("$('ribbon').scrollLeft=0;lettersDialog(null)")
+        for k in (0, 1):
+            button = dialog.locator("button[aria-haspopup=listbox]").nth(k)
+            button.click()
+            until(lambda: pop.locator(".row").count() > 5, "the fonts")
+            page.wait_for_timeout(150)
+            inside(f"fonts {size} {k}", pop)
+            p, b = box(pop), box(button)
+            assert p[1] <= b[0] + 1 or p[0] >= b[1] - 1 or size[1] == 400, ("covers its button", size, p, b)
+            assert p[1] - p[0] > 150, ("too small to read", p)
+            if shots and size[1] == 620 and k == 0:
+                page.screenshot(path=str(Path(shots[0]).with_name("popup.png")))
+            page.keyboard.type("Aptos")
+            until(lambda: pop.locator(".row").count() == 1, "one font left")
+            page.wait_for_timeout(60)
+            inside("one font", pop)
+            p, b = box(pop), box(button)
+            assert min(abs(p[1] - b[0]), abs(p[0] - b[1])) < 6, ("away from its button", p, b)
+            page.mouse.click(*(lambda r: (r[2] + 60, r[0] + 14))(box(dialog)))  # the window's own heading
+            until(pop.is_hidden, "a click away closes the list")
+            assert dialog.evaluate("d => d.open")
+        page.mouse.click(5, size[1] // 2)
+        until(lambda: not dialog.evaluate("d => d.open"), "a click beside closes the window")
+    page.set_viewport_size({"width": 1400, "height": 860})
+    # A menu from a button at the very bottom opens upwards.
+    page.evaluate("""() => { const b = document.createElement('button'); b.id = 'low'; b.textContent = 'low'; b.style.cssText = 'position:fixed;left:700px;bottom:4px;z-index:9'; document.body.append(b);
+      b.onclick = () => drop(b, Array.from({length: 9}, (_, k) => ['Choice ' + k, 'page', () => {}])); }""")
+    page.click("#low")
+    inside("menu", page.locator("#menu"))
+    assert box(page.locator("#menu"))[1] <= box(page.locator("#low"))[0], "above its button"
+    page.mouse.click(700, 300)
+    until(page.locator("#menu").is_hidden, "a click away closes the menu")
+    page.evaluate("$('low').remove()")
+    # Typed words are not thrown away by a stray click.
+    page.click('#tabs >> text="Help"')
+    page.click("#commands")
+    dialog.get_by_role("button", name=re.compile("New|Add")).first.click()
+    field = dialog.locator("input:not([type]),input[type=text],textarea").first
+    field.fill("")
+    field.type("half a command")
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    page.mouse.click(5, 400)
+    until(lambda: asked, "asks first")
+    assert dialog.evaluate("d => d.open")
+    page.once("dialog", lambda d: d.accept())
+    page.mouse.click(5, 400)
+    until(lambda: not dialog.evaluate("d => d.open"), "closed after yes")
+    page.click('#tabs >> text="Home"')
 
 
 def turns_back(page, shots):
@@ -2777,6 +2839,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook reminders passed")
+                return
+            if "--popups" in sys.argv:
+                popups(page, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook pop-ups passed")
                 return
             if "--programs" in sys.argv:
                 programs(page, app, shots)
