@@ -1,4 +1,6 @@
 """F5: Spark renews itself through its deploy job, then PineLink is replaced by a helper that outlives it."""
+import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -159,6 +161,49 @@ def test_the_ring_shows_when_spark_has_newer_parts(tmp_path):
     assert [w.look(), w.look()] == [0, 0]
 
 
+def test_the_parts_come_straight_from_spark(made):
+    new = {n: b"# straight\n" + (b"$Rebuild\n" if n.endswith(".ps1") else b"") for n in cli.PARTS}
+
+    def ask(method, path, body=None, timeout=15.0):
+        if "parts" in path:
+            return 200, {"data": {n: base64.b64encode(d).decode() for n, d in new.items()}}
+        return Spark()(method, path) if method == "POST" else (200, {"lines": [], "done": True})
+    ok, said = made.make(ask=ask, sources=[lambda: cli.handed_out(ask), made.share])
+    assert ok and made.runs[0][0].read_bytes().startswith(b"# straight")
+    ok, said = made.make(sources=[lambda: cli.handed_out(lambda *a: (404, {})), made.share])  # an older Spark
+    assert ok and made.runs[1][0].read_bytes().startswith(b"# new")
+
+
+def test_pinelink_is_not_replaced_while_somebody_speaks(made):
+    asked = []
+
+    def ask(method, path, body=None, timeout=15.0):
+        if path.endswith("/casual"):
+            asked.append(len(made.runs))
+            return 200, {"doing": {"pendant": {"step": ("listening", "transcribing", "done")[min(len(asked) - 1, 2)], "age": 200}}}
+        return Spark()(method, path) if method == "POST" else (200, {"lines": [], "done": True})
+    ok, said = made.make(ask=ask)
+    assert ok and asked == [0, 0, 0] and said.count("Waiting until you finish speaking") == 1
+
+
+def test_the_ring_goes_by_sparks_own_sums(tmp_path):
+    installed = tmp_path / "installed"
+    parts(installed, "same", flat=True)
+    sums = {n: hashlib.sha256((installed / Path(n).name).read_bytes()).hexdigest() for n in cli.PARTS}
+    now = [200, {"parts": sums}]
+    w = cli.Waiting(installed, tmp_path / "nowhere", lambda: tuple(now))
+    assert [w.look(), w.look()] == [0, 0]
+    sums["pinelink/pinespeak-widget.html"] = "0" * 64
+    assert [w.look(), w.look()] == [0, 1]
+    now[0] = 503
+    assert w.look() == 0
+
+
+def test_spark_hands_out_every_part():
+    from pinespeak import notebook
+    assert set(notebook.PARTS) == set(cli.PARTS) and all((ROOT / p).is_file() for p in notebook.PARTS.values())
+
+
 def test_pinelink_tells_of_an_update_on_either_computer(tmp_path, monkeypatch):
     installed, share = tmp_path / "installed", tmp_path / "root/desktop"
     parts(installed, "old", flat=True)
@@ -178,3 +223,19 @@ def test_pinelink_tells_of_an_update_on_either_computer(tmp_path, monkeypatch):
     assert not ask()["waiting"]
     spark["waiting"] = True
     assert ask() == {"waiting": True, "parts": 0, "spark": True}
+
+
+def test_words_that_nobody_waits_for_do_not_hold_up_the_update():
+    from pinespeak.button_link import ButtonLink
+    me = ButtonLink.__new__(ButtonLink)
+    me.current = {"closed": False, "expires_at": service.time.time() + 60, "pending": {}}
+    at = service.time.time()
+    me.step = ("transcribing", at - 1)
+    assert me.now("IDLE")["step"] == "transcribing"
+    me.current["pending"] = {"20260101120000": {"stopped": True}}
+    me.step = ("transcribing", at - 120)
+    assert me.now("IDLE")["step"] == "transcribing"  # a long one, still on its way
+    me.current["pending"] = {}
+    assert me.now("IDLE")["step"] == "off"  # another computer or an older link had it
+    me.current, me.step = None, ("transcribing", at - 120)
+    assert me.now("IDLE")["step"] == "off"

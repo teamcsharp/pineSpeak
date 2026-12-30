@@ -1,6 +1,8 @@
 """PineLink CLI — Communicate with the local PineLink Windows service from any terminal or app."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import shutil
@@ -42,6 +44,21 @@ PARTS = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/p
          "pinelink/pinespeak-widget-preload.cjs", "pinelink/pinespeak-widget.html", "pinelink/pinespeak-voice.html", "pinelink/pinespeak-menu.html",
          "pinespeak-local-asr.py", "pinespeak-live-input.cs")
 NEEDED = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/install-pinelink.ps1", "pinelink/pinespeak-window.cjs", "pinespeak-local-asr.py", "pinespeak-live-input.cs")
+
+
+def dictating(doing: dict) -> bool:
+    """Is somebody speaking, or are the words still on their way? A Nabu does not always say that it ended."""
+    return ((doing.get("pendant") or {}).get("step") in ("listening", "pause", "transcribing")
+            or (doing.get("nabu") or {}).get("step") in ("listening", "transcribing") and (doing["nabu"].get("age") or 0) < 75)
+
+
+def handed_out(ask=call) -> dict[str, bytes]:
+    """The parts straight from Spark."""
+    code, got = ask("GET", "/notebook/api/notebook/parts?whole=true", None, 20.0)
+    try:
+        return {n: base64.b64decode(d) for n, d in got["data"].items() if n in PARTS} if code == 200 else {}
+    except (KeyError, ValueError, AttributeError):
+        return {}
 
 
 def data_dir() -> Path:
@@ -100,7 +117,8 @@ class Rebuild:
 
     def newest(self) -> tuple[dict[str, bytes], bool]:
         for folder in self.sources:
-            parts = self.read(folder)
+            read = folder if callable(folder) else lambda: self.read(folder)
+            parts = read()
             if not all(parts.get(n) for n in NEEDED):
                 continue
             self.wait(0.8)  # Spark may be writing them right now
@@ -109,7 +127,7 @@ class Rebuild:
                 compile(parts["pinelink/pinelink_cli.py"], "pinelink_cli.py", "exec")
             except (SyntaxError, ValueError):
                 continue
-            if self.read(folder) == parts:
+            if read() == parts:
                 return parts, True
         return self.read(self.installed, True), False
 
@@ -122,12 +140,27 @@ class Rebuild:
             path.write_bytes(data)
         return folder / "pinelink" / "install-pinelink.ps1"
 
+    def quiet(self, seconds: float = 900) -> bool:
+        """Replacing PineLink takes it away for a moment, and the end of a dictation would be lost with it."""
+        told, until = False, time.monotonic() + seconds
+        while time.monotonic() < until:
+            code, now = self.ask("GET", "/notebook/api/notebook/casual", None, 5.0)
+            if code != 200 or not dictating(now.get("doing") or {}):
+                return True
+            if not told:
+                self.say("Waiting until you finish speaking")
+                told = True
+            self.keep()
+            self.wait(0.5)
+        self.say("You are still dictating, so PineLink was left as it is. Press F5 again after that", "warn")
+        return False
+
     def install(self, script: Path) -> bool:
         more = ["-Rebuild"] if b"$Rebuild" in script.read_bytes() else []
         try:
             done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), *more],
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=300, creationflags=0x08000000 if os.name == "nt" else 0)
-            (self.home / "rebuild" / "install.log").write_bytes(done.stdout + done.stderr)
+            (self.home / "rebuild" / f"install-{script.parents[1].name}.log").write_bytes(done.stdout + done.stderr)
         except (OSError, subprocess.TimeoutExpired):
             return False
         return done.returncode == 0 and self.answers("/health", 45)
@@ -151,6 +184,8 @@ class Rebuild:
                  if fetched else "Spark's folder cannot be reached, so this computer uses the parts it has", "good" if fetched and changed else "" if fetched else "warn")
         back = self.stage("previous", before)
         script = self.stage("next", parts)
+        if not self.quiet():
+            return False
         self.say("Building PineLink, the icon by the clock, the window and the widget")
         if self.install(script):
             self.say("PineLink was replaced and is running", "good")
@@ -182,7 +217,8 @@ def share_dir() -> Path:
 class Waiting:
     """Whether Spark hands out other parts than the ones installed here. A part is read again only after it changed."""
 
-    def __init__(self, installed: Path, share: Path):
+    def __init__(self, installed: Path, share: Path, ask=None):
+        self.ask = ask or (lambda: (404, {}))  # Spark's own sums of the parts; an older Spark has none
         self.installed, self.share, self.seen, self.last, self.sound = installed, share, {}, (), {}
 
     def _other(self, name: str) -> bool:
@@ -212,6 +248,16 @@ class Waiting:
     def look(self) -> int:
         """How many parts are new. They count once two looks in a row agree, as Spark may be writing them right now."""
         found = []
+        code, got = self.ask()
+        if code == 200 and isinstance(got.get("parts"), dict):
+            for name, new in got["parts"].items():
+                old = self.installed / Path(name).name
+                if name in PARTS and (not old.is_file() or hashlib.sha256(old.read_bytes()).hexdigest() != new):
+                    found.append((name, new))
+            same, self.last = tuple(found) == self.last, tuple(found)
+            return len(found) if same else 0
+        if code not in (200, 404):  # not there, or renewing itself: the shared folder would not be better
+            return 0
         try:
             for name in PARTS:
                 try:
@@ -230,7 +276,7 @@ class Waiting:
 
 def rebuild(key: str) -> bool:
     local = Path(os.environ.get("LOCALAPPDATA") or Path.home())
-    return Rebuild(key, data_dir(), local / "PineLink", [share_dir()]).run()
+    return Rebuild(key, data_dir(), local / "PineLink", [handed_out, share_dir()]).run()
 
 
 def usage() -> None:

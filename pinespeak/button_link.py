@@ -44,10 +44,16 @@ class ButtonLink:
             step, at = self.step = ("listening", time.time())
         elif state == "IDLE" and step == "listening" and time.time() - at > 1:
             step, at = self.step = ("transcribing" if self.active else "off", time.time())
+        elif step == "transcribing" and not self.expecting(time.time() - at):
+            step, at = self.step = ("off", time.time())  # its words went another way: nobody would ever say that they came
         s = self.current if self.current and not self.current["closed"] else None
         pause = s.get("pause") if s and step == "listening" else None
         return {"step": "pause" if pause else step if s or state or step != "listening" else "off", "age": round(time.time() - at, 2),
                 "left": round(max(0, pause["seconds"] - (time.time() - pause["since"])), 2) if pause else None}
+
+    def expecting(self, age):
+        """Are the words of a recording still on their way to the computer that holds the link?"""
+        return age < 3 or bool(self.active and self.current["pending"]) and age < self.PROCESSING_SECONDS
 
     IDLE_SECONDS = 2.0  # idle this long without a stop: the stop was lost
     EARLY_SECONDS = 3.0  # less said than this may only be a noise or a first word

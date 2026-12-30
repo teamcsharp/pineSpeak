@@ -31,6 +31,13 @@ from .store import StoreConflict
 _COMMAND_ID = r"^[A-Za-z0-9_-]{1,40}$"
 _BOOK_ID = r"^[0-9a-f]{32}$"
 _PAGE_LIMIT = 3_000_000  # pictures are kept inside the page; PineLink passes on up to 4 MB
+# What the computers install, by the name it has there, and where it lies here.
+PARTS = {f"pinelink/{name}": f"pinelink/{place}{name}" for place, names in {
+    "": ("pinelink_service.py", "pinelink_cli.py", "pinelink.cmd", "local_ble.py", "library_backup.py", "profiler.html"),
+    "windows/": ("PineLinkTray.cs", "install-pinelink.ps1"),
+    "window/": ("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html",
+                "pinespeak-voice.html", "pinespeak-menu.html")}.items() for name in names}
+PARTS |= {name: f"integrations/{name}" for name in ("pinespeak-local-asr.py", "pinespeak-live-input.cs")}
 View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed"]
 
 
@@ -954,6 +961,30 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                 pass  # being replaced right now
             looked["at"] = time.monotonic()
         return {"waiting": looked["waiting"]}
+
+    # What the computers install, as it lies here. Their copy from the shared folder can take minutes.
+    top = Path(__file__).resolve().parents[1]
+    handed = {"sums": {}, "sound": False}
+
+    @app.get(base + "/notebook/parts")
+    def parts_view(whole: bool = False, client=read):
+        """The parts of PineLink, the window and the widget: their sums, or all of them."""
+        try:
+            data = {name: (top / place).read_bytes() for name, place in PARTS.items()}
+            sums = {name: hashlib.sha256(d).hexdigest() for name, d in data.items()}
+            if sums != handed["sums"]:
+                sound = True
+                for name in ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py"):
+                    try:
+                        compile(data[name], name, "exec")
+                    except (SyntaxError, ValueError):
+                        sound = False
+                handed.update(sums=sums, sound=sound)
+        except OSError:
+            raise HTTPException(503, "The parts are being replaced")
+        if not handed["sound"]:
+            raise HTTPException(503, "The parts are being replaced")
+        return {"parts": sums, **({"data": {n: base64.b64encode(d).decode("ascii") for n, d in data.items()}} if whole else {})}
 
     @app.get(base + "/notebook/casual")
     async def casual_view(client=read):

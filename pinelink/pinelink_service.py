@@ -3075,7 +3075,7 @@ class PineLinkService:
             try:
                 if now["watch"] is None and (self.script_dir / "install-pinelink.ps1").is_file():  # an installed copy, not the project
                     import pinelink_cli
-                    now["watch"] = pinelink_cli.Waiting(self.script_dir, pinelink_cli.share_dir())
+                    now["watch"] = pinelink_cli.Waiting(self.script_dir, pinelink_cli.share_dir(), lambda: self.spark.get("/notebook/parts", timeout=6.0))
                 now["parts"] = now["watch"].look() if now["watch"] else 0
                 status, spark = self.spark.get("/notebook/update", timeout=6.0)
                 now["spark"] = status == 200 and spark.get("waiting") is True
