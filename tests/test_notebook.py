@@ -948,3 +948,13 @@ def test_programs_keep_their_icon_under_the_name_entries_show(config):
         assert add("y", base64.b64encode(bytes(60)).decode()).status_code == 422
         items = c.get(url, headers=auth("write-test-token")).json()["items"]
         assert items["Visual Studio Code"] == items["pink"] == icon and len(items) == 3
+
+
+def test_no_function_of_the_window_replaces_another():
+    """The browser takes the last of two functions with one name and says nothing."""
+    import re
+    from collections import Counter
+    from pathlib import Path
+    page = (Path(__file__).parents[1] / "pinespeak/static/notebook.html").read_text(encoding="utf-8")
+    names = Counter(re.findall(r"^(?:async )?function (\w+)", page, re.M))
+    assert len(names) > 100 and [n for n, many in names.items() if many > 1] == []

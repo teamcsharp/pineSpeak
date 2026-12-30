@@ -19,6 +19,7 @@ from .worker import Worker,DeviceUnavailable,DeviceDeleteError
 from .live_link import LiveLink,LiveError
 from .watch import WatchMode
 from .plans import Plans
+from .rewrite import Rewriter
 from .titles import Titles
 from .button_link import ButtonLink
 from .nabu_dictation import ExternalDictationRouter
@@ -313,7 +314,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
                      gadgets,device,buttons,screen,watch,nabu.dictate_to_page,config.data_dir/"board",
                      lambda req:ink.read(config.ollama_url,config.title_model,req),plans,
-                     (config.pinecam_url,config.pinecam_status_dir))
+                     (config.pinecam_url,config.pinecam_status_dir),Rewriter(plans,config.vllm_url))
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 

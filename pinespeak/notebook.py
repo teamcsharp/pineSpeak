@@ -18,7 +18,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, camera, clips, commands, devices, learning, product_icons, references
+from . import archive, board, camera, clips, commands, devices, learning, product_icons, references, rewrite
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -44,6 +44,32 @@ class MakePlan(BaseModel):
     ids: list[Annotated[str, Field(pattern=archive.ID)]] = Field(min_length=1, max_length=2000)
     kind: Literal["document", "plan", "questions", "clean"]
     answers: list[PlanAnswer] = Field(default=[], max_length=20)
+
+
+class Template(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int | None = None
+    name: str = Field(min_length=1, max_length=60)
+    rules: str = Field(min_length=1, max_length=4000)
+    model: str = Field(default="", max_length=160)
+
+
+class Templates(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[Template] = Field(min_length=1, max_length=60)
+
+
+class Rewrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template: int
+    text: str | None = Field(default=None, max_length=100_000)  # only these words of the page
+
+
+class Variant(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int | None = None  # show this one, or keep a new one:
+    name: str = Field(default="", max_length=80)
+    page: str | None = Field(default=None, max_length=8_000_000)
 
 
 class NewPage(BaseModel):
@@ -322,7 +348,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", "")):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", ""), rewriter=None):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -1143,7 +1169,46 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     @app.get(base + "/notebook/pages/{pid}/revisions")
     def revisions(pid: str = RoutePath(pattern=archive.ID), client=read):
         with store.connection() as db:
-            return {"items": archive.revisions(db, pid)}
+            return {"items": archive.revisions(db, pid), "variants": rewrite.variants(db, pid)}
+
+    @app.get(base + "/notebook/templates")
+    async def template_list(models: bool = False, client=read):
+        """The templates, and on request the models that can be chosen for them, which takes a moment."""
+        found = await rewriter.models() if models else []
+        with store.connection() as db:
+            return {"items": rewrite.templates(db), "models": found, "default": plans.model}
+
+    @app.post(base + "/notebook/templates")
+    def template_save(req: Templates, client=write):
+        with store.connection() as db:
+            try:
+                rewrite.put_templates(db, [i.model_dump() for i in req.items])
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            return {"items": rewrite.templates(db)}
+
+    @app.post(base + "/notebook/pages/{pid}/rewrite")
+    async def rewrite_page(req: Rewrite, pid: str = RoutePath(pattern=archive.ID), client=write):
+        """Write the page, or the given words of it, again after a template. Its state is under /notebook/plans."""
+        try:
+            return rewriter.start(pid, req.template, req.text)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post(base + "/notebook/pages/{pid}/variants")
+    def variant(req: Variant, pid: str = RoutePath(pattern=archive.ID), client=write):
+        """Show a variant of the page, or keep and show a new one."""
+        with store.connection() as db:
+            try:
+                if req.id is not None:
+                    return rewrite.show(db, pid, req.id)
+                if not req.name.strip() or req.page is None:
+                    raise HTTPException(422, "A variant needs a name and a page")
+                return rewrite.add(db, pid, req.name.strip(), req.page)
+            except KeyError:
+                raise HTTPException(404, "That variant is gone")
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
 
     @app.get(base + "/commands")
     def command_list(client=read):

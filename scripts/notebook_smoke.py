@@ -1,4 +1,5 @@
 """Drive the notebook window in a real browser against a temporary library. Usage: notebook_smoke.py [screenshot.png]"""
+import io
 import os
 import math
 import base64
@@ -667,6 +668,7 @@ def rebuild(page, shots):
     assert page.evaluate("window.old")
     page.unroute("**/local/rebuild")
     # When the window cannot be fetched, the one that is open stays. An older PineLink renews only the window.
+    page.route("**/local/rebuild", lambda r: r.fulfill(status=404, json={"detail": "Not found"}))
     page.route("**/notebook", lambda r: r.fulfill(status=502, body="no"))
     page.evaluate("window.old = true")
     page.keyboard.press("F5")
@@ -1462,7 +1464,7 @@ def quick_board(browser, port, root, shots, problems):
     import types
     copied = []
     link.pinelink_data_dir = lambda: root / "pc"
-    service = types.SimpleNamespace(spark=link.SparkClient(f"http://127.0.0.1:{port}", "t" * 20, "/api/v1/pinespeak"), config={}, library_backup=None, capture_mute_request=lambda body: {"ok": True, "enabled": True, "microphone": True, "supported": True},
+    service = types.SimpleNamespace(spark=link.SparkClient(f"http://127.0.0.1:{port}", "t" * 20, "/api/v1/pinespeak"), config={}, library_backup=None, asr=types.SimpleNamespace(ready=False, loading=False, model="", provider="", execution_providers=[], ms_per_audio_sec=0, error="", snapshot=dict, discover_all=list), capture_mute_request=lambda body: {"ok": True, "enabled": True, "microphone": True, "supported": True},
                                     _files_to_clipboard=lambda paths: copied.append(paths) or True,
                                     _safe_part=link.PineLinkService._safe_part, _long=link.PineLinkService._long)
     for name in ("copy_board_files", "_fetch_board_file"):
@@ -1916,6 +1918,129 @@ def record_a_film(page, context, app, shots):
     until(lambda: page.evaluate("seen.every(t => t.readyState === 'ended')"), "the camera is off")
 
 
+def written_again(page, app, shots):
+    """The robot that writes a page or a selection again, the variants, the eye in the ribbon and the clock that plays."""
+    from pinespeak.plans import Plans
+    asked, answers = [], []
+
+    async def ask(self, client, job, rules, text, shape, room, model=None):
+        import asyncio
+        asked.append({"rules": rules, "text": text, "model": model})
+        await asyncio.sleep(2.2)
+        return {"blocks": answers.pop(0)}
+    Plans.ask = ask
+    page.set_viewport_size({"width": 1630, "height": 900})
+    page.locator("#rows .row", has_text="DocBox").first.click()
+    body, robot, choose = page.locator("#doc .body"), page.locator("#remake button").first, page.locator("#remake button").nth(1)
+    until(lambda: "faster" in body.inner_text(), "the page")
+    spoken, faint = body.inner_text().strip(), lambda: float(page.locator("#remake").evaluate("n => getComputedStyle(n).opacity"))
+    box = page.locator("#page").bounding_box()
+    page.mouse.move(box["x"] + 300, box["y"] + 400)
+    until(lambda: faint() == 0, "not there")
+    page.mouse.move(box["x"] + box["width"] - 90, box["y"] + 40)
+    until(lambda: .55 < faint() < .65, "faint near the corner")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-robot.png"))
+    # The whole page, with the first template.
+    answers.append([{"kind": "heading", "text": "DocBox menu", "items": []}, {"kind": "paragraph", "text": "The menu shall open without delay.", "items": []}])
+    robot.click()
+    until(lambda: "this page as Professional" in page.locator(".planning").inner_text() and body.get_attribute("contenteditable") == "false", "it tells what it does")
+    idle = lambda: page.locator(".planning").count() == 0 and body.get_attribute("contenteditable") == "true"
+    until(lambda: "without delay" in body.inner_text() and idle(), "written again")
+    assert asked[0]["text"] == spoken and "business English" in asked[0]["rules"] and body.get_attribute("contenteditable") == "true" and page.locator(".planning").count() == 0
+    # Another one from the list, then back and forth between them.
+    answers.append([{"kind": "bullets", "text": "", "items": ["Opens at once", "No waiting"]}])
+    choose.click()
+    if shots:
+        page.wait_for_timeout(200)
+        page.screenshot(path=shots[0].replace(".png", "-choose.png"))
+    page.locator("#menu button", has_text="Presentation").click()
+    until(lambda: body.locator("li").count() == 2 and idle(), "as a presentation")
+    assert asked[1]["text"] == spoken
+    past = page.locator("#doc .do.past")
+    past.click()
+    names = page.locator("#pop button[aria-pressed]")
+    until(lambda: names.count() == 3, "the variants")
+    assert [n.strip() for n in names.all_inner_texts()] == ["As spoken", "Professional", "Presentation"] and names.nth(2).get_attribute("aria-pressed") == "true"
+    edge = page.locator("#pop").bounding_box()
+    assert edge["x"] + edge["width"] < 1630 and page.locator("#doc .wcount").first.get_attribute("title").startswith("8 words spoken") and page.locator("#doc .title").input_value().startswith("Fix the DocBox"), edge
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-variants.png"))
+    names.nth(0).click()
+    until(lambda: body.inner_text().strip() == spoken, "as spoken")
+    # Only the selected words, in the middle of a sentence.
+    answers.append([{"kind": "paragraph", "text": "the DocBox menu <quickly>", "items": []}])
+    page.evaluate("""() => { const w = document.createTreeWalker(document.querySelector('#doc .body'), 4), n = w.nextNode(), at = n.data.indexOf('the DocBox menu'); getSelection().setBaseAndExtent(n, at, n, at + 15); }""")
+    page.mouse.move(box["x"] + box["width"] - 60, box["y"] + 20)
+    robot.click()
+    until(lambda: "the DocBox menu <quickly> so it opens" in body.inner_text() and idle(), "the part")
+    assert asked[2]["text"] == "the DocBox menu" and "bullet" in asked[2]["rules"]
+    # Several paragraphs take the place of the words between what stays.
+    answers.append([{"kind": "heading", "text": "New", "items": []}, {"kind": "paragraph", "text": "Middle.", "items": []}])
+    page.evaluate("""() => { const w = document.createTreeWalker(document.querySelector('#doc .body'), 4), n = w.nextNode(), at = n.data.indexOf(' so it'); getSelection().setBaseAndExtent(n, at, n, at + 6); }""")
+    robot.click()
+    until(lambda: body.locator("h2").count() == 1 and idle(), "several")
+    lines = [x.strip() for x in body.inner_text().split("\n") if x.strip()]
+    assert lines == ["Fix the DocBox menu <quickly>", "New", "Middle.", "opens faster."], lines
+    # The table of templates.
+    choose.click()
+    page.locator("#menu button", has_text="Edit Templates").click()
+    lines = page.locator(".temps tbody tr")
+    until(lambda: lines.count() == 7, "the table")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-table.png"))
+    page.locator("#dialog button", has_text="Add a template").click()
+    lines.nth(7).locator("input").fill("Pirate")
+    page.locator("#dialog .primary").click()
+    until(lambda: "needs a name and its instructions" in page.locator("#say").inner_text(), "both are needed")
+    lines.nth(7).locator("textarea").fill("Arr.")
+    lines.nth(7).locator("button[title='Move up']").click()
+    lines.nth(0).locator("button[title='Delete this template']").click()
+    page.locator("#dialog .primary").click()
+    until(lambda: page.locator("#dialog").is_hidden(), "saved")
+    choose.click()
+    until(lambda: page.locator("#menu button", has_text="Pirate").count() == 1, "in the list")
+    assert page.locator("#menu button", has_text="Professional").count() == 0
+    page.keyboard.press("Escape")
+    # The eye: on every tab at the same place, above the arrow, and for every page.
+    places = set()
+    for name in page.locator("#tabs .tab").all_inner_texts():
+        if name.strip() == "File":
+            continue
+        page.locator("#tabs .tab", has_text=name.strip()).first.click()
+        eye, arrow = page.locator("#ribbon .eye").bounding_box(), page.locator("#ribbon .fold:not(.eye)").bounding_box()
+        assert abs(eye["x"] + eye["width"] / 2 - arrow["x"] - arrow["width"] / 2) < 1 and eye["y"] + eye["height"] < arrow["y"], (name, eye, arrow)
+        places.add((round(eye["x"]), round(eye["y"])))
+    assert len(places) == 1, places
+    page.locator("#tabs .tab", has_text="Home").click()
+    for row in (0, 2):
+        page.locator("#ribbon .eye").click()
+        page.locator("#rows .row").nth(row).click()
+        page.wait_for_timeout(200)
+        seen = page.evaluate("() => ['meta', 'refs'].map(c => { const s = document.querySelector('#doc .sec'), n = s.querySelector('.' + c) || (c === 'refs' && s.appendChild(Object.assign(document.createElement('div'), {className: c}))); return getComputedStyle(n).display !== 'none'; })")
+        assert not any(seen) if not row else seen[0], seen
+        if shots and not row:
+            page.wait_for_timeout(2500)
+            page.screenshot(path=shots[0].replace(".png", "-bare.png"))
+    # The number of words plays the recording, and the clock moves with it.
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(b"".join(int(14000 * math.sin(n * n / 90000)).to_bytes(2, "little", signed=True) for n in range(16000 * 6)))
+    page.route("**/audio", lambda r: r.fulfill(body=sound.getvalue(), content_type="audio/wav"))
+    page.evaluate("() => { const i = items.get(order[0]); i.audio = true; i.seconds = 6; redrawPage(i); }")
+    number = page.locator("#doc .when .plays")
+    until(lambda: number.count() == 1, "the number of words")
+    page.wait_for_timeout(300)
+    number.click()
+    until(lambda: page.locator(".cols.playing").count() == 1 and page.evaluate("!player.paused"), "it plays")
+    until(lambda: page.evaluate("[...document.querySelectorAll('#doc .when .clock .dg')].some(n => parseFloat((n.style.scale || '1 1').split(' ')[1]) > 1.08)"), "the clock moves")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-beat.png"))
+    number.click()
+    until(lambda: page.locator(".cols.playing").count() == 0 and page.evaluate("[...document.querySelectorAll('#doc .when *')].every(n => !n.style.scale)"), "closed and at rest")
+
+
 SHOTS = [a for a in sys.argv[1:] if a.endswith(".png")]
 
 
@@ -1998,6 +2123,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook timeline passed")
+                return
+            if "--rewrite" in sys.argv:
+                written_again(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook rewriting passed")
                 return
             if "--transition" in sys.argv:
                 transitions(page, app, shots)

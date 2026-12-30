@@ -17,6 +17,8 @@ class Config:
     title_model: str = "gemma4:e2b"
     # Makes a plan or one document out of several entries. An empty model turns that off.
     plan_model: str = "gemma4:e4b-it-qat"
+    # A vLLM server whose models can be chosen for the notebook's templates, such as http://10.0.0.2:8000. Empty: none.
+    vllm_url: str = ""
     # Decides whether a computer asking for its PineLink key is signed in to Pine Box.
     pinebox_url: str = "http://127.0.0.1:8096"
     public_url: str = "http://10.89.1.246:8179"

@@ -147,16 +147,16 @@ class Plans:
         if not self.model:
             raise ValueError("No model is set for this on Spark")
         notes = self.notes(ids[:1] if kind == "clean" else ids)
+        steps = (len(parts(notes)) if sum(len(n["text"]) for n in notes) > AT_ONCE else 0) + 1
+        return self.begin({"kind": kind, "of": steps, "page": ids[0] if kind == "clean" else None}, self.clean if kind == "clean" else self.run, notes, list(answers))
+
+    def begin(self, about, work, *given):
         for old in list(self.jobs)[:max(0, len(self.jobs) - self.KEEP)]:
             if old not in self.tasks:
                 del self.jobs[old]
-        job = {"id": uuid.uuid4().hex, "kind": kind, "state": "waiting", "done": 0, "of": (len(parts(notes)) if sum(len(n["text"]) for n in notes) > AT_ONCE else 0) + 1, "words": 0, "page": None, "questions": None, "error": None}
+        job = {"id": uuid.uuid4().hex, "state": "waiting", "done": 0, "of": 1, "words": 0, "page": None, "questions": None, "error": None, **about}
         self.jobs[job["id"]] = job
-        if kind == "clean":
-            job["page"], work = ids[0], self.clean
-        else:
-            work = self.run
-        task = self.tasks[job["id"]] = asyncio.get_running_loop().create_task(self.guarded(work, job, notes, list(answers)))
+        task = self.tasks[job["id"]] = asyncio.get_running_loop().create_task(self.guarded(work, job, *given))
         task.add_done_callback(lambda _: self.tasks.pop(job["id"], None))
         return job
 
@@ -166,11 +166,11 @@ class Plans:
             self.jobs[jid]["state"] = "stopped"
         return self.jobs[jid]
 
-    async def ask(self, client, job, rules, text, shape, room):
+    async def ask(self, client, job, rules, text, shape, room, model=None):
         said = []
         rules += " Names the speaker uses, which are often heard wrong: " + ", ".join(p["name"] for p in archive.projects()) + "."
         async with client.stream("POST", "/api/chat", json={
-            "model": self.model, "stream": True, "think": False, "format": shape, "keep_alive": "2m",
+            "model": model or self.model, "stream": True, "think": False, "format": shape, "keep_alive": "2m",
             "options": {"temperature": 0.2, "num_predict": room, "num_ctx": 32768},
             "messages": [{"role": "system", "content": rules}, {"role": "user", "content": text}]}) as answer:
             answer.raise_for_status()
@@ -261,10 +261,10 @@ class Plans:
                 archive.update(db, pid, {"page": "".join(out) + now[at:]}, "clean up")
         return changed
 
-    async def guarded(self, work, job, notes, answers):
+    async def guarded(self, work, job, *given):
         try:
             async with self.turn, httpx.AsyncClient(base_url=self.url, timeout=httpx.Timeout(600, connect=5), trust_env=False) as client:
-                await work(client, job, notes, answers)
+                await work(client, job, *given)
                 job["done"], job["state"] = job["of"], "done"
         except asyncio.CancelledError:
             job["state"] = "stopped"

@@ -10,6 +10,10 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 The widget's list goes back to the very first entry as it is scrolled, and icons at its top show only one category, program, product or project.
 
+A robot in the corner of a page writes it, or the selected words, again with the local model after a template of yours. The words as spoken stay, and the clock button switches between the results.
+
+An eye in the ribbon hides the details and references on every page. A click on the number of words plays the recording, and the clock moves with the sound. Playing no longer overwrites the time on the clock.
+
 Two new sounds can replace your voice: Ambient chorus (lo-fi) and HiChord.
 
 The sound that replaces your voice reaches every program: while one is chosen, the virtual microphone is Windows' own microphone. The one you had comes back when it is switched off.

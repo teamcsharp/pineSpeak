@@ -184,6 +184,8 @@ def clip_time(session_id):
 
 def initialize(db, history_query):
     db.executescript(SCHEMA + board.SCHEMA + references.SCHEMA)
+    from . import rewrite
+    db.executescript(rewrite.SCHEMA)
     have = {r["name"] for r in db.execute("PRAGMA table_info(prompts)")}
     for name, kind in _ADDED.items():
         if name not in have:
@@ -637,7 +639,7 @@ def delete(db, pid):
         return False
     now = time.time()
     db.execute("UPDATE prompts SET parent=?,updated_at=? WHERE parent=?", (row["parent"], now, pid))
-    for table in ("prompt_revisions", "prompt_book_pages", "command_runs"):
+    for table in ("prompt_revisions", "prompt_variants", "prompt_book_pages", "command_runs"):
         db.execute(f"DELETE FROM {table} WHERE prompt_id=?", (pid,))
     references.forget_page(db, pid)
     db.execute("DELETE FROM prompts WHERE id=?", (pid,))
