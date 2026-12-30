@@ -349,8 +349,9 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
         args.append(name.casefold())
         if part == "project":  # and what was said about it elsewhere
             for pid in [p["id"] for p in projects() if name and p["id"] == product_id(name)]:
-                clause = "(" + clause + " OR EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?))"
-                args.append(pid)
+                clause = ("(" + clause + " OR EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?) OR (projects_set=0 AND "
+                          f"EXISTS(SELECT 1 FROM json_each(coalesce({went('product')},'[]')) WHERE value=?)))")
+                args += [pid, pid]
         clauses.append(clause)
     for word in _WENT.sub(" ", q).split():
         term = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"

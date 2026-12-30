@@ -1196,7 +1196,8 @@ def reminders_and_clipboard(page, app, shots):
     heads = lambda: page.locator("#rows .group .t").all_inner_texts()
     until(lambda: heads() == ["Overdue", "Tomorrow", "No time set"], "reminders by time")
     assert page.locator("#rows .row.late").count() == 1 and page.locator("#rows .row .sys[title=Reminder]").count() == 3
-    assert "3:00" in page.locator("#rows .row", has_text="filament").locator(".n").inner_text()
+    due = page.locator("#rows .row", has_text="filament").locator(".n").inner_text()
+    assert "3:00" in due, due
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-remind.png"))
     # A reminder is a to-do list. Ticking a box is kept.
@@ -1237,6 +1238,51 @@ def reminders_and_clipboard(page, app, shots):
         page.screenshot(path=shots[0].replace(".png", "-where.png"))
     page.locator("#unfind").click()
     until(lambda: page.locator("#rows .row").count() == everything and page.locator("#unfind").is_hidden(), "the whole list")
+    # The icons do the same: of the program, of the product in the line above, and of ideas, under the clock as well.
+    page.locator("#doc .whereto button.face").click()
+    until(lambda: page.locator("#asked").inner_text() == "In Antigravity", "what the program's icon lists")
+    page.locator("#unfind").click()
+    oven = page.evaluate("order[0]")
+    was = page.evaluate("view")
+    page.evaluate("id => save(id, {projects: ['imageboard'], idea: true}, true)", oven)
+    until(lambda: page.locator("#doc .meta .by-icon").count() >= 2, "the icons in the line")
+    page.locator("#doc .meta .by-icon[aria-label*=ImageBoard]").click()
+    until(lambda: page.locator("#asked").inner_text() == "In ImageBoard" and page.locator("#rows .row").count() == 1, "what belongs to the product")
+    page.locator("#unfind").click()
+    page.locator("#doc .meta .by-icon[aria-label*=ideas]").click()
+    until(lambda: page.evaluate("view") == "ideas", "the ideas")
+    page.evaluate("v => listView(v)", was)
+    until(lambda: page.locator("#doc .when .opens").count() >= 2, "the icons under the clock")
+    page.wait_for_timeout(4500)
+    page.locator("#doc .when .opens[title*=ImageBoard]").click()
+    until(lambda: page.locator("#asked").inner_text() == "In ImageBoard", "the same under the clock")
+    page.locator("#unfind").click()
+    # The two F buttons: fonts and sizes of every page, and of this one.
+    look = lambda: page.evaluate("[...document.querySelectorAll('#doc .title, #doc .sec>.body')].map(n => [getComputedStyle(n).fontSize, getComputedStyle(n).fontFamily.split(',')[0].replaceAll('\"', '')])")
+    assert look() == [["42px", "Segoe UI"], ["15px", "Segoe UI"]], look()
+    page.locator("#letters").click()
+    page.locator(".letterline").nth(1).locator("input[type=number]").fill("20")
+    page.locator(".letterline").nth(0).locator("button").click()
+    page.locator("#pop .search").fill("Georgia")
+    page.locator("#pop .row[data-font=Georgia]").click()
+    until(lambda: look() == [["42px", "Georgia"], ["20px", "Segoe UI"]], "every page")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-fonts.png"))
+    page.locator("#dialog .primary").click()
+    page.locator("#doc .head>.letters").click()
+    page.locator(".letterline").nth(0).locator("input[type=number]").fill("64")
+    page.locator("#dialog .primary").click()
+    until(lambda: page.evaluate("api('/notebook/lettering')") == {"all": {"title_font": "Georgia", "body_size": 20}, "pages": {oven: {"title_size": 64}}}, "both kept")
+    assert look() == [["64px", "Georgia"], ["20px", "Segoe UI"]], look()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-font.png"))
+    for button in ("#doc .head>.letters", "#letters"):
+        page.locator(button).click()
+        page.locator("#dialog .form button").first.click()
+        page.locator("#dialog .primary").click()
+    until(lambda: page.evaluate("api('/notebook/lettering')") == {"all": {}, "pages": {}}, "the usual fonts again")
+    assert look() == [["42px", "Segoe UI"], ["15px", "Segoe UI"]], look()
+    page.evaluate("id => save(id, {projects: null, idea: false}, true)", oven)
     # The same for each part of the date and time, and for the icon of the device.
     page.set_viewport_size({"width": 1630, "height": 900})
     until(lambda: page.locator("#doc .said-at").is_visible(), "the date, which a narrow window folds away")

@@ -938,6 +938,32 @@ def test_the_transition_design_is_shared_and_pages_can_differ(config):
         assert c.post(url + "/page", json={"id": "capture:one", "on": None}, headers=writer).json()["pages"] == {}
 
 
+def test_the_fonts_of_titles_and_text_are_shared_and_pages_can_differ(config):
+    share = config.data_dir.parent / "share"
+    share.mkdir()
+    (share / "a.ttf").write_bytes(font("Neon"))
+    config.font_dirs = (share,)
+    app, url, writer = create_app(config, start_worker=False, mount_mcp=False), BASE + "/notebook/lettering", auth("write-test-token")
+    with TestClient(app) as c:
+        assert c.get(url, headers=auth()).json() == {"all": {}, "pages": {}}
+        assert c.post(url, json={"title_font": "Neon"}, headers=auth()).status_code == 403
+        assert c.post(url, json={"title_font": "Neon", "body_size": 18}, headers=writer).json()["all"] == {"title_font": "Neon", "body_size": 18}
+        assert any((config.data_dir / "fonts").glob("*.ttf"))  # kept, for when the font folder is away
+        assert c.post(url, json={"id": "capture:one", "title_size": 60}, headers=writer).json() == {
+            "all": {"title_font": "Neon", "body_size": 18}, "pages": {"capture:one": {"title_size": 60}}}
+        for bad in ({"title_font": 'x"; color:red'}, {"title_size": 5}, {"body_size": 400}, {"extra": 1}, {"id": "../x"}):
+            assert c.post(url, json=bad, headers=writer).status_code == 422, bad
+        assert c.post(url, json={"id": "capture:one"}, headers=writer).json()["pages"] == {}
+        assert c.post(url, json={}, headers=writer).json() == {"all": {}, "pages": {}}
+
+
+def test_the_pendant_can_speak_into_the_open_page(config):
+    with TestClient(create_app(config, start_worker=False, mount_mcp=False)) as c:
+        for on in (True, False):
+            r = c.post(BASE + "/notebook/dictating", json={"on": on, "speakers": False, "pendant": True}, headers=auth("write-test-token"))
+            assert r.status_code == 200 and r.json() == {"on": on}
+
+
 def test_programs_keep_their_icon_under_the_name_entries_show(config):
     app, url = create_app(config, start_worker=False, mount_mcp=False), BASE + "/notebook/programs"
     icon = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(40)).decode()

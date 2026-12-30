@@ -166,6 +166,16 @@ class TransitionPage(BaseModel):
     on: bool | None
 
 
+class Lettering(BaseModel):
+    """The fonts of titles and text, and their sizes in pixels: of every page, or of the one named. What is left out is not changed from the usual."""
+    model_config = ConfigDict(extra="forbid")
+    id: str | None = Field(default=None, pattern=archive.ID)
+    title_font: FontName | None = None
+    title_size: int | None = Field(default=None, ge=12, le=160)
+    body_font: FontName | None = None
+    body_size: int | None = Field(default=None, ge=8, le=72)
+
+
 class PageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: str | None = Field(default=None, max_length=_PAGE_LIMIT)
@@ -802,6 +812,31 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             keep(db, "page_transition_pages", dict(list(pages.items())[-5000:]))
             return transition_now(db)
 
+    def lettering_now(db):
+        return {"all": kept(db, "page_lettering", {}), "pages": kept(db, "page_lettering_pages", {})}
+
+    @app.get(base + "/notebook/lettering")
+    def lettering(client=read):
+        """The fonts of every page, the same on every computer, and the pages with their own."""
+        with store.connection() as db:
+            return lettering_now(db)
+
+    @app.post(base + "/notebook/lettering")
+    def lettering_change(req: Lettering, client=write):
+        fonts.pack("".join(f'<p style="font-family:{name}">' for name in (req.title_font, req.body_font) if name))
+        own = req.model_dump(exclude_none=True, exclude={"id"})
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if req.id is None:
+                keep(db, "page_lettering", own)
+            else:
+                pages = kept(db, "page_lettering_pages", {})
+                pages.pop(req.id, None)
+                if own:
+                    pages[req.id] = own
+                keep(db, "page_lettering_pages", dict(list(pages.items())[-5000:]))
+            return lettering_now(db)
+
     @app.get(base + "/notebook/board/matching")
     def matching(client=read):
         with store.connection() as db:
@@ -1129,7 +1164,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     def dictating(req: Dictating, client=write):
         dictate_to_page(req.on and req.speakers)
         if req.pendant:
-            speech.dictating(req.on)
+            buttons.casual.dictating(req.on)
         return {"on": req.on}
 
     @app.get(base + "/notebook/pages/{pid}/said")
