@@ -170,6 +170,20 @@ namespace PineLinkTrayApp
         [DllImport("user32.dll")]
         private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr window, int index);
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+        // PineSpeak's own program keeps the window's place itself. Nothing here may move it or give it another size.
+        internal static bool IsOwn(IntPtr window)
+        {
+            uint id;
+            GetWindowThreadProcessId(window, out id);
+            try { using (var p = Process.GetProcessById((int)id)) return p.ProcessName.Equals("PineSpeak", StringComparison.OrdinalIgnoreCase); }
+            catch { return true; }  // gone or unknown: leave it alone
+        }
+
         private static readonly object Gate = new object();
         private static IntPtr _known = IntPtr.Zero;
         private static string _saved;
@@ -185,6 +199,7 @@ namespace PineLinkTrayApp
                     || !IsTitle(text.ToString())) return true;
                 NativeMethods.GetClassName(hWnd, text, 64);
                 if (!text.ToString().StartsWith("Chrome_WidgetWin")) return true;
+                if ((GetWindowLong(hWnd, -16) & 0x00040000) == 0) return true;  // no frame to size it by: a list or note of the widget
                 found = hWnd;
                 return false;
             }, IntPtr.Zero);
@@ -201,6 +216,7 @@ namespace PineLinkTrayApp
                 bool first = !_started;
                 _started = true;
                 if (window == IntPtr.Zero) { _known = IntPtr.Zero; return; }
+                if (IsOwn(window)) { _known = window; return; }
                 if (window != _known)
                 {
                     _known = window;

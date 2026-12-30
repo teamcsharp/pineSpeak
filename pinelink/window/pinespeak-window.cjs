@@ -55,6 +55,14 @@ function place() {  // kept by PineLink's icon, in real pixels
     return on ? {box, full: n[4] === 1} : null;
   } catch { return null; }
 }
+// Only this program decides where PineNote is and how large: as the person left it. Kept while it is moved, and before it closes.
+let placing = null;
+function keepPlace() {
+  clearTimeout(placing); placing = null;
+  const w = notebook; if (!w || w.isDestroyed() || !w.isVisible() || w.isMinimized() || w.isFullScreen()) return;
+  const full = w.isMaximized(), b = screen.dipToScreenRect(null, full ? w.getNormalBounds() : w.getBounds()), file = path.join(HOME, 'notebook-window.txt');  // set side by side counts as it is, not as it was before
+  try { fs.writeFileSync(file + '.new', [b.x, b.y, b.x + b.width, b.y + b.height, full ? 1 : 0].join(' ')); fs.renameSync(file + '.new', file); } catch (e) { console.warn(e.message); }
+}
 const ours = url => { try { return new URL(url).origin === new URL(SITE).origin; } catch { return false; } };
 const outside = url => { if (/^(https?|mailto):/i.test(url)) void shell.openExternal(url); };
 const icon = () => { const f = path.join(HOME, 'pine.ico'); return fs.existsSync(f) ? nativeImage.createFromPath(f) : undefined; };
@@ -81,7 +89,9 @@ function openNotebook() {
     else if (p.selectionText) items.push({role: 'copy', label: 'Copy'});
     if (items.length) Menu.buildFromTemplate(items).popup({window: w});
   });
-  w.on('closed', () => { notebook = null; leave(); });
+  for (const moved of ['resize', 'move', 'maximize', 'unmaximize']) w.on(moved, () => { clearTimeout(placing); placing = setTimeout(keepPlace, 400); });
+  w.on('close', keepPlace);
+  w.on('closed', () => { clearTimeout(placing); notebook = null; leave(); });
   void w.loadURL(SITE + '/notebook').catch(() => {});
 }
 
@@ -375,6 +385,7 @@ function makePanel() {
   if (panel || !fs.existsSync(LIST)) return;
   const w = panel = new BrowserWindow({...box, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
     title: 'PineNote entries', icon: icon(), backgroundColor: '#00000000', webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
+  w.on('page-title-updated', e => e.preventDefault());  // never PineNote's title: it is found by that
   w.setAlwaysOnTop(true, 'pop-up-menu');
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
@@ -403,6 +414,7 @@ function makeCard() {
   const w = card = new BrowserWindow({...cardPlace([480, 300]).box, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true,
     title: 'PineNote entry', icon: icon(), backgroundColor: '#00000000', webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false}});
   cardReady = false; cardAt = null; cardSince = Date.now();
+  w.on('page-title-updated', e => e.preventDefault());  // never PineNote's title: it is found by that
   w.setAlwaysOnTop(true, 'pop-up-menu');
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
@@ -638,9 +650,8 @@ ipcMain.on('window:back', e => { e.returnValue = from(e, notebook) ? back : null
 ipcMain.handle('window:restart', (e, kept) => {
   if (!from(e, notebook)) return false;
   // The new window opens where this one is, as big as this one.
-  const b = screen.dipToScreenRect(null, notebook.getNormalBounds());
+  keepPlace();
   try {
-    fs.writeFileSync(path.join(HOME, 'notebook-window.txt'), [b.x, b.y, b.x + b.width, b.y + b.height, notebook.isMaximized() ? 1 : 0].join(' '));
     fs.writeFileSync(BACK, JSON.stringify({at: Date.now(), kept}));
   } catch (x) { console.warn(x.message); return false; }
   setImmediate(() => restart(['--notebook']));
