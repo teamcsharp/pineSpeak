@@ -617,12 +617,20 @@ class Store:
         entry = self.get_history(history_id)
         return {"id": history_id, "tags": entry["tags"] if entry else cleaned, "saved_tags": saved}
 
-    def list_history(self, limit=100, offset=0, q=""):
-        where, args = "", []
+    def list_history(self, limit=100, offset=0, q="", include_commands=False):
+        clauses, args = [], []
+        if not include_commands:
+            # Radio commands live under Commands (command_runs), not general prompt history.
+            clauses.append(
+                "NOT EXISTS(SELECT 1 FROM command_runs r "
+                "WHERE r.prompt_id=history.id AND r.state!='late' "
+                "AND r.target IN ('radio','djs','manager','callin','repair'))"
+            )
         if q:
             term = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            where = " WHERE (coalesce(text,'') LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')"
+            clauses.append("(coalesce(text,'') LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')")
             args = [term, term]
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         query = "WITH history AS (" + self.history_query() + ") "
         with self.connection() as db:
             # A read transaction keeps the count and page on the same snapshot.

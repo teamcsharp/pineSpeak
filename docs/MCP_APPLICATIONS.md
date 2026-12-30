@@ -127,6 +127,18 @@ Audio remains available through authenticated HTTP streaming, without large blob
 inside MCP responses. Session deliveries remain explicit drafts that the receiving
 app acknowledges after accepting them.
 
+## Voice and radio commands via MCP
+
+Applications with an MCP client can also inspect and invoke PineSpeak's voice and Pine Box FM radio commands:
+
+- `pinespeak_list_voice_commands` and `pinespeak_list_command_targets` (read): inspect configured spoken commands, target readiness, and supported radio kinds (`topic`, `manager`, `song`, `callin`).
+- `pinespeak_preview_voice_command` (read): dry-run what command and target a spoken phrase would trigger.
+- `pinespeak_send_radio_command` (write): explicitly send a typed radio command (`topic`, `manager`, `song`, or `callin`) to Pine Box FM, optionally passing `recording_id` to attach the trimmed audio clip for `manager` or `callin`.
+- `pinespeak_run_voice_command` (write): explicitly run any enabled voice command by phrase (for example `"add topic ..."`, `"from the manager's office ..."`, `"play song ..."`, or `"call in ..."`).
+- `pinespeak_list_command_runs` (read) and `pinespeak_retry_command_run` (write): inspect recent command outcomes and retry failed or late runs.
+
+Radio commands are kept under Commands (`view="commands"` and `command_runs`) with radio-icon notifications and are excluded from ordinary prompt history (`pinespeak_list_history` and Notebook `all` / `requests` views).
+
 ## Reuse earlier captured text
 
 Use `pinespeak_list_history` with optional `query`, `limit`, and `offset` to browse retained Clip, Live link and quick clipboard transcripts. Use `pinespeak_get_history_entry` with the returned namespaced `history_id` for the full current text. Both are read-only and use the caller's read credential; they do not copy, type or submit anything. Quick captures marked partial contain finalized words from an incomplete capture.

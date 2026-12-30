@@ -124,6 +124,51 @@ def build_mcp(config,stdio_token=None):
         return await call(ctx,"GET","/commands")
 
     @server.tool(annotations=READ)
+    async def pinespeak_list_command_targets(ctx:Context)->dict:
+        """List configured command targets (Pine Box radio, MCP targets, built-ins), their readiness, and supported radio kinds (topic, manager, song, callin)."""
+        return await call(ctx,"GET","/commands/targets")
+
+    @server.tool(annotations=READ)
+    async def pinespeak_preview_voice_command(text:Annotated[str,Field(min_length=1,max_length=4000)],ctx:Context)->dict:
+        """Preview which PineSpeak voice command and target a spoken phrase would trigger without sending anything."""
+        return await call(ctx,"POST","/commands/preview",{"text":text})
+
+    @server.tool(annotations=CHANGE)
+    async def pinespeak_send_radio_command(
+        kind:Literal["topic","manager","song","callin"],
+        text:Annotated[str,Field(min_length=1,max_length=4000)],
+        ctx:Context,
+        recording_id:Annotated[str|None,Field(max_length=90)]=None,
+        wait:bool=True,
+    )->dict:
+        """Explicitly send a radio command to Pine Box FM through PineSpeak (topic, manager, song, or callin). Optionally pass recording_id to attach the trimmed pendant audio for manager or callin. Kept under Commands with radio notifications, never prompt history. Requires write."""
+        body={"kind":kind,"text":text,"source":"mcp","wait":wait}
+        if recording_id:
+            body["recording_id"]=recording_id
+        return await call(ctx,"POST","/commands/radio",body)
+
+    @server.tool(annotations=CHANGE)
+    async def pinespeak_run_voice_command(
+        text:Annotated[str,Field(min_length=1,max_length=4000)],
+        ctx:Context,
+        recording_id:Annotated[str|None,Field(max_length=90)]=None,
+        wait:bool=True,
+    )->dict:
+        """Explicitly run any enabled PineSpeak voice command by spoken phrase (e.g. 'add topic ...', 'from the manager's office ...', 'play song ...', 'call in ...'). Requires write."""
+        body={"text":text,"source":"mcp","wait":wait}
+        if recording_id:
+            body["recording_id"]=recording_id
+        return await call(ctx,"POST","/commands/run",body)
+
+    @server.tool(annotations=CHANGE)
+    async def pinespeak_retry_command_run(
+        run_id:Annotated[str,Field(min_length=32,max_length=32,pattern=r"^[0-9a-f]{32}$")],
+        ctx:Context,
+    )->dict:
+        """Retry a failed or late PineSpeak voice command run by its 32-character run ID. Requires write."""
+        return await call(ctx,"POST","/commands/runs/"+rid(run_id)+"/again",{})
+
+    @server.tool(annotations=READ)
     async def pinespeak_list_command_runs(ctx:Context,limit:PageLimit=50)->dict:
         """List recent spoken commands with what was sent and the answer."""
         return await call(ctx,"GET","/commands/runs",params={"limit":limit})

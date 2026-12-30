@@ -261,6 +261,23 @@ class VoiceCommand(BaseModel):
     enabled: bool = True
 
 
+class RunCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=4000)
+    recording_id: str | None = Field(default=None, max_length=90)
+    source: Literal["mcp", "pendant", "nabu", "api"] = "mcp"
+    wait: bool = True
+
+
+class RadioCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["topic", "manager", "song", "callin"]
+    text: str = Field(min_length=1, max_length=4000)
+    recording_id: str | None = Field(default=None, max_length=90)
+    source: Literal["mcp", "pendant", "nabu", "api"] = "mcp"
+    wait: bool = True
+
+
 class Correction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     wrong: str = Field(min_length=1, max_length=80)
@@ -1120,6 +1137,27 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         """What these words would do; nothing is sent."""
         found = await center.preview(req.text)
         return {"command": found and found["command"]["name"], "target": found and found["command"]["target"], "sent": found and found["sent"]}
+
+    @app.get(base + "/commands/targets")
+    def command_targets(client=read):
+        """Configured command targets and supported radio voice command kinds."""
+        return {"targets": center.describe(), "radio_kinds": list(commands.RADIO_KINDS)}
+
+    @app.post(base + "/commands/run")
+    async def command_run(req: RunCommand, client=write):
+        """Explicitly run a saved voice command (held under Commands, not prompt history)."""
+        try:
+            return await center.run_now(req.text, recording_id=req.recording_id, source=req.source, wait=req.wait)
+        except commands.CommandError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post(base + "/commands/radio")
+    async def command_radio(req: RadioCommand, client=write):
+        """Explicitly send a radio command (topic, manager, song, callin) to Pine Box Radio."""
+        try:
+            return await center.send_radio(req.kind, req.text, recording_id=req.recording_id, source=req.source, wait=req.wait)
+        except commands.CommandError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get(base + "/commands/runs")
     def command_runs(limit: int = Query(100, ge=1, le=500), client=read):

@@ -30,11 +30,19 @@ CREATE INDEX IF NOT EXISTS command_runs_created ON command_runs(created_at DESC)
 HOURS = 3600
 KEEP_TRYING = 24 * HOURS  # both for words that reach Spark late and for systems that are down
 RETRY = (2, 3, 5, 10, 15, 30)
-TOPICS = ["topic", "add topic", "add a topic", "new topic", "radio topic", "topic for the radio", "add a topic to the radio"]
+TOPICS = ["topic", "add topic", "add a topic", "add to topics", "add to the topic wheel", "add to radio topics",
+          "new topic", "radio topic", "topic for the radio", "add a topic to the radio"]
 # Said to the station: kept under Commands, and left out of the other lists.
 ON_AIR = ("radio", "djs", "manager", "callin", "repair")
 # What the station calls them on its own route for these, see docs/RADIO_COMMANDS.md.
 VOICE = {"radio": "topic", "djs": "song", "manager": "manager", "callin": "callin"}
+# Reverse lookup from radio kind ("topic", "manager", "song", "callin") to (command_id, command_name, target).
+RADIO_KINDS = {
+    "topic": ("radio", "Give the DJs a topic", "radio"),
+    "manager": ("manager", "From the manager", "manager"),
+    "song": ("song", "Play a song", "djs"),
+    "callin": ("callin", "Call in", "callin"),
+}
 # {all} is everything said, {rest} is what followed the trigger.
 STARTERS = (
     dict(id="idea-board", name="Add to idea board", target="ideas", template="{rest}", max_age=0,
@@ -42,8 +50,10 @@ STARTERS = (
     dict(id="radio", name="Give the DJs a topic", target="radio", template="{rest}",
          triggers=["to the radio", "to the radio station", "tell the radio", *TOPICS]),
     dict(id="manager", name="From the manager", target="manager", template="{rest}",
-         triggers=["from the manager", "from the managers office", "this is the manager", "message from the manager", "from the man upstairs"]),
-    dict(id="callin", name="Call in", target="callin", template="{rest}", triggers=["call in", "call into the radio", "call the radio", "call the station"]),
+         triggers=["from the manager", "from the managers office", "managers office", "from the office",
+                   "this is the manager", "message from the manager", "from the man upstairs"]),
+    dict(id="callin", name="Call in", target="callin", template="{rest}",
+         triggers=["call in", "callin", "call-in", "call into the radio", "call the radio", "call the station"]),
     dict(id="song", name="Play a song", target="djs", template="Play {rest}",
          triggers=["play song", "play the song", "play a song", "request song", "song request", "request a song"]),
     dict(id="djs", name="To the DJs", target="djs", template="{rest}",
@@ -120,6 +130,18 @@ def initialize(db):
         # They used to be dropped after 5 minutes (12 hours for topics).
         db.execute("UPDATE voice_commands SET max_age=? WHERE max_age IN (300,43200)", (KEEP_TRYING,))
         db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_wait','1')")
+    if not db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_radio_v2'").fetchone():
+        extras = {
+            "radio": ["add to topics", "add to the topic wheel", "add to radio topics"],
+            "manager": ["managers office", "from the office"],
+            "callin": ["callin", "call-in"],
+        }
+        for cid, more in extras.items():
+            row = db.execute("SELECT triggers FROM voice_commands WHERE id=?", (cid,)).fetchone()
+            if row:
+                merged = list(dict.fromkeys([*json.loads(row["triggers"]), *more]))
+                db.execute("UPDATE voice_commands SET triggers=? WHERE id=?", (json.dumps(merged), cid))
+        db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_radio_v2','1')")
     if db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_seeded'").fetchone():
         return
     _seed(db, STARTERS)
@@ -369,6 +391,71 @@ class CommandCenter:
             self.start(run)
         return run
 
+    def get_run(self, run_id):
+        with self.store.connection() as db:
+            row = db.execute("SELECT * FROM command_runs WHERE id=?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    async def _finish_or_start(self, run, *, wait=True, timeout=30.0):
+        if not wait:
+            self.start(run)
+            return self.get_run(run["id"]) or run
+        task = asyncio.create_task(self.perform(run))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
+        return self.get_run(run["id"]) or run
+
+    async def run_now(self, text, *, recording_id=None, source="mcp", wait=True, timeout=30.0):
+        """Explicitly run a saved voice command (e.g. from MCP or REST) without adding it to prompt history."""
+        found = await self.preview(text)
+        if found is None:
+            raise CommandError("\u201c" + str(text) + "\u201d did not match any enabled voice command")
+        item, now = found["command"], time.time()
+        if item["target"] in KEPT:
+            raise CommandError(f"Command \u201c{item['name']}\u201d files spoken notes locally and cannot be dispatched here")
+        key = "mcp:" + uuid.uuid4().hex[:16]
+        run = {"id": uuid.uuid4().hex, "prompt_id": key, "command_id": item["id"], "command_name": item["name"],
+               "target": item["target"], "sent": found["sent"], "state": "queued", "reply": None,
+               "created_at": now, "updated_at": now}
+        with self.store.connection() as db:
+            db.execute("INSERT INTO command_runs(" + ",".join(run) + ") VALUES(" + ",".join("?" * len(run)) + ")", list(run.values()))
+        run_ctx = {**run, "source": source}
+        if recording_id:
+            rid_val = str(recording_id)
+            run_ctx["audio_prompt_id"] = rid_val if rid_val.startswith("recording:") else "recording:" + rid_val
+        result = await self._finish_or_start(run_ctx, wait=wait, timeout=timeout)
+        return {**result, "icon": "radio" if result.get("target") in ON_AIR else "command"}
+
+    async def send_radio(self, kind, text, *, recording_id=None, source="mcp", wait=True, timeout=30.0):
+        """Explicitly send a typed radio command (topic, manager, song, callin) to Pine Box Radio."""
+        kind = str(kind or "").strip().lower()
+        if kind not in RADIO_KINDS:
+            raise CommandError("Unknown radio command kind: " + kind)
+        clean = " ".join(str(text or "").split()).strip()
+        if not clean:
+            raise CommandError("Say or provide text for the radio command")
+        if not self.ready("pinebox"):
+            raise CommandError("Pine Box is not set up as a command target")
+        cmd_id, cmd_name, target = RADIO_KINDS[kind]
+        sent = ("Play " + clean) if kind == "song" and not re.match(r"^play\b", clean, re.I) else clean
+        now = time.time()
+        key = "mcp:" + uuid.uuid4().hex[:16]
+        run = {"id": uuid.uuid4().hex, "prompt_id": key, "command_id": cmd_id, "command_name": cmd_name,
+               "target": target, "sent": sent, "state": "queued", "reply": None,
+               "created_at": now, "updated_at": now}
+        with self.store.connection() as db:
+            db.execute("INSERT INTO command_runs(" + ",".join(run) + ") VALUES(" + ",".join("?" * len(run)) + ")", list(run.values()))
+        run_ctx = {**run, "source": source}
+        if recording_id:
+            rid_val = str(recording_id)
+            run_ctx["audio_prompt_id"] = rid_val if rid_val.startswith("recording:") else "recording:" + rid_val
+        result = await self._finish_or_start(run_ctx, wait=wait, timeout=timeout)
+        return {**result, "kind": kind, "icon": "radio"}
+
     def held(self, prompt_id):
         """The command these words were claimed by, for the PC's activity pill."""
         with self.store.connection() as db:
@@ -604,17 +691,19 @@ class CommandCenter:
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 return None  # the older routes tell what is wrong
             audio = None
-            if kind in ("manager", "callin") and self.recorded:
+            audio_prompt = run.get("audio_prompt_id") or run["prompt_id"]
+            if kind in ("manager", "callin") and self.recorded and str(audio_prompt).startswith("recording:"):
                 try:
-                    audio = await self.recorded(run["prompt_id"], (item or {}).get("triggers") or [])
+                    audio = await self.recorded(audio_prompt, (item or {}).get("triggers") or [])
                 except Exception as exc:
                     log.warning("The recording for the radio could not be made: %s", type(exc).__name__)
             with self.store.connection() as db:
                 row = db.execute("SELECT source,spoken_at FROM prompts WHERE id=?", (run["prompt_id"],)).fetchone()
             text = re.sub(r"^Play (?=.)", "", run["sent"]) if kind == "song" else run["sent"]
+            src = run.get("source") or ("nabu" if row and row["source"] == "nabu" else "pendant")
             answer = await self._post(client, "Pine Box", url, files={
                 **{k: (None, str(v)) for k, v in {"id": run["id"], "kind": kind, "text": text, "said_at": row["spoken_at"] if row else run["created_at"],
-                                                  "source": "nabu" if row and row["source"] == "nabu" else "pendant"}.items()},
+                                                  "source": src}.items()},
                 **({"audio": ("message.mp3", audio, "audio/mpeg")} if audio else {})})
             if answer.status_code in (400, 404, 409, 422):
                 try:

@@ -3,8 +3,9 @@
 Written for whoever builds the Pine Box side. PineSpeak hears the words (pendant, Nabu, Notebook), decides that they are a
 command, cuts the launching words out of the recording, and hands the message over. Pine Box puts it on the air.
 
-PineSpeak calls two routes on the station (the same base address and bearer key it uses for `/api/dj/topics`).
-Neither exists yet. Until the first one answers, PineSpeak uses the older routes listed at the end.
+PineSpeak calls two routes on the station (the same base address and bearer key it uses for `/api/dj/topics`),
+implemented on Pine Box in `spark-agent/radio_voice_commands.py`. If an older Pine Box build does not answer the first
+route, PineSpeak falls back to the older routes listed at the end.
 
 ## `GET /api/radio/voice-command`
 

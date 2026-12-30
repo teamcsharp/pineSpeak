@@ -208,7 +208,12 @@ def test_real_transports_discovery_rtc_and_physical_button_lifecycle(isolated_se
         async with session_for(service, transport) as session:
             listing = await session.list_tools()
             by_name = {item.name: item for item in listing.tools}
-            assert len(by_name) == 57
+            assert len(by_name) == 62
+            assert by_name["pinespeak_list_command_targets"].annotations.readOnlyHint is True
+            assert by_name["pinespeak_preview_voice_command"].annotations.readOnlyHint is True
+            assert by_name["pinespeak_send_radio_command"].annotations.readOnlyHint is False
+            assert by_name["pinespeak_run_voice_command"].annotations.readOnlyHint is False
+            assert by_name["pinespeak_retry_command_run"].annotations.readOnlyHint is False
             assert by_name["pinespeak_live_link_status"].annotations.readOnlyHint is True
             assert by_name["pinespeak_list_history"].annotations.readOnlyHint is True
             assert by_name["pinespeak_get_history_entry"].annotations.readOnlyHint is True

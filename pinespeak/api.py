@@ -380,8 +380,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
 
     @app.get(BASE+"/history")
     def history(limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),
-                q:str=Query("",max_length=500),client=read):
-        return store.list_history(limit,offset,q)
+                q:str=Query("",max_length=500),include_commands:bool=False,client=read):
+        return store.list_history(limit,offset,q,include_commands=include_commands)
 
     @app.get(BASE+"/history/{history_id}")
     def history_entry(history_id:str=RoutePath(pattern=r"^(recording|capture):[A-Za-z0-9_-]{1,80}$"),client=read):
