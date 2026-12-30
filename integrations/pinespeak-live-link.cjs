@@ -1595,6 +1595,12 @@ function createWidget(options){
     if(playing){playingTimer=schedule(()=>showPlaying(null),900000);playingTimer?.unref?.();}
     tellPlaying(win);tellPlaying(spare);position();
   }
+  // How loud it is, in bands from low to high, many times a second.
+  function showLevel(data){
+    if(destroyed||!playing||!windowShown||!win||win.isDestroyed()||!loadedWindows.has(win))return;
+    const bars=Array.isArray(data?.bars)?data.bars.slice(0,32).map(n=>Math.max(0,Math.min(100,Math.round(Number(n)||0)))):[];
+    try{Promise.resolve(win.webContents.executeJavaScript?.('setLevel('+JSON.stringify(bars)+')')).catch(()=>{});}catch{}
+  }
   function shown(state){
     return nabu?{...nabu,enabled:state?.enabled===true,base_mode:state?.mode,history_warning:state?.history_warning,
       inserted_segments:state?.inserted_segments}:state;
@@ -1675,7 +1681,7 @@ function createWidget(options){
     if(typeof app.whenReady==='function')Promise.resolve(app.whenReady()).then(activate).catch(()=>{});
     else app.once?.('ready',activate);
   }else activate();
-  return {update,target,destroy,showNabu,showPlaying,refreshProjects:()=>{teach(win);teach(spare);if(historyOpen)notifyHistory();},inUse:()=>historyOpen||menuOpen||nabu!==null,openHistory:(nativePoint,current)=>{
+  return {update,target,destroy,showNabu,showPlaying,showLevel,refreshProjects:()=>{teach(win);teach(spare);if(historyOpen)notifyHistory();},inUse:()=>historyOpen||menuOpen||nabu!==null,openHistory:(nativePoint,current)=>{
     if(destroyed||typeof current==='function'&&!current())return {open:false};
     if(nativePoint)target(nativePoint);return setHistory(true,current);
   },toggleHistory:(nativePoint,current)=>{
@@ -2140,6 +2146,7 @@ function install(options){
   };
   if(usePineLinkFastPath&&widget){ownTimer=setTimeout(learnProjects,2000);ownTimer.unref?.();}
   const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
+    if(name==='voice.level')widget.showLevel(data);
     if(name==='voice.playing')widget.showPlaying(data);
     if(name==='nabu.activity')widget.showNabu(String(data?.phase||''),data?.text);
     // Three taps start with two, which opened History. What the third does replaces it.

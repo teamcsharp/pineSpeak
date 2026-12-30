@@ -320,6 +320,12 @@ ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({start
 ipcMain.on('orb:over', (e, over) => { if (from(e, widget)) hit(over === true); });
 ipcMain.on('stand:ready', e => { if (from(e, voice)) void followRecording(voice); });
 ipcMain.on('stand:status', (e, s) => { if (from(e, voice)) { heard = s || {}; void ask('/local/voice/status', heard).catch(() => {}); } });
+let levelling = false;  // one at a time: a late picture of the sound is worth nothing
+ipcMain.on('stand:level', (e, bars) => {
+  if (!from(e, voice) || levelling || !Array.isArray(bars)) return;
+  levelling = true;
+  void ask('/local/voice/level', {bars}).catch(() => {}).finally(() => { levelling = false; });
+});
 ipcMain.handle('stand:song', async e => {
   if (!from(e, voice)) return null;
   const s = await ask('/local/voice/song');

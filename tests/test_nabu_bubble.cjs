@@ -52,5 +52,7 @@ test('the bubble names what others hear, while it sounds',()=>{
   f.widget.showPlaying({title:'A "song" </script>',font:{family:'x',data:'AAAA'}});
   assert.equal(ran.at(-1),'setPlaying('+JSON.stringify({title:'A "song" </script>',font:'AAAA'})+')');assert.equal(w.bounds.height,low+16);
   f.widget.showPlaying({title:'B',font:{data:'no");evil('}});assert.equal(ran.at(-1),'setPlaying({"title":"B","font":""})');
+  f.widget.showLevel({bars:[0,50.4,200,-3,'x',null]});assert.equal(ran.at(-1),'setLevel([0,50,100,0,0,0])');
   f.widget.showPlaying({title:'',font:null});assert.equal(ran.at(-1),'setPlaying(null)');assert.equal(w.bounds.height,low);
+  f.widget.showLevel({bars:[9]});assert.equal(ran.at(-1),'setPlaying(null)');
 });

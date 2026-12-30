@@ -172,3 +172,11 @@ def test_only_a_boosted_virtual_microphone_is_turned_down(monkeypatch):
     monkeypatch.setattr(Mics, "match_format", lambda self, like, device: was.append((like, device)), raising=False)
     service.natural_sound()
     assert was == [("steam", 6, 0.0), ("steam", "steam"), "closed"]
+
+
+def test_the_level_of_what_others_hear_goes_to_the_bubble():
+    said = []
+    me = types.SimpleNamespace(stand_in=service.StandIn({}), events=types.SimpleNamespace(publish=lambda *a: said.append(a)))
+    ask = lambda bars: service.PineLinkService.voice_request(me, "/local/voice/level", "POST", "", {"bars": bars})[0]  # noqa: E731
+    assert ask([0, 41.6, 100]) == 200 and said == [("voice.level", {"bars": [0, 42, 100]})]
+    assert [ask(bad) for bad in (None, "9", [101], [True], [float("nan")], [1] * 33)] == [400] * 6 and len(said) == 1

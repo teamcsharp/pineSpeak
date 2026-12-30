@@ -3,7 +3,7 @@ const {contextBridge, ipcRenderer, webUtils} = require('electron');
 // For the hidden page that feeds the virtual microphone.
 if (location.pathname.endsWith('/pinespeak-voice.html')) contextBridge.exposeInMainWorld('stand', {
   on: (what, told) => { if (what === 'voice') ipcRenderer.on(what, (e, data) => told(data)); },
-  song: () => ipcRenderer.invoke('stand:song'), status: s => ipcRenderer.send('stand:status', s), ready: () => ipcRenderer.send('stand:ready')
+  song: () => ipcRenderer.invoke('stand:song'), status: s => ipcRenderer.send('stand:status', s), level: bars => ipcRenderer.send('stand:level', bars), ready: () => ipcRenderer.send('stand:ready')
 });
 // The list of the last entries, on a right-click.
 else if (location.pathname.endsWith('/pinespeak-menu.html')) contextBridge.exposeInMainWorld('list', {

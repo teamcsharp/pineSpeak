@@ -2397,6 +2397,12 @@ class PineLinkService:
         if sub == "/local/voice/status" and method == "POST":
             s.told(body)
             return 200, {"ok": True}
+        if sub == "/local/voice/level" and method == "POST":  # many times a second while others hear the stand-in
+            bars = body.get("bars")
+            if not isinstance(bars, list) or len(bars) > 32 or not all(type(b) in (int, float) and 0 <= b <= 100 for b in bars):
+                return 400, {"detail": "Up to 32 numbers from 0 to 100"}
+            self.events.publish("voice.level", {"bars": [round(b) for b in bars]})
+            return 200, {"ok": True}
         if sub == "/local/voice/switch-on" and method == "POST":
             now = self.voice_state()
             if not now.get("virtual"):

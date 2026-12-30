@@ -10,7 +10,7 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 F5 in PineNote or over the desktop widget rebuilds everything: Spark fetches the newest version and restarts, then PineLink, its icon, the window and the widget are built and started again. The widget's list of entries shows seven at a time and scrolls, and the words of the one under the mouse run by with the icons of their program and project.
 
-The bubble names the song or sound that others hear while you dictate, in a random font. All large buttons in the ribbon stand on one level.
+The bubble names the song or sound that others hear while you dictate, in a random font. Small bars beside it show how it sounds. All large buttons in the ribbon stand on one level.
 
 In the transition engine several parts can be picked with Shift, the arrows can be dragged to move along one line, and parts in the way go above or below by themselves.
 

@@ -47,10 +47,12 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
  try{if(sink)await ctx.setSinkId(sink);await ctx.audioWorklet.addModule(module_);
  const node=new AudioWorkletNode(ctx,'voice',{numberOfInputs:2,numberOfOutputs:2,outputChannelCount:[1,1]}),squash=new DynamicsCompressorNode(ctx,{threshold:-9,ratio:12,attack:.003,release:.15}),delay=new DelayNode(ctx,{delayTime:.19,maxDelayTime:1}),back=new GainNode(ctx,{gain:0}),tail=new GainNode(ctx,{gain:0}),player=new Audio();
  player.loop=true;ctx.createMediaElementSource(player).connect(node,0,1);if(!preview)node.connect(ctx.destination,0);node.connect(squash,1);node.connect(delay,1);delay.connect(back).connect(delay);delay.connect(tail).connect(squash);squash.connect(ctx.destination);
+ // What goes into the virtual microphone, for the small meter in the bubble.
+ const ear=new AnalyserNode(ctx,{fftSize:2048,smoothingTimeConstant:.45,minDecibels:-78,maxDecibels:-24});squash.connect(ear);if(!preview)node.connect(ear,0);
  let stream=null;const wanted=set.mic&&(await devices()).mics.find(m=>m.name===set.mic);
  try{stream=await navigator.mediaDevices.getUserMedia({audio:{...(wanted?{deviceId:{exact:wanted.id}}:{}),echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});ctx.createMediaStreamSource(stream).connect(node,0,0);}catch(e){trouble='The microphone could not be opened: '+e.message;}
  node.port.onmessage=e=>{level=e.data.level;raw=e.data.raw;};
- const me={ctx,node,player,stream,url:null,mic:stream?.getAudioTracks()[0]?.label||'',
+ const me={ctx,ear,node,player,stream,url:null,mic:stream?.getAudioTracks()[0]?.label||'',
   apply(){node.port.postMessage({set});const echo=set.style==='robot';back.gain.value=echo?.38:0;tail.gain.value=echo?.45:0;},
   async on(want){node.port.postMessage({on:want});if(want&&['songs','file'].includes(set.style)){const mine=me.turn=(me.turn||0)+1,section=long=>{if(set.style==='songs'&&Number.isFinite(long)&&long>30)player.currentTime=Math.random()*(long-25);};
     // the next song is still on its way: another part of the last one, rather than nothing
@@ -72,5 +74,9 @@ stand.on('voice',m=>{if(m.recording!==undefined&&m.recording!==recording){record
 let again=0;navigator.mediaDevices.addEventListener('devicechange',()=>{clearTimeout(again);again=setTimeout(rebuild,1200);});
 const NAMES={wah:'Nanny',brr:'Brr brr brr',robot:'Broken robot',melody:'Gentle melody'};
 const report=async()=>{const d=await devices();stand.status({mics:d.mics.map(m=>m.name),mic:live?.mic||trial?.mic||'',output:d.out?.label||'',live:!!live,trying:!!trial,title:(trial||live)?.title||'',playing:!live||!recording||set.style==='silence'?'':['songs','file'].includes(set.style)?live.heard()?live.title:'':NAMES[set.style]||'',level:Math.round(Math.min(1,level||0)*100)/100,trouble});};
+const BANDS=18,LOW=90,HIGH=6500;
+function bars(me){const all=new Uint8Array(me.ear.frequencyBinCount),bin=me.ctx.sampleRate/me.ear.fftSize,out=[];me.ear.getByteFrequencyData(all);
+ for(let k=0;k<BANDS;k++){const at=f=>LOW*Math.pow(HIGH/LOW,f/BANDS)/bin,a=Math.floor(at(k)),b=Math.max(a+1,Math.ceil(at(k+1)));out.push(Math.round(Math.max(...all.subarray(a,b))/2.55));}return out;}
+setInterval(()=>{if(live&&recording&&set&&!['off','silence'].includes(set.style))stand.level?.(bars(live));},70);
 setInterval(()=>void report().catch(()=>{}),1500);stand.ready();
 </script></html>
