@@ -18,7 +18,7 @@ function setup(captureMute){
 }
 test('right-click keeps the bubble up with room for the toggle, then lets it go',()=>{
   const f=setup(async()=>({}));f.widget.showNabu('inserted');assert.equal(f.heights.at(-1),58);
-  assert.deepEqual(f.call('menu',true),{open:true});assert.equal(f.heights.at(-1),104);
+  assert.deepEqual(f.call('menu',true),{open:true});assert.equal(f.heights.at(-1),148);
   f.fire(2500);assert.equal(f.shown(),true);
   f.fire(8000);assert.equal(f.shown(),false);assert.deepEqual(f.menus,[true,false]);f.widget.destroy();
 });
@@ -32,7 +32,9 @@ test('the toggle reads and saves only through PineLink',async()=>{
   f.widget.showNabu('listening');
   assert.deepEqual(await f.call('capture-mute'),{enabled:false,supported:true});
   assert.deepEqual(await f.call('capture-mute',true),{enabled:true,supported:true});assert.deepEqual(asked,[undefined,true]);
-  await assert.rejects(f.call('capture-mute','yes'));
+  await assert.rejects(f.call('capture-mute','yes'));await assert.rejects(f.call('capture-mute',{microphone:1}));await assert.rejects(f.call('capture-mute',{microphone:true,recording:true}));
+  const both=setup(async v=>{asked.push(v);return {enabled:false,microphone:v?.microphone!==false,supported:true};});both.widget.showNabu('listening');
+  assert.deepEqual(await both.call('capture-mute',{microphone:false}),{enabled:false,supported:true,microphone:false});assert.deepEqual(asked.at(-1),{microphone:false});both.widget.destroy();
   await assert.rejects(f.handlers['pinespeak:activity-capture-mute']({sender:{},senderFrame:{}},true));
   const none=setup(null);none.widget.showNabu('listening');await assert.rejects(none.call('capture-mute'),/PineLink/);
   f.widget.destroy();none.widget.destroy();

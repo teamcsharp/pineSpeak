@@ -2,6 +2,7 @@
 import asyncio
 import json
 import tempfile
+import time
 from pathlib import Path
 
 import httpx
@@ -99,6 +100,31 @@ class PineCam:
         if answer.status_code != 200:
             raise CameraError("PineCam has no picture right now")
         return answer
+
+    async def open(self, path):
+        """An endless answer, part by part. It ends when the reader goes, or after ten minutes."""
+        client = httpx.AsyncClient(timeout=httpx.Timeout(15, connect=3), trust_env=False)
+        try:
+            answer = await client.send(client.build_request("GET", self.url + path, headers={"Authorization": "Bearer " + self.key.read_text().strip()}), stream=True)
+            if answer.status_code != 200:
+                raise CameraError("PineCam has no picture right now")
+        except (httpx.HTTPError, OSError, CameraError) as exc:
+            await client.aclose()
+            raise CameraError(str(exc) if isinstance(exc, CameraError) else "PineCam is not answering") from exc
+
+        async def parts():
+            until = time.monotonic() + 600
+            try:
+                async for part in answer.aiter_raw():
+                    yield part
+                    if time.monotonic() > until:
+                        return
+            except httpx.HTTPError:
+                return
+            finally:
+                await answer.aclose()
+                await client.aclose()
+        return parts()
 
     async def live(self):
         try:

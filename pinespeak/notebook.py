@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import HTTPException, Path as RoutePath, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import archive, board, camera, clips, commands, devices, learning, product_icons, references
@@ -531,6 +531,17 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             return Response((await pinecam.get("/frame.jpg")).content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         except camera.CameraError as exc:
             raise HTTPException(503, str(exc))
+
+    @app.get(base + "/notebook/camera/live")
+    async def camera_live(request: Request, client=read):
+        """PineCam's moving picture, as fast as the camera makes it."""
+        if request.headers.get("x-pine-live") != "1":
+            raise HTTPException(426, "PineLink on this computer is still updating")  # an older one would wait for the end of it
+        try:
+            feed = await pinecam.open("/live.mjpg?fps=30")
+        except camera.CameraError as exc:
+            raise HTTPException(503, str(exc))
+        return StreamingResponse(feed, media_type="multipart/x-mixed-replace; boundary=pinecam", headers={"Cache-Control": "no-store"})
 
     @app.get(base + "/notebook/camera/clip")
     async def camera_clip(seconds: int = Query(5, ge=1, le=20), client=read):

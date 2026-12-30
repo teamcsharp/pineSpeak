@@ -245,6 +245,7 @@ def load_config() -> dict[str, Any]:
                     "auto_walkup_rtc", "rtc_idle_pause_seconds", "rtc_silence_seconds",
                     "silence_seconds", "local_asr_enabled", "local_asr_url", "backup_dir",
                     "mute_while_recording",
+                    "mute_microphone",
                 ):
                     if key in saved and saved[key] not in (None, ""):
                         cfg[key] = saved[key]
@@ -706,6 +707,9 @@ class SparkClient:
         self.api_key = api_key
         self.prefix = prefix.rstrip("/")
         self._tls = threading.local()
+        self._spare: collections.deque[Any] = collections.deque()  # open connections for fetch, the last used first
+
+    SPARE_SECONDS = 4.0  # Spark closes them after 5
 
     def use(self, base_url: str, api_key: str, prefix: str) -> None:
         self.base_url, self.api_key, self.prefix = base_url.rstrip("/"), api_key, prefix.rstrip("/")
@@ -749,6 +753,38 @@ class SparkClient:
     def fetch(self, method: str, route: str, body: bytes | None = None, raw_path: bool = False,
               timeout: float = 30) -> tuple[int, bytes, str]:
         """One plain request, with the answer passed on as it came."""
+        if method == "GET":  # asking again does no harm, so an open connection is used, which is several times faster
+            parsed = urllib.parse.urlsplit(self.base_url)
+            kind = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+            place = (parsed.scheme, parsed.hostname, parsed.port)
+            while True:
+                conn = None
+                while self._spare and conn is None:
+                    try:
+                        where, since, ready = self._spare.pop()
+                    except IndexError:
+                        break
+                    if where == place and time.monotonic() - since < self.SPARE_SECONDS:
+                        conn = ready
+                    else:
+                        ready.close()
+                used, conn = conn is not None, conn or kind(parsed.hostname or "127.0.0.1", parsed.port, timeout=timeout)
+                try:
+                    if used:
+                        conn.sock.settimeout(timeout)
+                    conn.request("GET", parsed.path.rstrip("/") + (route if raw_path else self.prefix + route), headers={"Authorization": f"Bearer {self.api_key}"})
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                except (http.client.HTTPException, OSError, AttributeError) as exc:
+                    conn.close()
+                    if used and not isinstance(exc, TimeoutError):
+                        continue  # Spark had closed it
+                    return 503, b'{"detail":"Spark is not answering"}', "application/json"
+                if resp.will_close or len(self._spare) >= 8:
+                    conn.close()
+                else:
+                    self._spare.append((place, time.monotonic(), conn))
+                return resp.status, raw, resp.getheader("Content-Type") or "application/json"
         req = urllib.request.Request(self.base_url + (route if raw_path else self.prefix + route), data=body, method=method,
                                      headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"})
         try:
@@ -1175,6 +1211,9 @@ class WindowsSpeakers:
             table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
             ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(obj)
 
+    def ids(self) -> list[str]:
+        return [self.default_id()]
+
     def default_id(self) -> str:
         device, name = ctypes.c_void_p(), ctypes.c_void_p()
         self._call(self._enum, 4, [ctypes.c_int, ctypes.c_int, ctypes.c_void_p], 0, 0, ctypes.byref(device))
@@ -1207,15 +1246,39 @@ class WindowsSpeakers:
         self._volume(device_id, 14, [ctypes.c_int, ctypes.c_void_p], int(muted), None)
 
 
+class WindowsMicrophones(WindowsSpeakers):
+    """The same for every microphone of this PC, so that no program hears it: Discord, a call, a recorder."""
+
+    def ids(self) -> list[str]:
+        found, count, names = ctypes.c_void_p(), ctypes.c_uint(), []
+        self._call(self._enum, 3, [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p], 1, 1, ctypes.byref(found))  # capture, active
+        try:
+            self._call(found, 3, [ctypes.c_void_p], ctypes.byref(count))
+            for n in range(count.value):
+                device, name = ctypes.c_void_p(), ctypes.c_void_p()
+                self._call(found, 4, [ctypes.c_uint, ctypes.c_void_p], n, ctypes.byref(device))
+                try:
+                    self._call(device, 5, [ctypes.c_void_p], ctypes.byref(name))
+                    names.append(ctypes.wstring_at(name.value))
+                    self._ole.CoTaskMemFree(name)
+                finally:
+                    self._release(device)
+        finally:
+            self._release(found)
+        return names
+
+
 class CaptureMute:
-    """Mutes this PC's speakers while something is being recorded.
+    """Mutes this PC's speakers, or its microphones, while something is being recorded.
 
     Every hold expires by itself, so a lost "stopped" cannot leave the PC silent.
     What was muted is on disk before it is muted, so a restart undoes it. Sound
     the user had already muted is left alone."""
 
-    def __init__(self, marker: Path, enabled: bool, speakers: Any = None) -> None:
+    def __init__(self, marker: Path, enabled: bool, speakers: Any = None, kind: Any = WindowsSpeakers, partner: Any = None) -> None:
         self.marker = marker
+        self._kind = kind
+        self.partner = partner  # another one that follows the same recordings
         self.enabled = enabled
         self._speakers = speakers
         self._holds: dict[str, float] = {}
@@ -1235,6 +1298,8 @@ class CaptureMute:
         self._wake.notify()
 
     def hold(self, source: str, seconds: float) -> None:
+        if self.partner:
+            self.partner.hold(source, seconds)
         with self._wake:
             fresh = source not in self._holds
             self._holds[source] = time.monotonic() + seconds
@@ -1242,6 +1307,8 @@ class CaptureMute:
                 self._signal()
 
     def release(self, source: str) -> None:
+        if self.partner:
+            self.partner.release(source)
         with self._wake:
             if self._holds.pop(source, None) is not None:
                 self._signal()
@@ -1266,13 +1333,21 @@ class CaptureMute:
             self._holds = {k: v for k, v in self._holds.items() if v > now}
             wanted = bool(self.enabled and self._holds and not self._closing)
         if wanted:
-            device = self._speakers.default_id()
-            if device not in self._seen:  # once each: the user may unmute meanwhile
-                if not self._speakers.muted(device):
-                    self._ours.add(device)
-                    self._remember()
-                    self._speakers.set_muted(device, True)
+            problem = None
+            for device in self._speakers.ids():
+                if device in self._seen:  # once each: the user may unmute meanwhile
+                    continue
+                try:
+                    if not self._speakers.muted(device):
+                        self._ours.add(device)
+                        self._remember()
+                        self._speakers.set_muted(device, True)
+                except OSError as exc:  # one that cannot be muted does not keep the others open
+                    problem = exc
+                    continue
                 self._seen.add(device)
+            if problem and not self._seen:
+                raise problem
             return 0.25
         self._seen.clear()
         for device in list(self._ours):
@@ -1289,13 +1364,13 @@ class CaptureMute:
         while True:
             try:
                 if self._speakers is None:
-                    self._speakers = WindowsSpeakers()
+                    self._speakers = self._kind()
                 wait = self.step()
                 failures = 0
             except Exception as exc:
                 failures += 1
                 if failures == 1:
-                    log.warning("Could not change the speakers: %s", exc)
+                    log.warning("Could not change the %s: %s", "microphones" if self._kind is WindowsMicrophones else "speakers", exc)
                 wait = min(5.0, 0.5 * failures)
             with self._wake:
                 if self._closing:
@@ -1620,8 +1695,10 @@ class PineLinkService:
             write_extension(pinelink_data_dir() / "send-to-pine")
         except OSError as exc:
             log.warning("The browser extension could not be written: %s", exc)
+        # Speaking into the pendant or Nabu is not for the people in a call.
+        self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False, kind=WindowsMicrophones)
         self.capture_mute = CaptureMute(
-            pinelink_data_dir() / "speakers-muted.json", config.get("mute_while_recording") is True)
+            pinelink_data_dir() / "speakers-muted.json", config.get("mute_while_recording") is True, partner=self.mic_mute)
         self._mute_thread: threading.Thread | None = None
 
         # Native 0ms Tray Clipboard History overlay clients & gesture watcher
@@ -1906,16 +1983,21 @@ class PineLinkService:
         if isinstance(body.get("enabled"), bool):
             save_config_values({"mute_while_recording": body["enabled"]})
             self.capture_mute.set_enabled(body["enabled"])
+        if isinstance(body.get("microphone"), bool):
+            save_config_values({"mute_microphone": body["microphone"]})
+            self.mic_mute.set_enabled(body["microphone"])
         if body.get("recording") is True:
             self.capture_mute.hold("pinebox", 6.0)  # Pine Box repeats this every 2 s
         elif body.get("recording") is False:
             self.capture_mute.release("pinebox")
-        return {"ok": True, "enabled": self.capture_mute.enabled, "supported": self.win32.is_win}
+        return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled, "supported": self.win32.is_win}
 
     def start_background_workers(self) -> None:
         if self.win32.is_win:
             self._mute_thread = threading.Thread(target=self.capture_mute.run, name="pinelink-capture-mute", daemon=True)
             self._mute_thread.start()
+            self._mic_thread = threading.Thread(target=self.mic_mute.run, name="pinelink-mic-mute", daemon=True)
+            self._mic_thread.start()
         for name, target in (
             ("pinelink-asr-loader", self._asr_loader_and_worker),
             ("pinelink-standalone-link", self._standalone_live_link_loop),
@@ -2342,6 +2424,7 @@ class PineLinkService:
 
     def stop(self) -> None:
         self.capture_mute.close()
+        self.mic_mute.close()
         if self._mute_thread:
             self._mute_thread.join(timeout=2.0)
         self._stop.set()
@@ -3017,6 +3100,14 @@ def make_handler(service: PineLinkService):
                     service.events.publish("notebook.open", {"source": "history"})
                     self._send_raw(200, b'{"ok":true}')
                     return
+                if sub == "/local/mute":  # what goes quiet on this PC while the pendant or Nabu records; the same switches as in the bubble
+                    asked = self._read_json() if method == "POST" else {}
+                    answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone") if k in asked})
+                    self._send_raw(200, json.dumps(answer).encode("utf-8"))
+                    return
+                if sub == "/notebook/camera/live" and method == "GET":
+                    self._live(sub + ("?" + query if query else ""))
+                    return
                 if sub == "/local/log" and method == "GET":
                     self._send_raw(200, json.dumps(recent_log.after(urllib.parse.parse_qs(query).get("after", [""])[0])).encode("utf-8"))
                     return
@@ -3075,6 +3166,27 @@ def make_handler(service: PineLinkService):
                 self._send_raw(422, json.dumps({"detail": str(exc)}).encode("utf-8"))
                 return
             self._send_raw(200, json.dumps(answer).encode("utf-8"))
+
+        def _live(self, route: str) -> None:
+            """A camera's moving picture, each part handed on the moment it is there."""
+            self.close_connection = True
+            try:
+                resp = service.spark.stream("GET", route, None, {"X-Pine-Live": "1"}, timeout=20.0)
+            except (http.client.HTTPException, OSError):
+                self._send_raw(503, b'{"detail":"Spark is not answering"}')
+                return
+            try:
+                self.send_response(resp.status)
+                self.send_header("Content-Type", resp.getheader("Content-Type") or "application/octet-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                while part := resp.read1(1 << 16):
+                    self.wfile.write(part)
+            except (http.client.HTTPException, OSError):
+                pass  # the window closed the camera
+            finally:
+                resp.connection.close()
 
         def _pass_through(self, method: str, route: str) -> None:
             """Files of any size, handed on as they come, so a film can also be played from any point."""

@@ -36,7 +36,7 @@ def main():
     if args.command=="serve":
         import uvicorn
         from .api import create_app
-        uvicorn.run(create_app(config),host=args.host,port=args.port,log_level="info")
+        uvicorn.run(create_app(config),host=args.host,port=args.port,log_level="info",timeout_graceful_shutdown=5)  # a live camera picture never ends by itself
     elif args.command=="mcp":
         from .mcp_server import build_mcp
         token=os.getenv("PINESPEAK_TOKEN")

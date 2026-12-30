@@ -1317,10 +1317,11 @@ function createWidget(options){
   ipcMain.handle('pinespeak:activity-menu',(event,open)=>{own(event);setMenu(open===true);return {open:menuOpen};});
   ipcMain.handle('pinespeak:activity-capture-mute',async(event,value)=>{
     own(event);
-    if(value!==undefined&&typeof value!=='boolean')throw Error('Choose on or off.');
+    const microphone=value&&typeof value==='object'&&Object.keys(value).length===1&&typeof value.microphone==='boolean';
+    if(value!==undefined&&typeof value!=='boolean'&&!microphone)throw Error('Choose on or off.');
     if(typeof captureMute!=='function')throw Error('Needs PineLink on this computer.');
     const result=await captureMute(value);
-    return {enabled:result?.enabled===true,supported:result?.supported===true};
+    return {enabled:result?.enabled===true,supported:result?.supported===true,...(typeof result?.microphone==='boolean'?{microphone:result.microphone}:{})};
   });
   ipcMain.handle('pinespeak:activity-history-open',event=>{own(event);return setHistory(true);});
   ipcMain.handle('pinespeak:activity-history-close',event=>{own(event);return setHistory(false);});
@@ -1522,7 +1523,7 @@ function createWidget(options){
     const marginX=Math.min(12,Math.max(0,Math.floor(area.width/10)));
     const marginY=Math.min(20,Math.max(0,Math.floor(area.height/10)));
     const width=Math.max(1,Math.min(historyOpen?380:300,area.width-marginX*2));
-    const height=Math.max(1,Math.min(historyOpen?430:menuOpen?104:58,area.height-marginY*2));
+    const height=Math.max(1,Math.min(historyOpen?430:menuOpen?148:58,area.height-marginY*2));
     const desiredX=(historyOpen&&historyPoint&&Number.isFinite(historyPoint.x)&&typeof win.getNativeWindowHandle==='function')
       ?Math.max(area.x+marginX,Math.min(area.x+area.width-width-marginX,Math.round(historyPoint.x-width/2)))
       :Math.round(area.x+(area.width-width)/2);
@@ -1858,7 +1859,7 @@ function install(options){
     onRecordingStarted:()=>widget?.closeHistory(),
     notify:state=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('pinespeak:live-state',state);widget?.update(state);reportCapture();}});
   if(BrowserWindow&&(typeof options.getScreen==='function'||'screen' in options))widget=createWidget({BrowserWindow,app,prewarm:usePineLinkFastPath,onDismissNotice:()=>controller.dismissConnectionNotice(),
-    captureMute:usePineLinkFastPath?value=>pineLinkRequest('POST','/capture-mute',value===undefined?{}:{enabled:value},2500):null,
+    captureMute:usePineLinkFastPath?value=>pineLinkRequest('POST','/capture-mute',value===undefined?{}:typeof value==='boolean'?{enabled:value}:value,2500):null,
     onWindowReady:created=>raisePriority(created.webContents.getOSProcessId?.()),
     getScreen:()=>typeof options.getScreen==='function'?options.getScreen():options.screen,
     ipcMain,getStatus:()=>controller.status(),

@@ -56,6 +56,50 @@ def test_mutes_for_the_recording_only(make):
     assert not s.state["desk"] and not m.marker.exists()
 
 
+class Microphones(Speakers):
+    def __init__(self, broken=(), **muted):
+        super().__init__(**muted)
+        self.unplugged = set(broken)
+
+    def ids(self):
+        return list(self.state)
+
+
+Speakers.ids = lambda self: [self.default_id()]
+
+
+def test_every_microphone_follows_the_same_recordings(tmp_path):
+    mics, speakers = Microphones(headset=False, off=True, odd=False, broken={"odd"}), Speakers()
+    mic = service.CaptureMute(tmp_path / "mics.json", True, mics)
+    sound = service.CaptureMute(tmp_path / "speakers.json", False, speakers, partner=mic)
+    sound.hold("nabu", 3)
+    mic.step(), sound.step()
+    assert mics.state == {"desk": True, "headset": True, "off": True, "odd": False} and not speakers.state["desk"]
+    mics.state["headset"] = False  # opened again by hand: left alone
+    mic.step()
+    assert mics.state["headset"] is False
+    sound.release("nabu")
+    mics.unplugged.clear()
+    mic.step(), mic.step()
+    assert mics.state == {"desk": False, "headset": False, "off": True, "odd": False} and not mic.marker.exists()
+
+
+def test_the_microphone_choice_is_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "pinelink_data_dir", lambda: tmp_path)
+    mic, sound = (service.CaptureMute(tmp_path / n, on, Microphones()) for n, on in (("mics.json", True), ("speakers.json", False)))
+    me = types.SimpleNamespace(mic_mute=mic, capture_mute=sound, win32=types.SimpleNamespace(is_win=True))
+    ask = lambda body: service.PineLinkService.capture_mute_request(me, body)
+    assert ask({}) == {"ok": True, "enabled": False, "microphone": True, "supported": True}
+    assert ask({"microphone": False})["microphone"] is False and ask({"enabled": True}) == {"ok": True, "enabled": True, "microphone": False, "supported": True}
+    assert json.loads((tmp_path / "config.json").read_text())["mute_microphone"] is False and service.load_config()["mute_microphone"] is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows")
+def test_windows_lists_its_microphones():
+    mics = service.WindowsMicrophones()  # only looked at
+    assert all(d.startswith("{0.0.1.") and mics.muted(d) in (True, False) for d in mics.ids())
+
+
 def test_a_lost_stop_cannot_leave_the_pc_silent(make):
     s = Speakers()
     m = make(s)
@@ -169,7 +213,7 @@ def test_only_a_listening_nabu_mutes_and_the_choice_is_saved(tmp_path, monkeypat
     mute = types.SimpleNamespace(enabled=False, hold=lambda k, s: calls.append(("hold", k)),
                                  release=lambda k: calls.append(("release", k)))
     mute.set_enabled = lambda v: setattr(mute, "enabled", v)
-    me = types.SimpleNamespace(capture_mute=mute, win32=types.SimpleNamespace(is_win=True))
+    me = types.SimpleNamespace(capture_mute=mute, mic_mute=mute, win32=types.SimpleNamespace(is_win=True))
     ask = lambda body: service.PineLinkService.capture_mute_request(me, body)
     assert ask({})["enabled"] is False and calls == []
     assert ask({"enabled": True})["enabled"] is True

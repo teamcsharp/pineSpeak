@@ -148,7 +148,8 @@ function chooser(press) {
     {label: 'Voice commands', submenu: spoken.length ? spoken : [{label: 'No voice commands yet', enabled: false}]}];
 }
 const taskName = t => t.do === 'command' ? t.text : TASKS.find(x => x[0] === t.do)?.[1] || '';
-function widgetMenu() {
+function widgetMenu(mutes) {
+  const mute = (label, key) => ({label, type: 'checkbox', checked: mutes[key] === true, click: m => void ask('/local/mute', {[key]: m.checked}).catch(e => note(e.message))});
   const go = (label, task) => ({label, click: () => void perform(task).catch(e => note(e.message))});
   return Menu.buildFromTemplate([
     {label: 'What I say', enabled: false},
@@ -162,6 +163,7 @@ function widgetMenu() {
     {label: 'Size', submenu: SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)}))},
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
+    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone')] : []),
     {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}]);
 }
 function resize(size) {
@@ -191,7 +193,11 @@ ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', '
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });
 ipcMain.on('orb:over', (e, over) => { if (from(e, widget)) widget.setIgnoreMouseEvents(!over, {forward: true}); });
 ipcMain.on('orb:press', (e, press) => { if (from(e, widget) && Object.hasOwn(PRESS, press)) void perform(state.tasks[press]).catch(x => note(x.message)); });
-ipcMain.on('orb:menu', e => { if (from(e, widget)) widgetMenu().popup({window: widget}); });
+ipcMain.on('orb:menu', async e => {
+  if (!from(e, widget)) return;
+  const mutes = await Promise.race([ask('/local/mute').catch(() => null), new Promise(r => setTimeout(r, 400, null))]);
+  if (widget && !widget.isDestroyed()) widgetMenu(mutes).popup({window: widget});
+});
 let drag = null;
 ipcMain.on('orb:drag', (e, on) => {
   if (!from(e, widget)) return;

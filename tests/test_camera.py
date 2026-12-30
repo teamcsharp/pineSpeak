@@ -1,13 +1,17 @@
 """Films for a page: cut to length, with their sound, always an MP4 under 20 MB."""
 import json
 import shutil
+import socket
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
+from pinelink import pinelink_service as link
 from pinespeak import camera
 from pinespeak.api import BASE, create_app
 from test_service import auth, config  # noqa: F401 (config is a fixture)
@@ -74,12 +78,48 @@ def test_it_always_stays_under_the_limit(web, tmp_path, monkeypatch):
     assert answer.status_code == 422 or len(answer.content) < 700_000
 
 
+def stream_through_pinelink(app, gone):
+    """Pictures arrive one by one through PineLink, and closing the window closes the camera."""
+    port = socket.create_server(("127.0.0.1", 0))
+    number = port.getsockname()[1]
+    port.close()
+    spark = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=number, log_level="error"))
+    threading.Thread(target=spark.run, daemon=True).start()
+    while not spark.started:
+        time.sleep(.02)
+    client = link.SparkClient(f"http://127.0.0.1:{number}", "read-test-token", BASE)
+    for _ in range(3):  # one connection serves all of these
+        assert client.fetch("GET", "/notebook/camera/frame")[:2] == (200, b"picture")
+    assert len(client._spare) == 1
+    client._spare[0][2].sock.shutdown(socket.SHUT_RDWR)  # Spark closed it meanwhile
+    assert client.fetch("GET", "/notebook/camera/frame")[0] == 200 and client.fetch("GET", "/notebook/none")[0] == 404
+    resp = client.stream("GET", "/notebook/camera/live", None, {"X-Pine-Live": "1"})
+    began, seen = time.monotonic(), b""
+    while seen.count(b"picture") < 5:
+        seen += resp.read1(1 << 16)
+    assert time.monotonic() - began < 2
+    resp.connection.close()
+    resp.close()
+    assert gone.wait(8), "the camera is still being read"
+    spark.should_exit = True
+
+
 def test_pinecam_is_asked_with_its_key_and_tells_when_it_is_away(config, tmp_path):
-    asked = []
+    asked, gone = [], threading.Event()
 
     class Cam(BaseHTTPRequestHandler):
         def do_GET(self):
             asked.append((self.path, self.headers.get("Authorization")))
+            if "live" in self.path:
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b"--pinecam\r\nContent-Type: image/jpeg\r\nContent-Length: 7\r\n\r\npicture\r\n")
+                        time.sleep(.03)
+                except OSError:
+                    gone.set()
+                return
             self.send_response(200 if "frame" in self.path or "clip" in self.path else 503)
             self.end_headers()
             self.wfile.write(b"picture" if "frame" in self.path else b"film")
@@ -96,6 +136,8 @@ def test_pinecam_is_asked_with_its_key_and_tells_when_it_is_away(config, tmp_pat
         assert web.get(CAM + "/clip?seconds=3", headers=READER).content == b"film"
         assert web.get(CAM + "/clip?seconds=90", headers=READER).status_code == 422
         assert asked == [("/frame.jpg", "Bearer secret"), ("/clip.mp4?seconds=3", "Bearer secret")]
+        assert web.get(CAM + "/live", headers=READER).status_code == 426  # an older PineLink would wait for its end
+        stream_through_pinelink(web.app, gone)
         server.shutdown()
         server.server_close()
         away = web.get(CAM + "/frame", headers=READER)
