@@ -1502,6 +1502,14 @@ def touch_up(page, app, shots):
     page.locator("#rows .row", has_text="Look at the button").click()
     page.evaluate("""async () => { const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 800; c.height = 400; g.fillStyle = 'rgb(0,0,200)'; g.fillRect(0, 0, 400, 400); g.fillStyle = 'rgb(200,0,0)'; g.fillRect(400, 0, 400, 400);
         const b = await new Promise(r => c.toBlob(r)); await toBoard({files: [[new File([b], 'Screenshot 1.png', {type: 'image/png'}), 'Screenshot 1.png']], folders: [], text: '', html: ''}, [...selected][0]); }""")
+    device = page.locator("#doc .meta .device")
+    assert device.get_attribute("aria-label") == "Nabu" and device.locator("svg").evaluate("n => n.getBBox().width > 4") and "Nabu" not in page.locator("#doc .meta").inner_text()
+    marks = page.evaluate("Object.entries(DEVICE).map(([k, v]) => [k, !!ICONS[v] && !!SOURCES[k]])")
+    assert all(ok for _, ok in marks), marks
+    if shots:
+        page.evaluate("""() => { const b = document.querySelector('#doc .meta'), h = document.createElement('div'); h.id = 'try'; for (const k of ['clip', 'nabu', 'pinevoice', 'pinebox']) { const c = b.cloneNode(true); c.querySelector('.device').replaceChildren(svg(DEVICE[k])); h.append(c); } b.after(h); }""")
+        page.locator("#try").screenshot(path=shots[0].replace(".png", "-device.png"))
+        page.evaluate("document.querySelector('#try').remove()")
     card = page.locator("#doc .file", has_text="Screenshot 1.png")
     until(lambda: card.count() == 1, "the picture on the page")
     entries = lambda: page.locator("#menu button .t").all_inner_texts()

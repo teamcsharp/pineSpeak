@@ -9,7 +9,7 @@ const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;
 class Voice extends AudioWorkletProcessor{
  constructor(){super();this.set={style:'wah',volume:.5,follow:true};this.on=false;this.mix=0;this.env=0;this.slow=0;this.peak=.05;this.ph=0;this.lp=0;this.bp=0;this.lfo=0;this.wob=0;this.f=150;this.want=150;
   this.mono=new Float32Array(1024);this.mn=0;this.dec=0;this.dc=0;this.grain=Math.round(sampleRate*.11);this.a=new Float32Array(this.grain);this.b=new Float32Array(this.grain);this.g=0;this.hold=0;this.hn=0;this.ring=0;this.st=0;
-  this.notes=[];this.next=0;this.step=4;this.seen=0;this.count=0;this.pads=[];this.padAt=0;this.padN=0;this.warm=0;this.warm2=0;this.room=new Float32Array(8192);this.rw=0;this.sway=0;this.swell=0;this.keys=[];this.keyN=0;this.rest=1;this.since=9;this.kl=0;this.kb=0;this.wow=0;this.flut=0;this.hiss=0;this.pop=0;this.low=0;this.lowF=0;this.bright=0;this.bells=[];this.bellAt=0;this.run=6;this.tone=0;this.air=new Float32Array(16384);this.aw=0;
+  this.notes=[];this.next=0;this.step=4;this.seen=.75;this.count=0;this.pads=[];this.padAt=0;this.padN=0;this.warm=0;this.warm2=0;this.room=new Float32Array(8192);this.rw=0;this.sway=0;this.swell=0;this.keys=[];this.keyN=0;this.rest=1;this.since=9;this.kl=0;this.kb=0;this.wow=0;this.flut=0;this.hiss=0;this.pop=0;this.low=0;this.lowF=0;this.bright=0;this.bells=[];this.bellAt=0;this.run=6;this.tone=0;this.air=new Float32Array(16384);this.aw=0;
   this.port.onmessage=e=>{const d=e.data;if(d.set)this.set=d.set;if('on' in d){if(d.on&&!this.on){this.run=6;this.tone=0;this.bellAt=0;}this.on=d.on;}};}
  pitch(){const x=this.mono,n=1024,sr=sampleRate/4;let e=0;for(let i=0;i<n;i++)e+=x[i]*x[i];if(e/n<1e-6)return;let best=0,at=0;const lo=Math.floor(sr/340),hi=Math.floor(sr/75);
   for(let l=lo;l<=hi;l++){let s=0;for(let i=0;i<n-hi;i+=2)s+=x[i]*x[i+l];if(s>best){best=s;at=l;}}
@@ -31,7 +31,7 @@ class Voice extends AudioWorkletProcessor{
   let y=0;for(const n of this.bells){n.p+=n.f/T;y+=n.a*(Math.sin(TAU*n.p)+n.b*.45*Math.sin(TAU*2.76*n.p));n.a*=1-3.2/T;n.b*=1-9/T;}
   const r=this.air,w=this.aw,back=r[(w-Math.round(T*.29)+16384)&16383];r[w]=y*.6+back*.42;this.aw=(w+1)&16383;return (y+back*.8)*.03;}
  // a new chord with each phrase, and with every second of a long one
- chord(lvl,quiet,follow){const T=sampleRate;this.since+=1/T;if(quiet||lvl<.12)this.rest+=1/T;const speaks=!follow||(!quiet&&lvl>.3);
+ chord(lvl,quiet,follow){const T=sampleRate;this.since+=1/T;if(quiet||lvl<.12)this.rest+=1/T;const speaks=!follow||(!quiet&&lvl>.3)||this.since>2.8;
   if(speaks&&(this.since>1.15||(this.rest>.16&&this.since>.38))){this.since=0;this.bright=1;const c=[[53,60,64,67,69],[55,59,62,65,69],[52,59,62,67,71],[57,60,64,67,71],[50,57,60,64,65],[55,60,62,65,69],[48,55,59,64,67],[48,58,62,64,69]][this.keyN++%8];this.lowF=440*Math.pow(2,((c[0]%12)+36-69)/12);for(const n of this.keys)n.go=0;this.keys=this.keys.filter(n=>n.a>.002).slice(-10);
    c.forEach((m,k)=>this.keys.push({f:440*Math.pow(2,(m-69)/12),p:Math.random(),q:Math.random(),a:0,go:1,wait:Math.round(T*.014*k)}));}
   if(speaks)this.rest=0;this.bright*=1-2.2/T;let y=0;for(const n of this.keys){if(n.wait-->0)continue;if(n.go===1&&n.a>.97)n.go=.55;n.a+=(n.go-n.a)/(T*(n.go===1?.006:n.go?.5:.12));n.p+=n.f*1.003/T;if(n.p>=1)n.p-=1;n.q+=n.f*.997/T;if(n.q>=1)n.q-=1;y+=((2*n.p-1)*.6+(n.q<.5?.4:-.4))*n.a;}
@@ -40,6 +40,7 @@ class Voice extends AudioWorkletProcessor{
  process(ins,outs){const m=ins[0]?.[0],song=ins[1],dry=outs[0][0],wet=outs[1][0],n=dry.length,T=sampleRate,s=this.set,fade=1/(T*.012);
   for(let i=0;i<n;i++){const x=m?m[i]:0;
    // how loud, against how loud this voice usually is
+   // Music goes on through every pause, however long or far away: the voice only lifts it a little.
    const abs=Math.abs(x);this.env+=(abs-this.env)*(abs>this.env?.02:.0006);this.slow+=(abs-this.slow)*(abs>this.slow?.004:.00012);this.peak=Math.max(.02,this.peak*(1-.02/T),this.env);
    const quiet=this.env<.0025,lvl=quiet?0:clamp(this.env/this.peak*1.5,0,1);
    this.dc+=x;if(++this.dec===4){this.mono[this.mn++]=this.dc/4;this.dc=0;this.dec=0;if(this.mn===1024){this.pitch();this.mn=0;}}
@@ -53,10 +54,10 @@ class Voice extends AudioWorkletProcessor{
     else if(s.style==='robot'){// every tenth of a second backwards: a voice, but no words
      const G=this.grain;this.a[this.g]=x;const back=this.b[G-1-this.g],win=Math.min(1,this.g/220,(G-1-this.g)/220);if(++this.g===G){[this.a,this.b]=[this.b,this.a];this.g=0;}
      this.ring+=58/T;this.st+=7.5/T;if(++this.hn>=5){this.hn=0;this.hold=Math.round(back*win*(.35+.65*Math.sin(TAU*this.ring))*40)/40;}const gate=(this.st%1)<.68?1:0;this.lfo+=(gate-this.lfo)*.01;y=Math.tanh(this.hold/Math.max(.04,this.peak)*1.1)*this.lfo;}
-    else if(s.style==='melody')y=this.melody()*(s.follow?.25+.75*lvl:1);
-    else if(s.style==='chorus'||s.style==='tinkle'){this.swell+=((quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.4,0,1))-this.swell)*(1/(T*.18));y=Math.tanh(this.chorus()*(s.follow?.22+.78*this.swell:1));}
-    else if(s.style==='chord'){this.swell+=((quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.4,0,1))-this.swell)*(1/(T*.09));y=Math.tanh(this.chord(lvl,quiet,s.follow)*(s.follow?this.swell:1)*1.2);}
-    else if(s.style==='songs'||s.style==='file'){const c=song?.length?(song[0][i]+(song[1]?song[1][i]:song[0][i]))/2:0,l=quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.2,0,1);this.seen+=((.12+.88*l)-this.seen)*.0009;y=c*(s.follow?this.seen:1);}
+    else if(s.style==='melody'){this.swell+=(lvl-this.swell)/(T*.5);y=this.melody()*(s.follow?.8+.2*this.swell:1);}
+    else if(s.style==='chorus'||s.style==='tinkle'){this.swell+=((quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.4,0,1))-this.swell)*(1/(T*.6));y=Math.tanh(this.chorus()*(s.follow?.8+.2*this.swell:1));}
+    else if(s.style==='chord'){this.swell+=((quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.4,0,1))-this.swell)*(1/(T*.6));y=Math.tanh(this.chord(lvl,quiet,s.follow)*(s.follow?.8+.2*this.swell:1)*1.2);}
+    else if(s.style==='songs'||s.style==='file'){const c=song?.length?(song[0][i]+(song[1]?song[1][i]:song[0][i]))/2:0,l=quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.2,0,1);this.seen+=((.75+.25*l)-this.seen)*.00005;y=c*(s.follow?this.seen:1);}
     if(s.style==='tinkle'||s.tinkle&&s.style!=='off'&&s.style!=='silence')y=clamp(y+this.tinkle(),-1,1);
    }
    wet[i]=y*this.mix*s.volume;}
@@ -81,11 +82,11 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
  const wanted=set.mic&&(mics.find(m=>m.name===set.mic)||mics.find(m=>plain(m.name)===plain(set.mic)))||(usual&&/steam streaming|cable output|voicemeeter/i.test(usual.label)?mics[0]:null);
  try{stream=await navigator.mediaDevices.getUserMedia({audio:{...(wanted?{deviceId:{exact:wanted.id}}:{}),echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});ctx.createMediaStreamSource(stream).connect(node,0,0);}catch(e){trouble='The microphone could not be opened: '+e.message;}
  node.port.onmessage=e=>{level=e.data.level;raw=e.data.raw;};
- const me={ctx,ear,node,player,stream,url:null,mic:stream?.getAudioTracks()[0]?.label||'',
+ const me={sink,ctx,ear,node,player,stream,url:null,mic:stream?.getAudioTracks()[0]?.label||'',
   apply(){node.port.postMessage({set});const echo=set.style==='robot';back.gain.value=echo?.38:0;tail.gain.value=echo?.45:0;me.talk();},
   talk(){clearTimeout(hush);if(!aside)return;if(set.talkback&&recording&&!['off','silence'].includes(set.style))void talk.play().catch(()=>{});else if(!talk.paused)hush=setTimeout(()=>talk.pause(),recording?0:900);},
   get talking(){return !talk.paused;},
-  async on(want){node.port.postMessage({on:want});me.talk();if(want&&['songs','file'].includes(set.style)){const mine=me.turn=(me.turn||0)+1,section=long=>{if(set.style==='songs'&&Number.isFinite(long)&&long>30)player.currentTime=Math.random()*(long-25);};
+  async on(want){node.port.postMessage({on:want});me.talk();if(want&&['songs','file'].includes(set.style)){const mine=me.turn=(me.turn||0)+1,section=long=>{if(set.style==='songs'&&Number.isFinite(long)&&long>30)player.currentTime=Math.random()*(long-Math.min(long*.7,300));};
     // the next song is still on its way: another part of the last one, rather than nothing
     if(!song&&me.url){section(player.duration);void fetchSong();await player.play().catch(()=>{});void report().catch(()=>{});return;}
     if(!song)await fetchSong();if(mine!==me.turn)return;if(song){if(me.url)URL.revokeObjectURL(me.url);player.src=me.url=URL.createObjectURL(song.blob);const long=await new Promise(r=>{player.onloadedmetadata=()=>r(player.duration);player.onerror=()=>r(0);setTimeout(r,3000,0);});
@@ -94,15 +95,18 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
    else if(!want&&(me.turn=(me.turn||0)+1))setTimeout(()=>{if(!(me===live?recording:trial===me))player.pause();},60);},
   heard(){return !player.paused&&!!me.title;},
   close(){stream?.getTracks().forEach(t=>t.stop());player.pause();clearTimeout(hush);talk.pause();talk.srcObject=null;if(me.url)URL.revokeObjectURL(me.url);void ctx.close();}};
- stream?.getAudioTracks()[0]?.addEventListener('ended',()=>{if(me===live)setTimeout(rebuild,800);});me.apply();return me;}catch(e){void ctx.close();throw e;}}
+ stream?.getAudioTracks()[0]?.addEventListener('ended',()=>{if(me===live)setTimeout(()=>void renew(true),800);});me.apply();return me;}catch(e){void ctx.close();throw e;}}
 let fetching=null;function fetchSong(){return fetching||=(async()=>{try{const s=await stand.song();if(s){const end=s.name.split('.').pop().toLowerCase();song={name:s.name,blob:new Blob([s.data],{type:{mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',opus:'audio/ogg',m4a:'audio/mp4',flac:'audio/flac'}[end]||''})};}}catch(e){trouble='No song could be read: '+e.message;}finally{fetching=null;}})();}
 async function rebuild(){const mine=++turn;live?.close();live=null;trouble='';if(!set||set.style==='off')return;const {out}=await devices();if(mine!==turn)return;if(!out){trouble='';return;}
  try{const made=await engine(out.deviceId,false);if(mine!==turn)return made.close();live=made;if(recording)void live.on(true);if(set.style==='songs'||set.style==='file')void fetchSong();}catch(e){trouble='The virtual microphone could not be opened: '+e.message;}}
 async function preview(){trial?.close();trial=null;try{const t=trial=await engine('',true);await t.on(true);setTimeout(()=>{if(trial===t){trial=null;t.close();}},8000);}catch(e){trouble=e.message;}}
-stand.on('voice',m=>{if(m.recording!==undefined&&m.recording!==recording){recording=m.recording;void live?.on(recording);void report().catch(()=>{});}
+stand.on('voice',m=>{if(m.recording!==undefined&&m.recording!==recording){recording=m.recording;void live?.on(recording);void report().catch(()=>{});if(!recording&&due)void renew(true);}
  if(m.settings){const old=set;set=m.settings;if(!old||old.mic!==set.mic||(old.style==='off')!==(set.style==='off')){song=null;void rebuild();}else{if(old.style!==set.style||old.file!==set.file||old.folder!==set.folder)song=null;live?.apply();if(['songs','file'].includes(set.style)&&!song)void fetchSong();}}
  if(m.preview)void preview();});
-let again=0;navigator.mediaDevices.addEventListener('devicechange',()=>{clearTimeout(again);again=setTimeout(rebuild,1200);});
+// Windows tells of every change of any device. Only one that matters here starts the sound anew, and not in the middle of a recording.
+let again=0,due=false;const sameOnes=async()=>{const {out,mics}=await devices();return !!live&&!!out&&live.sink===out.deviceId&&live.ctx.state==='running'&&(!live.mic||mics.some(m=>m.name===live.mic));};
+async function renew(lost=false){if(live&&recording){const {out}=await devices();if(out&&live?.sink===out.deviceId&&live.ctx.state==='running'){due=true;return;}}due=false;if(lost||!await sameOnes()||!live.mic)await rebuild();}
+navigator.mediaDevices.addEventListener('devicechange',()=>{clearTimeout(again);again=setTimeout(()=>void renew(),1200);});
 const NAMES={wah:'Nanny',brr:'Brr brr brr',robot:'Broken robot',melody:'Gentle melody',chorus:'Ambient chorus',tinkle:'Tinkle',chord:'HiChord'};
 const report=async()=>{const d=await devices();stand.status({mics:d.mics.map(m=>m.name),mic:live?.mic||trial?.mic||'',output:d.out?.label||'',live:!!live,trying:!!trial,title:(trial||live)?.title||'',playing:!live||!recording||set.style==='silence'?'':['songs','file'].includes(set.style)?live.heard()?live.title:'':NAMES[set.style]||'',level:Math.round(Math.min(1,level||0)*100)/100,trouble});};
 const BANDS=18,LOW=90,HIGH=6500;

@@ -41,14 +41,13 @@ test('the bells ring softly at the start and now and then, and can be added to a
   for (const x of [heard('tinkle', false, 6), heard('chorus', true, 6)]) assert.ok(x.every(y => Math.abs(y) <= 1));
   assert.equal(rms(heard('silence', true, 3), 0, 3), 0, 'silence stays silent');
 });
-for (const style of ['chorus', 'chord']) test(`${style} follows the voice`, () => {
+for (const style of ['chorus', 'tinkle', 'chord', 'melody']) test(`${style} goes on through pauses and silence`, () => {
   const v = voice(style);
   v.port.onmessage({data: {on: true}});
-  const x = run(v, 9, t => t < 4);
-  assert.ok(rms(x, 7, 9) < rms(x, 1, 4) * .45, `${rms(x, 1, 4)} then ${rms(x, 7, 9)}`);
-  const steady = voice(style, false);
-  steady.port.onmessage({data: {on: true}});
-  assert.ok(rms(run(steady, 5, () => false), 2, 5) > .03);
+  const x = run(v, 24, t => t < 12 && t % 5 < 3), all = rms(x, 2, 12);
+  // No half second is close to silent, neither in a pause nor after the voice has gone away.
+  for (let at = 2 * RATE; at + RATE / 2 <= x.length; at += RATE / 2) { let s = 0; for (let i = at; i < at + RATE / 2; i++) s += x[i] * x[i]; const now = Math.sqrt(s / (RATE / 2)); assert.ok(now > .3 * all, `at ${at / RATE} s: ${now} of ${all}`); }
+  assert.ok(rms(x, 16, 24) > .6 * all, `${rms(x, 16, 24)} of ${all}`);
 });
 test('the window programs can be read, and every list names the same sounds', () => {
   for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.cjs'))) new vm.Script(`(function(){${fs.readFileSync(path.join(dir, f), 'utf8')}\n})`, {filename: f});
