@@ -90,7 +90,7 @@ def test_the_microphone_choice_is_saved(tmp_path, monkeypatch):
     shots, heard = types.SimpleNamespace(on=False, then="paste", area=None, locked=lambda: shots.area), service.StandIn({}, None)
     me = types.SimpleNamespace(mic_mute=mic, capture_mute=sound, snapshots=shots, stand_in=heard, config={}, win32=types.SimpleNamespace(is_win=True))
     ask = lambda body: service.PineLinkService.capture_mute_request(me, body)
-    rest = {"screenshot": False, "screenshot_then": "paste", "area": None, "talkback": False, "document": False, "sound_name": False, "supported": True}
+    rest = {"screenshot": False, "screenshot_then": "paste", "area": None, "area_before": "", "talkback": False, "document": False, "sound_name": False, "supported": True}
     assert ask({}) == {"ok": True, "enabled": False, "microphone": True, **rest}
     assert ask({"microphone": False})["microphone"] is False and ask({"enabled": True}) == {"ok": True, "enabled": True, "microphone": False, **rest}
     assert json.loads((tmp_path / "config.json").read_text())["mute_microphone"] is False and service.load_config()["mute_microphone"] is False
@@ -107,6 +107,8 @@ def test_the_microphone_choice_is_saved(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         ask({"area": {"kind": "region", "left": 0, "top": 0, "width": 2, "height": 2}})
     assert shots.area == region and ask({"area": False})["area"] is None and not service.load_config().get("screenshot_area")
+    assert ask({})["area_before"] == "the same region" and ask({"area": "again"})["area"] == region  # locked on to again
+    ask({"area": False})
     # Choosing what happens with the screenshot also switches it on.
     assert ask({"screenshot_then": "draw"})["screenshot"] is True and shots.then == "draw"
     assert ask({"screenshot": False})["screenshot"] is False and shots.on is False

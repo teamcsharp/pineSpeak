@@ -246,10 +246,11 @@ onpointerleave=()=>{if(!from)hide();};onkeydown=e=>{if(e.key==='Escape')area.don
 let picking = null;
 async function setArea(area) {
   const m = await ask('/local/mute', area ? {area, screenshot: true} : {area: false});
-  lockFrom(m); tell(); note(area ? lockText() : 'Repeat capture is off');
+  lockFrom(m); tell(); note(area ? lockText() : 'Repeat capture is released');
 }
 async function pickArea() {
-  if (picking) return picking(null);
+  if (picking) return picking();
+  note('Repeat capture: choose a window or region');
   const [{items}, mutes] = await Promise.all([ask('/local/windows'), ask('/local/mute')]);
   if (picking) return;
   const veils = screen.getAllDisplays().map(d => {
@@ -257,6 +258,7 @@ async function pickArea() {
       webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
     w.setAlwaysOnTop(true, 'screen-saver');
     w.webContents.on('will-navigate', e => e.preventDefault());
+    w.webContents.on('render-process-gone', () => picking?.()); w.on('closed', () => picking?.());  // never left waiting for a veil that is gone; the lock stays
     const here = items.map(o => { const r = screen.screenToDipRect(null, {x: o.left, y: o.top, width: o.width, height: o.height}); return {hwnd: o.hwnd, name: o.name, sides: o.sides, x: r.x - d.bounds.x, y: r.y - d.bounds.y, w: r.width, h: r.height}; });
     w.webContents.once('did-finish-load', () => { if (w.isDestroyed()) return; w.setBounds(d.bounds); w.show(); if (d.id === screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id) w.focus(); });
     void w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(AREA({items: here, scale: d.scaleFactor, locked: mutes.area ? mutes.area.name || 'a region' : ''})));
@@ -275,7 +277,7 @@ async function pickArea() {
   });
   picking = null; globalShortcut.unregister('Escape');
   for (const {w} of veils) if (!w.isDestroyed()) w.destroy();
-  if (got || mutes.area) await setArea(got);
+  if (got || got === null && mutes.area) await setArea(got);
 }
 async function perform(task) {
   before = null;
@@ -427,8 +429,14 @@ async function rebuildAll() {
 function optionsMenu(mutes, standing) {
   const mute = (label, key) => ({label, type: 'checkbox', checked: mutes[key] === true, click: m => void ask('/local/mute', {[key]: m.checked}).catch(e => note(e.message))});
   const go = (label, task) => ({label, click: () => void perform(task).catch(e => note(e.message))});
+  // Repeat capture first: released, locked on to again, or on to something else.
+  const area = mutes?.area, act = run => () => void run().catch(e => note(e.message));
+  const repeat = typeof mutes?.screenshot !== 'boolean' ? [] : [
+    ...(area ? [{label: 'Repeat capture: ' + (area.lost ? plain(area.name) + ' is closed or minimized' : 'locked on to ' + plain(area.name || 'a region')), enabled: false}, {label: 'Release it', click: act(() => setArea(false))}]
+      : mutes.area_before ? [{label: 'Lock repeat capture on to ' + plain(mutes.area_before) + ' again', click: act(() => setArea('again'))}] : []),
+    {label: area ? 'Lock on to something else...' : 'Repeat capture: choose a window or region...', click: act(pickArea)}, {type: 'separator'}];
   return [
-    {label: 'What I say', enabled: false},
+    ...repeat, {label: 'What I say', enabled: false},
     ...[['Is typed into the window I am in', []], ['Goes into one document: every device', ['pendant', 'nabu']], ['Goes into one document: only Nabu', ['nabu']], ['Goes into one document: only the pendant', ['pendant']]].map(([label, devices]) =>
       ({label, type: 'radio', checked: String(now.on ? now.devices || ['pendant', 'nabu'] : []) === String(devices), click: () => void perform({do: 'devices', devices}).catch(e => note(e.message))})),
     {type: 'separator'},
@@ -439,7 +447,7 @@ function optionsMenu(mutes, standing) {
     {label: 'Size', submenu: [...SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)})), {type: 'separator'}, {label: 'Now ' + state.size + ' × ' + state.size + '. Drag a corner for any size', enabled: false}]},
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); hand?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
-    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, {label: 'Repeat capture: choose a window or region...', click: () => void pickArea().catch(e => note(e.message))}, ...(mutes.area ? [{label: 'Stop repeat capture: ' + plain(mutes.area.name || 'a region'), click: () => void setArea(false).catch(e => note(e.message))}] : []), {type: 'separator'}, ...[['paste', 'Paste it right after the words'], ['copy', 'Leave it on the clipboard'], ['keep', 'Only keep it on the page'], ['draw', 'Open it to crop and draw']].map(([k, label]) =>
+    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, ...[['paste', 'Paste it right after the words'], ['copy', 'Leave it on the clipboard'], ['keep', 'Only keep it on the page'], ['draw', 'Open it to crop and draw']].map(([k, label]) =>
       ({label, type: 'radio', checked: mutes.screenshot_then === k, click: () => void ask('/local/mute', {screenshot_then: k}).catch(e => note(e.message))}))]}] : []), mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(typeof mutes.document === 'boolean' ? [mute('Speak into the open document', 'document')] : []), ...(typeof mutes.sound_name === 'boolean' ? [mute('Show the name of the sound', 'sound_name')] : []), ...(standing?.supported ? [{label: 'Others hear instead', submenu: [...(typeof standing.settings.talkback === 'boolean' ? [{label: 'Talkback: I hear it too', type: 'checkbox', checked: standing.settings.talkback, click: m => void ask('/local/voice', {talkback: m.checked}).catch(e => note(e.message))}] : []), ...(typeof standing.settings.tinkle === 'boolean' ? [{label: 'Add tinkling to the sound', type: 'checkbox', checked: standing.settings.tinkle || standing.settings.style === 'tinkle', enabled: !['off', 'silence', 'tinkle'].includes(standing.settings.style), click: m => void ask('/local/voice', {tinkle: m.checked}).catch(e => note(e.message))}] : []), {label: 'In every program', type: 'checkbox', checked: standing.settings.everywhere === true, click: m => void ask('/local/voice', {everywhere: m.checked}).catch(e => note(e.message))}, {type: 'separator'}, ...STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))]}] : [])] : []),
     {type: 'separator'}, {label: 'Rebuild everything', accelerator: 'F5', registerAccelerator: false, click: () => void rebuildAll()},
     {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}];

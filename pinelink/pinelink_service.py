@@ -1954,6 +1954,10 @@ def clean_area(asked: Any) -> dict[str, Any] | None:
     return None
 
 
+def area_name(area: dict[str, Any] | None) -> str:
+    return "" if not area else "the same region" if area["kind"] == "region" else program_name(area["path"])
+
+
 def _whole_pixels(u32: Any) -> None:
     """This thread counts in real pixels, whatever size Windows draws things at."""
     try:
@@ -3131,9 +3135,11 @@ class PineLinkService:
             save_config_values({"screenshot": True, "screenshot_then": body["screenshot_then"]})
             self.snapshots.then, self.snapshots.on = body["screenshot_then"], self.win32.is_win
         if "area" in body:
-            area = clean_area(body["area"]) if body["area"] else None
+            again = body["area"] == "again"  # what it was locked on to before it was released
+            area = getattr(self.snapshots, "before", None) if again else clean_area(body["area"]) if body["area"] else None
             if body["area"] and area is None:
                 raise ValueError("That window is no longer there")
+            self.snapshots.before = self.snapshots.area or getattr(self.snapshots, "before", None)
             self.snapshots.area = area
             save_config_values({"screenshot_area": area})
         if isinstance(body.get("document"), bool):  # PineNote itself puts the words into the page the cursor is in
@@ -3153,6 +3159,7 @@ class PineLinkService:
             self.capture_mute.release("pinebox")
         return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled,
                 "screenshot": self.snapshots.on, "screenshot_then": self.snapshots.then, "area": self.snapshots.locked() if self.win32.is_win else None,
+                "area_before": area_name(getattr(self.snapshots, "before", None)),
                 "talkback": self.stand_in.settings["talkback"], "document": self.config.get("speak_into_document") is True,
                 "sound_name": self.config.get("sound_name") is True, "supported": self.win32.is_win}
 

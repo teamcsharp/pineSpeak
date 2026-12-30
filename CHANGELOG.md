@@ -6,6 +6,8 @@ The notification stays small while others hear a sound in place of your voice: m
 
 A double click on a program in a screenshot crops the picture to that program. Crops can be undone and redone, also for pictures above the text.
 
+The widget no longer loses clicks near its edges when the mouse moves a little. Its Options begin with Repeat capture: release it, or lock on again.
+
 ## December 29, 2026 - notebook and voice commands
 
 Added a permanent, editable notebook of everything said, an idea board, and voice commands that Spark sends to connected systems. See docs/NOTEBOOK.md.

@@ -32,16 +32,17 @@ if(HAND){document.body.className='hand';
  // Between the rounded edge of the box and the outer edge of the ring.
  const atRing=e=>{if(!wide)return false;const s=innerWidth-2*past,r=s*.24,x=Math.abs(e.clientX-innerWidth/2)-(s/2-r),y=Math.abs(e.clientY-innerHeight/2)-(s/2-r),d=Math.hypot(Math.max(x,0),Math.max(y,0))+Math.min(Math.max(x,y),0)-r;return d>0&&d<=wide+2;};
  // The corners of the box are round: all of each curve counts, not only the empty tip beside it.
- const corner=e=>{if(atRing(e))return null;const n=past+(innerWidth-2*past)*.3,x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';if(x&&y)return y+x;
+ const corner=e=>{if(atRing(e))return null;const n=past+(innerWidth-2*past)*.24,x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';if(x&&y)return y+x;
   // Along the edges too: the corner nearest to the mouse goes along.
   const m=past+Math.max(6,(innerWidth-2*past)*.08),l=e.clientX<m,r=e.clientX>innerWidth-m,t=e.clientY<m,b=e.clientY>innerHeight-m;return l||r||t||b?(t||!b&&e.clientY<innerHeight/2?'n':'s')+(l||!r&&e.clientX<innerWidth/2?'w':'e'):null;};
- const arrow=(e,c)=>{const n=past+(innerWidth-2*past)*.3,x=e.clientX<n||e.clientX>innerWidth-n,y=e.clientY<n||e.clientY>innerHeight-n;return x&&y?c==='nw'||c==='se'?'nwse-resize':'nesw-resize':x?'ew-resize':'ns-resize';};
+ const arrow=(e,c)=>{const n=past+(innerWidth-2*past)*.24,x=e.clientX<n||e.clientX>innerWidth-n,y=e.clientY<n||e.clientY>innerHeight-n;return x&&y?c==='nw'||c==='se'?'nwse-resize':'nesw-resize':x?'ew-resize':'ns-resize';};
  const over=on=>{clearTimeout(rest);if(on!==at||on&&Date.now()-told>1000){told=Date.now();orb.over(at=on);}if(on)rest=setTimeout(()=>{if(!down){orb.over(at=false);ring(false);}},15000);};  // F5 belongs to the widget only while the mouse is really used here
  addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);ring(atRing(e));root.style.cursor=onRing?'pointer':c?arrow(e,c):'default';}});
  root.addEventListener('mouseleave',()=>{if(!down){over(false);ring(false);}});
- addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),ring:atRing(e),far:0,moving:false};root.setPointerCapture(e.pointerId);orb.down(true);});
- addEventListener('pointermove',e=>{if(!down)return;down.far=Math.max(down.far,Math.hypot(e.screenX-down.x,e.screenY-down.y));if(!down.moving&&down.far>(down.corner?3:7)){down.moving=true;orb.down(false);const by=[e.screenX-down.x,e.screenY-down.y];down.corner?orb.size(down.corner,...by):orb.drag(true,...by);}});
- const up=e=>{if(!down)return;const d=down;down=null;orb.down(false);if(d.moving){d.corner?orb.size(null):orb.drag(false);if(d.corner||d.far>14||Date.now()-d.at>250)return;}  // a quick click with an unsteady hand is still a click
+ addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),ring:atRing(e),key:e.altKey||e.ctrlKey||e.shiftKey,far:0,moving:false};root.setPointerCapture(e.pointerId);orb.down(true);});
+ addEventListener('pointermove',e=>{if(!down)return;down.far=Math.max(down.far,Math.hypot(e.screenX-down.x,e.screenY-down.y));// With a key held it is always a click. Otherwise a hand that is not quite still does not yet drag.
+  if(!down.moving&&!down.key&&down.far>(Date.now()-down.at<200?14:6)){down.moving=true;orb.down(false);const by=[e.screenX-down.x,e.screenY-down.y];down.corner?orb.size(down.corner,...by):orb.drag(true,...by);}});
+ const up=e=>{if(!down)return;const d=down;down=null;orb.down(false);if(d.moving){d.corner?orb.size(null):orb.drag(false);return;}
   if(e.type!=='pointerup')return;if(d.ring){if(atRing(e))orb.renew();return;}const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){orb.fire(kind);return orb.press(kind);}clicked();};
  addEventListener('pointerup',up);addEventListener('pointercancel',up);root.addEventListener('lostpointercapture',up);
  // Every click shows and acts at once when it can be taken back or does no harm. Windows says how slow a double-click may be.
