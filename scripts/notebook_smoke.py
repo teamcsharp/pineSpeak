@@ -515,6 +515,38 @@ def words_and_devices(page, app):
     assert rows.filter(has_text="So the Tailscale").count() == 1
 
 
+def sections(page, shots):
+    """The list in sections, every way it can be sorted, with and without headings."""
+    def choose(name):
+        page.click("#sortBy")
+        page.get_by_role("menuitem", name=name, exact=True).click()
+    heads = lambda kind="": [" ".join(t.split()) for t in page.locator("#rows .group" + kind).all_inner_texts()]
+    names = lambda: page.locator("#rows .row .t").all_inner_texts()
+    choose("By hour")
+    until(lambda: len(heads(".date")) == 2, "two days")
+    assert any("PM" in h and "\u2013" in h for h in heads(".hour")), heads()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-hours.png"))
+    newest = names()
+    hours = len(heads(".hour"))
+    choose("Every 15 minutes")
+    until(lambda: len(heads(".hour")) > hours, "finer sections")
+    assert names() == newest
+    choose("Oldest first")
+    until(lambda: names() == newest[::-1], "oldest first")
+    choose("Alphabetical")
+    until(lambda: names() == sorted(newest, key=str.lower), "A to Z")
+    choose("Z to A")
+    until(lambda: names() == sorted(newest, key=str.lower)[::-1], "Z to A")
+    for name in ("By PC used", "By application", "By command", "By length", "By day"):
+        choose(name)
+        until(lambda: name in page.locator("#sortBy").get_attribute("title") and heads() and sorted(names()) == sorted(newest), name)
+    choose("Section headings")
+    until(lambda: heads() == [] and len(names()) == 6, "headings off")
+    choose("Section headings")
+    choose("By hour")
+
+
 def insertion_lines(page, shots):
     """Drag media over a page: lines show where it can go, and it lands there."""
     said, body = page.locator("#say"), page.locator("#doc .body").first
@@ -1200,6 +1232,7 @@ def main():
             until(lambda: page.locator("#rows .row").count() == 1, "#rows .row 1")
             page.fill("#search", "")
             until(lambda: page.locator("#rows .row").count() == 6, "#rows .row 6")
+            sections(page, shots)
             page.click("#sortBy")
             page.get_by_role("menuitem", name="Newest first").click()
             page.locator("#days .open").first.click()

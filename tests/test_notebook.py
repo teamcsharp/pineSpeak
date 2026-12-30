@@ -860,3 +860,15 @@ def test_the_player_is_told_which_computers_heard_and_transcribed_a_clip(tmp_pat
         assert archive.clip(db, "recording:clip2")["by"] == "Spark"
         assert archive.clip(db, "recording:clip3")["near"] is None
         assert archive.clip(db, "capture:none")["by"] == "Spark"
+
+
+def test_entries_say_which_pc_and_program_they_went_to(store):
+    say(store, "for the editor please", key="one")
+    say(store, "nowhere in particular here", key="two")
+    store.trace_upsert("one", client_name="PineBox@DESK", target_app="main.py - pineSpeak - Visual Studio Code")
+    assert (page(store, "capture:one")["pc"], page(store, "capture:one")["app"]) == ("DESK", "Visual Studio Code")
+    assert page(store, "capture:two")["pc"] is None and page(store, "capture:two")["app"] is None
+    for window, name in (("docbox - docBox - Antigra...", "Antigravity"), ("Pinespeak - pineSpeak - A...", "Antigravity"), ("Analyzing Gbox Spark Task...", "Other windows"),
+                         ("pink", "Other windows"), ("Antigravity", "Antigravity"), ("(Unsaved) - Blender 4.5.18 LTS", "Blender"), ("ChatGPT \u2014 Mozilla Firefox", "Mozilla Firefox"),
+                         ("Alex & x - YouTube - Brave", "Brave"), ("New folder - File Explorer", "File Explorer"), ("", None)):
+        assert archive.app_name(window) == name, window

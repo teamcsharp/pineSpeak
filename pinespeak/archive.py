@@ -254,6 +254,9 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False):
     return " FROM prompts LEFT JOIN command_runs run ON run.prompt_id=prompts.id WHERE " + " AND ".join(clauses), args
 
 
+# What the delivery of an entry was recorded under.
+_SESSION = ("CASE WHEN prompts.source='note' THEN NULL WHEN prompts.id LIKE 'recording:%' THEN (SELECT session_id FROM recordings WHERE id=substr(prompts.id,11)) "
+            "ELSE substr(prompts.id,9) END")
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'count',n)) FROM (SELECT min(id) AS id,CASE top WHEN '' THEN name ELSE top END AS name,"
             "CASE top WHEN '' THEN kind ELSE 'Folders' END AS kind,sum(size) AS size,count(*) AS n,top='' AS loose "
@@ -261,7 +264,28 @@ _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,"
             "coalesce((SELECT seconds FROM watch_clips w WHERE prompts.id='capture:'||w.id),(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL)) AS audio_seconds,"
             "(EXISTS(SELECT 1 FROM watch_clips w WHERE prompts.source!='note' AND prompts.id='capture:'||w.id) OR EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL)) AS has_audio,run.id AS command_run,run.command_name,run.target AS command_target,run.state AS command_state,"
-            "run.reply AS command_reply")
+            "run.reply AS command_reply,(SELECT t.client_name FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS pc,"
+            "(SELECT t.target_app FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS app")
+
+
+_APPS = ("Antigravity", "Visual Studio Code", "PineSpeak Notebook", "Pine Box", "File Explorer", "Discord", "Notepad", "Mozilla Firefox", "Google Chrome",
+         "Microsoft Edge", "Microsoft\u200b Edge", "Brave", "Claude", "ChatGPT", "Cursor", "Slack", "Terminal")
+
+
+def app_name(window):
+    """The program behind a window's title, which usually ends in its name and may have been cut short."""
+    window = (window or "").strip()
+    if not window:
+        return None
+    parts = re.split(r" [-\u2013\u2014] ", window)
+    last = parts[-1].strip()
+    cut = re.sub(r"\s*(?:\.\.\.|\u2026)$", "", last)
+    if cut != last:
+        full = [a for a in _APPS if cut and a.lower().startswith(cut.lower())] if len(parts) > 1 else []
+        return full[0] if len(full) == 1 else "Other windows"
+    if len(parts) == 1 and last not in _APPS:
+        return "Other windows"
+    return re.sub(r"\s+v?\d+(?:\.\d+)+.*$", "", last).replace("\u200b", "") or last
 
 
 def _view(row):
@@ -277,7 +301,7 @@ def _view(row):
             "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
             "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]),
-            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"],
+            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]),
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
 
