@@ -1552,7 +1552,8 @@ function whenMotion(n,c){const p=c.parts,all=[],ease=EASES[c.landing],go=(node,f
  if(n.bar)go(n.bar,[{opacity:0,transform:'scaleX(0)'},{opacity:1,transform:'scaleX(.035)',offset:.12},{opacity:1,transform:'scaleX(.035)',offset:.35,easing:ease},{opacity:1,transform:'scaleX(1)'}],p.line.start,p.line.length,'linear');
  const word=(w,a,b,from)=>{go(w.row,[{transform:'translateY('+from+')'},{transform:'none'}],a.start,a.length);if(!b)return;const r=w.row,mid=r.offsetWidth/2;for(const i of r.children)go(i,[{transform:'translateX('+(mid-i.offsetLeft+r.offsetLeft-i.offsetWidth/2)*.86+'px)'},{transform:'none'}],b.start,b.length);};
  if(n.day)word(n.day,p.day,p.spread.on?p.spread:null,'-125%');if(n.signs){const all=[...n.signs.children],each=p.icons.length/(1+(all.length-1)*.45);all.forEach((s,k)=>go(s,[{opacity:0,transform:'translateX('+-(s.offsetLeft-n.signs.offsetLeft+s.offsetWidth*1.2)+'px) scale(.7)'},{opacity:1,offset:.15},{opacity:1,transform:'none'}],p.icons.start+each*.45*k,each,'cubic-bezier(.2,1.25,.4,1)'));}
- for(const [box,t]of [[n.spoken,p.spoken],[n.words,p.words]])if(box){box.cells.forEach((cell,k)=>roll(cell,t.start+t.length*.35*k/Math.max(1,box.cells.length-1),t.length*.45,box.high));word(box.name,{start:t.start+t.length*.65,length:t.length*.35},null,'-125%');}
+ for(const [box,t]of [[n.spoken,p.spoken],[n.words,p.words]])if(box){box.cells.forEach((cell,k)=>roll(cell,t.start+t.length*.35*k/Math.max(1,box.cells.length-1),t.length*.45,box.high));go(box.name.row,[{opacity:0,transform:'translateY(-60%)'},{opacity:1,transform:'none'}],t.start+t.length*.65,t.length*.35);  // not seen at all before its turn
+ }
  if(n.month)word(n.month,{start:p.month.start,length:p.month.length*.45},{start:p.month.start+p.month.length*.4,length:p.month.length*.6},'125%');
  return all;}
 const whenLong=c=>Math.max(400,...Object.entries(c.parts).filter(([k,p])=>p.on&&(k!=='spread'||c.parts.day.on)).map(([,p])=>p.start+p.length));

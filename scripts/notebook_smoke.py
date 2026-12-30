@@ -1563,6 +1563,9 @@ def clock_rows(page, shots):
             const rows = Object.entries({month: n.month, clock: n.row, line: n.bar, day: n.day, counts: n.spoken, icons: n.signs}).filter(([, e]) => e).map(([k, e]) => [k, e.getBoundingClientRect()]).sort((a, b) => a[1].top - b[1].top);
             const order = rows.map(r => r[0]).join(), want = ['month', 'clock', 'line', 'day', 'counts', 'icons'].filter(k => rows.some(r => r[0] === k)).join();
             if (order !== want) bad.push([name, 'order', order]);
+            // The words below the numbers are not seen before their turn, and wholly seen at the end.
+            const seen = t => { for (const a of whenMotion(n, c)) a.currentTime = t; return [n.spoken, n.words].filter(Boolean).map(b => +getComputedStyle(b.name.row).opacity); };
+            const early = seen(Math.min(c.parts.spoken.start, c.parts.words.start)), late = seen(60000); if (early.some(o => o) || late.some(o => o !== 1)) bad.push([name, 'words too early', early, late]);
             for (let k = 1; k < rows.length; k++) { const gap = rows[k][1].top - rows[k - 1][1].bottom; if (gap < -3 || gap > 40) bad.push([name, rows[k - 1][0], rows[k][0], Math.round(gap)]); }
         }
         return bad; }""")
