@@ -129,7 +129,7 @@ const query=o=>'?'+new URLSearchParams(Object.entries(o).filter(([,v])=>v));
 const formats=new Map(),inWords=(d,how)=>{const k=JSON.stringify(how);let f=formats.get(k);if(!f)formats.set(k,f=new Intl.DateTimeFormat([],how));return f.format(d);};
 const time=t=>inWords(t*1000,{hour:'numeric',minute:'2-digit'}),path=id=>'/notebook/pages/'+encodeURIComponent(id);
 const dayName=(d,long)=>{const x=new Date(d+'T12:00');return inWords(x,long?{weekday:'long',day:'numeric',month:'long',year:'numeric'}:{weekday:'short',day:'numeric',month:'short',...(x.getFullYear()!==new Date().getFullYear()?{year:'numeric'}:{})});};
-const product=id=>products.find(p=>p.id===id);
+const AWAY='*away',AWAYNAME='On the go: said to the pendant away from the computer',product=id=>products.find(p=>p.id===id);
 function system(i){const t=i.command?.target;if(t&&t!=='ideas'&&(t!=='reminders'||i.reminder)&&i.command.state!=='late')return t==='repair'?'radio':t;return i.projects[0]||(i.idea?'ideas':'general');}
 function systemName(s){return product(s)?.name||SYSTEMS[s]?.[0]||(s==='general'?'General':s);}
 function icon(s){const p=product(s);return p?el('img',{className:'ico',src:p.icon,alt:p.name,title:p.name}):el('span',{className:'sys',title:systemName(s)},SYSTEMS[s]?.[1]?svg(SYSTEMS[s][1]):'\u00B7');}
@@ -253,7 +253,7 @@ function drawList(){
    if(titles&&g.day&&g.day!==date){date=g.day;nodes.push(dateHead(date,all.filter(x=>x.day===date).reduce((n,x)=>n+x.ids.length,0)));}
    if(titles&&g.name)nodes.push(headOf(g,all));
    nodes.push(...g.ids.map(id=>rowFor(items.get(id),'rows')));}}
- $('listTitle').textContent=[book?books.find(b=>b.id===book)?.name:VIEWS.find(v=>v[0]===view)[1]].filter(Boolean).join(' \u00B7 ');$('finding').hidden=!q;$('asked').textContent=q?askedFor():'';$('listTitle').title=$('listTitle').textContent;paintFilters();paintDay();
+ $('listTitle').textContent=[book?books.find(b=>b.id===book)?.name:VIEWS.find(v=>v[0]===view)[1],$('product').value===AWAY?'On the go':null].filter(Boolean).join(' \u00B7 ');$('finding').hidden=!q;$('asked').textContent=q?askedFor():'';$('listTitle').title=$('listTitle').textContent;paintFilters();paintDay();
  keepFocus($('rows'),()=>$('rows').replaceChildren(...(nodes.length?nodes:[el('div',{className:'empty'},q?'Nothing said matches this search.':failedView()?'No failed captures here.':'Nothing here yet.')])));mark();}
 const filter=()=>({view,q,project:$('product').value,book});
 function keep(list){for(const i of list)items.set(i.id,freshInk(i));return list.map(i=>i.id);}
@@ -268,7 +268,7 @@ async function loadList(ask){const my=++epoch,sort=$('sort').value,r=await api('
 let productsSeen=0;
 async function loadProducts(){const old=new Map(products.map(p=>[p.id,p]));products=(await api('/notebook/projects')).items.map(p=>{const was=old.get(p.id);if(was?.raw===p.icon)return was;
   if(!p.own)return {...p,raw:p.icon};const b=atob(p.icon.split(',')[1]),bytes=Uint8Array.from(b,c=>c.charCodeAt(0));return {...p,raw:p.icon,icon:URL.createObjectURL(new Blob([bytes],{type:'image/webp'}))};});
- const now=$('product').value;$('product').replaceChildren(el('option',{value:''},'Every product'),...products.map(p=>el('option',{value:p.id},p.name)));$('product').value=product(now)?now:'';}
+ const now=$('product').value;$('product').replaceChildren(el('option',{value:''},'Every product'),el('option',{value:AWAY},'On the go'),...products.map(p=>el('option',{value:p.id},p.name)));$('product').value=now===AWAY||product(now)?now:'';}
 async function load(){const asked=keyNow(),seen=asked!==listKey?lists.get(asked):null;if(seen){listKey=asked;fetched=seen.ids.filter(id=>items.has(id));drawList();if(lastCounts)drawViews(lastCounts);}const early=loadList(true).then(r=>({r}),e=>({e})),r=await api('/notebook/days'+query(filter()));if((r.products||0)!==productsSeen){productsSeen=r.products||0;await loadProducts();}if(changed!==r.changed)for(const k of [...lists.keys()])if(k!==asked)lists.delete(k);changed=r.changed;lastCounts=r.counts;dayRows=r.items;books=r.books||[];if(book&&!books.some(b=>b.id===book)){book=null;return load();}for(const d of [...open])if(!dayRows.some(x=>x.day===d))open.delete(d);if(day&&!dayRows.some(x=>x.day===day))day=null;const got=await early,same=keyNow()===asked;if(same&&got.e)throw got.e;await Promise.all([same&&got.r?showList(got.r,seen):loadList(),...[...open].map(loadKids)]);reminded=r.reminded||0;drawViews(r.counts);drawDays();}
 
 // ---- choosing pages: click, Ctrl+click, Shift+click, arrows
@@ -365,13 +365,13 @@ async function save(id,change,redraw,quiet){const old=items.get(id),i=await api(
  if(redraw){if(drafts.has(id))await flush();const s=$('doc').querySelector('.sec[data-id="'+CSS.escape(id)+'"]');s?.replaceWith(section(items.get(id)));}return i;}
 // Sorting and the product filter are icon buttons; the hidden lists behind them hold what was chosen.
 const SORTS=[['newest','Newest first'],['oldest','Oldest first']],wayName=v=>({az:{newest:'A to Z',oldest:'Z to A'},length:{newest:'Longest first',oldest:'Shortest first'}}[grouping()]||{})[v]||SORTS.find(s=>s[0]===v)?.[1];
-function paintFilters(){const s=$('sort').value,p=product($('product').value),a=$('sortBy'),b=$('productBy');
+function paintFilters(){const s=$('sort').value,p=product($('product').value),away=$('product').value===AWAY,a=$('sortBy'),b=$('productBy');
  $('add').replaceChildren(svg('add'));a.replaceChildren(svg(s));a.title='Sort: '+(grouping()==='due'?'By when it is due':GROUPS.find(g=>g[0]===grouping())[1])+', '+wayName(s).replace(/^[NOLS]/,c=>c.toLowerCase());a.setAttribute('aria-label',a.title);
- b.replaceChildren(p?icon(p.id):svg('products'));b.classList.toggle('on',!!p);b.title=p?'Showing '+p.name+'. Click to change':'Show one product';if(p)b.firstChild.title=b.title;b.setAttribute('aria-label',b.title);}
+ b.replaceChildren(p?icon(p.id):svg(away?'car':'products'));b.classList.toggle('on',!!p||away);b.title=away?'Showing what you said on the go. Click to change':p?'Showing '+p.name+'. Click to change':'Show one product';if(p)b.firstChild.title=b.title;b.setAttribute('aria-label',b.title);}
 function filterBy(name,value){$('pop').hidden=true;$(name).value=value;$(name).dispatchEvent(new Event('change'));}
 $('sortBy').onclick=()=>{const b=$('sortBy'),r=b.getBoundingClientRect(),now=$('sort').value;menu(r.left,r.bottom+4,[...(remindView()?[['due','By when it is due']]:[]).concat(GROUPS).map(([v,t])=>[t,v===grouping()?'tick':'',()=>groupBy(v)]),null,...SORTS.map(([v])=>[wayName(v),v===now?'tick':'',()=>filterBy('sort',v)]),null,['Section headings',headings()?'tick':'',()=>{remember('list.headings',!headings());drawList();}]],b);};
 $('productBy').onclick=()=>{const now=$('product').value,tile=(id,name,face)=>el('button',{type:'button',title:name,'aria-label':name,'aria-pressed':String(id===now),on:{click:()=>{filterBy('product',id);$('productBy').focus();}}},face);
- popup($('productBy'),tile('','Every product',svg('products')),...products.map(p=>tile(p.id,p.name,icon(p.id))));$('pop').classList.add('tiles');
+ popup($('productBy'),tile('','Every product',svg('products')),tile(AWAY,AWAYNAME,svg('car')),...products.map(p=>tile(p.id,p.name,icon(p.id))));$('pop').classList.add('tiles');
  $('pop').onkeydown=e=>{if(!$('pop').classList.contains('tiles'))return;const all=[...$('pop').children],to=all.indexOf(document.activeElement)+({ArrowRight:1,ArrowLeft:-1,ArrowDown:6,ArrowUp:-6}[e.key]||0);if(e.key==='Escape'){$('pop').hidden=true;$('productBy').focus();}else if(/^Arrow/.test(e.key)){e.preventDefault();all[to]?.focus();}};
  ($('pop').querySelector('[aria-pressed=true]')||$('pop').firstChild).focus();};
 function popup(at,...nodes){const p=$('pop'),r=at.getBoundingClientRect();p.className='pop';p.replaceChildren(...nodes.filter(Boolean));p.hidden=false;p.style.left=Math.min(r.left,innerWidth-240)+'px';p.style.top=Math.min(r.bottom+4,innerHeight-Math.min(p.offsetHeight,innerHeight*.6)-8)+'px';}

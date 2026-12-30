@@ -293,6 +293,9 @@ def _ready(db):
     db.create_function("went", 7, _went)
 
 
+AWAY = "*away"  # in place of a product: what the pendant heard while no computer took it
+
+
 def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False):
     went = lambda part: f"went('{part}',{_APP},{_PC},prompts.source,prompts.logged_at,prompts.board,{_HOW})"
     in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
@@ -321,7 +324,9 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
         term = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
         clauses.append("(text LIKE ? ESCAPE '\\' OR coalesce(title,auto_title) LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR original LIKE ? ESCAPE '\\')")
         args += [term] * 4
-    if project:
+    if project == AWAY:
+        clauses.append(went("program") + "='on the go'")
+    elif project:
         clauses.append("(EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?) OR (projects_set=0 AND "
                        f"EXISTS(SELECT 1 FROM json_each(coalesce({went('product')},'[]')) WHERE value=?)))")
         args += [project, project]

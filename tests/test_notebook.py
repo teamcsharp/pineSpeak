@@ -897,6 +897,10 @@ def test_entries_say_which_pc_and_program_they_went_to(store):
         assert all(len(find(project=p["name"])) == p["count"] for p in got["products"])
         archive.update(db, "capture:three", {"projects": []}, "test")
         assert archive.get(db, "capture:three")["projects"] == [] and find(project="vidbox") == ["four"]
+    with store.connection() as db:  # the pendant alone, with no computer to take the words
+        assert find(project=archive.AWAY) == []
+        db.execute("UPDATE prompts SET source='clip',logged_at=logged_at-60 WHERE id='capture:two'")
+        assert find(project=archive.AWAY) == ["two"] and archive.days(db, project=archive.AWAY)["items"][0]["count"] == 1
     alone = {"app": None, "pc": None, "delivered": None, "board": 0, "source": "clip", "logged_at": time.time() - 60}
     assert archive.where(alone) == {"app": "On the go", "project": None, "tab": None, "pc": None, "how": "away"}
     assert archive.where({**alone, "logged_at": time.time()}) is None  # still being handed to a computer

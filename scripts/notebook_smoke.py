@@ -2185,12 +2185,18 @@ def main():
             assert len(tops) == 7 and max(tops) - min(tops) < 3, tops  # one row
             page.click("#productBy")
             tiles = page.locator("#pop.tiles button")
-            assert tiles.count() == page.locator("#product option").count() and tiles.locator("img").count() == tiles.count() - 1
+            assert tiles.count() == page.locator("#product option").count() and tiles.locator("img").count() == tiles.count() - 2
+            assert tiles.nth(1).get_attribute("aria-label").startswith("On the go")
             if shots:
                 page.screenshot(path=shots[0].replace(".png", "-products.png"))
             tiles.and_(page.get_by_label("BoxCutter", exact=True)).click()
             until(lambda: page.locator("#rows .row").count() == 1, "one product")
             assert page.locator("#productBy img").get_attribute("alt") == "BoxCutter" and not page.locator("#pop").is_visible()
+            page.click("#productBy")
+            tiles.nth(1).click()  # the car: only what the pendant heard while no computer took it
+            until(lambda: page.locator("#listTitle").inner_text().endswith("On the go"), "on the go")
+            away = page.evaluate("async () => (await api('/notebook/pages?limit=500')).items.filter(i => i.where && i.where.app === 'On the go').length")
+            until(lambda: page.locator("#rows .row").count() == away, "only what was said on the go")
             page.click("#productBy")
             page.get_by_label("Every product", exact=True).click()
             until(lambda: page.locator("#rows .row").count() > 1, "every product")
