@@ -748,6 +748,16 @@ def transitions(page, app, shots):
     until(lambda: shown.count() == 1, "still on others")
     page.click("#ribbon >> text=Month")
     until(lambda: page.locator("#doc .when .wword.over").count() == 1, "the month")
+    # A double-click on the widget opens the engine. The page's widget follows every change, and Cancel puts it back.
+    shown.dblclick()
+    page.locator(".engine .wstage .when").wait_for()
+    seen = lambda: page.evaluate("getComputedStyle(document.querySelector('#doc .when')).color")
+    old = seen()
+    page.locator(".engine input[type=color]").evaluate("n => { n.value = '#ff0000'; n.dispatchEvent(new Event('input')); }")
+    until(lambda: seen() == "rgb(255, 0, 0)", "changed on the page at once")
+    assert page.evaluate("document.querySelector('#doc .when').getBoundingClientRect().right <= document.querySelector('.engine').getBoundingClientRect().left + 1"), "in view beside the engine"
+    page.click(".engine >> text=Cancel")
+    until(lambda: seen() == old, "put back")
     # The engine: fonts, movement and the timeline.
     page.click("#engine")
     stage = page.locator(".engine .wstage .when")
@@ -796,7 +806,7 @@ def transitions(page, app, shots):
     page.wait_for_timeout(300)
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-engine.png"))
-    page.click(".engine >> text=Save")
+    page.click(".engine >> text=Save as default")
     until(lambda: page.locator("#dialog[open]").count() == 0, "engine closed")
     kept = page.evaluate("api('/notebook/transition').then(r => r.design)")
     assert kept["motion"] == "flip" and kept["parts"]["line"]["start"] > 1600 and kept["parts"]["month"]["on"] and "Kitchen" in kept["time_font"], kept
