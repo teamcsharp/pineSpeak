@@ -279,6 +279,14 @@ async function pickArea() {
   for (const {w} of veils) if (!w.isDestroyed()) w.destroy();
   if (got || got === null && mutes.area) await setArea(got);
 }
+// What the widget was asked to do and what came of it: kept on this PC, so that a click that did nothing can be found.
+const CLICKS = path.join(HOME, 'widget-clicks.log');
+function jot(text) {
+  try {
+    if (!jot.trimmed) { jot.trimmed = true; const old = fs.existsSync(CLICKS) ? fs.readFileSync(CLICKS, 'utf8').split('\n') : []; if (old.length > 300) fs.writeFileSync(CLICKS, old.slice(-150).join('\n')); }
+    fs.appendFileSync(CLICKS, new Date().toISOString() + ' ' + text + '\n');
+  } catch {}
+}
 async function perform(task) {
   before = null;
   if (task.do === 'none') return;
@@ -482,7 +490,7 @@ ipcMain.handle('widget:state', e => from(e, notebook) ? shown() : null);
 ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', 'off', 'toggle'].includes(want)) switchWidget(want); return shown(); });
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });
 ipcMain.on('orb:over', (e, on) => { if (from(e, hand)) over(on === true); });
-ipcMain.on('orb:look', (e, l) => { if (from(e, hand)) look(typeof l?.down === 'boolean' ? {down: l.down} : typeof l?.ring === 'boolean' ? {ring: l.ring} : {drop: l?.drop === true}); });
+ipcMain.on('orb:look', (e, l) => { if (from(e, hand) && l?.down === true) jot('pressed'); if (from(e, hand)) look(typeof l?.down === 'boolean' ? {down: l.down} : typeof l?.ring === 'boolean' ? {ring: l.ring} : {drop: l?.drop === true}); });
 ipcMain.on('orb:fire', (e, kind) => { if (from(e, hand)) widget?.webContents.send('fire', kind); });
 ipcMain.on('orb:unread', e => { if (from(e, hand)) note('That could not be read'); });
 ipcMain.on('orb:undo', e => { if (from(e, hand) && before !== null) { const b = before; before = null; void casual(b).catch(x => note(x.message)); } });
@@ -499,7 +507,7 @@ ipcMain.handle('stand:song', async e => {
   const s = await ask('/local/voice/song');
   return {name: s.name, data: await fs.promises.readFile(s.path)};
 });
-ipcMain.on('orb:press', (e, press) => { if (from(e, hand) && Object.hasOwn(PRESS, press)) void perform(state.tasks[press]).catch(x => note(x.message)); });
+ipcMain.on('orb:press', (e, press) => { if (!from(e, hand) || !Object.hasOwn(PRESS, press)) return; const task = state.tasks[press]; jot(press + ': ' + task.do); void perform(task).then(() => jot('  done, casual speak ' + (now.on ? 'on' : 'off')), x => { jot('  ' + x.message); note(x.message); }); });
 ipcMain.on('orb:menu', async e => {
   if (!from(e, hand)) return;
   if (fs.existsSync(LIST)) return openPanel();

@@ -6,7 +6,7 @@ The notification stays small while others hear a sound in place of your voice: m
 
 A double click on a program in a screenshot crops the picture to that program. Crops can be undone and redone, also for pictures above the text.
 
-The widget no longer loses clicks near its edges when the mouse moves a little. Its Options begin with Repeat capture: release it, or lock on again.
+The widget no longer loses clicks near its edges when the mouse moves a little. Its Options begin with Repeat capture: release it, or lock on again. Its particles pulse as the button goes down, and a release Windows did not report no longer leaves it stuck.
 
 ## December 29, 2026 - notebook and voice commands
 

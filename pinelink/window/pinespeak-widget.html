@@ -39,11 +39,12 @@ if(HAND){document.body.className='hand';
  const over=on=>{clearTimeout(rest);if(on!==at||on&&Date.now()-told>1000){told=Date.now();orb.over(at=on);}if(on)rest=setTimeout(()=>{if(!down){orb.over(at=false);ring(false);}},15000);};  // F5 belongs to the widget only while the mouse is really used here
  addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);ring(atRing(e));root.style.cursor=onRing?'pointer':c?arrow(e,c):'default';}});
  root.addEventListener('mouseleave',()=>{if(!down){over(false);ring(false);}});
- addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),ring:atRing(e),key:e.altKey||e.ctrlKey||e.shiftKey,far:0,moving:false};root.setPointerCapture(e.pointerId);orb.down(true);});
- addEventListener('pointermove',e=>{if(!down)return;down.far=Math.max(down.far,Math.hypot(e.screenX-down.x,e.screenY-down.y));// With a key held it is always a click. Otherwise a hand that is not quite still does not yet drag.
+ addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),ring:atRing(e),key:e.altKey||e.ctrlKey||e.shiftKey,far:0,moving:false};orb.down(true);orb.fire('press');try{root.setPointerCapture(e.pointerId);}catch{}});  // the particles answer the press itself, before it is known what it becomes
+ addEventListener('pointermove',e=>{if(!down)return;if(!e.buttons){up(e);return;}  // the button was let go unheard: nothing stays pressed, and a short press still counts
+  down.far=Math.max(down.far,Math.hypot(e.screenX-down.x,e.screenY-down.y));// With a key held it is always a click. Otherwise a hand that is not quite still does not yet drag.
   if(!down.moving&&!down.key&&down.far>(Date.now()-down.at<200?14:6)){down.moving=true;orb.down(false);const by=[e.screenX-down.x,e.screenY-down.y];down.corner?orb.size(down.corner,...by):orb.drag(true,...by);}});
  const up=e=>{if(!down)return;const d=down;down=null;orb.down(false);if(d.moving){d.corner?orb.size(null):orb.drag(false);return;}
-  if(e.type!=='pointerup')return;if(d.ring){if(atRing(e))orb.renew();return;}const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){orb.fire(kind);return orb.press(kind);}clicked();};
+  if(e.type!=='pointerup'&&(e.type!=='pointermove'||Date.now()-d.at>1200))return;if(d.ring){if(atRing(e))orb.renew();return;}const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){orb.fire(kind);return orb.press(kind);}clicked();};
  addEventListener('pointerup',up);addEventListener('pointercancel',up);root.addEventListener('lostpointercapture',up);
  // Every click shows and acts at once when it can be taken back or does no harm. Windows says how slow a double-click may be.
  function clicked(){const t=Date.now(),gap=t-last;clearTimeout(pending);last=t;
@@ -114,6 +115,7 @@ function build(T){
    else if(kind==='shift'){pull=.55;wave(-1);push((x,y,z,l)=>[-x*l*5,-y*l*5,-z*l*5]);setTimeout(()=>{jolt=.8;wave(1);push(()=>[rnd()*4.6,rnd()*4.6,rnd()*3]);},430);}
    else if(kind==='ctrl'){twist=1.7;wave(1,0,1.15);wave(1,.18,-1.15);push((x,y,z)=>[-y*4.5,x*4.5,rnd()]);}
    else if(kind==='alt'){hop=1;jolt=.6;for(let i=0;i<N;i++){const k=i*3;go[k]+=rnd()*1.7;go[k+1]+=4+Math.random()*4.4;go[k+2]+=rnd()*1.7;}wave(1,0,1.35);}
+   else if(kind==='press'){jolt=Math.max(jolt,.55);wave(1);push((x,y,z)=>[x*2.6,y*2.6,z*2]);}
    else{jolt=.5;wave(1);push((x,y,z)=>[x*1.6,y*1.6,z*1.6]);}
    wake=Date.now()+3200;},
   fit(){const s=Math.round(size*1.9);r.setPixelRatio(Math.min(2,devicePixelRatio||1));r.setSize(s,s,false);const half=s/size;cam.position.z=half/Math.tan(17*Math.PI/180);cam.updateProjectionMatrix();}};
