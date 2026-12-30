@@ -747,7 +747,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     @app.get(base + "/notebook/casual")
     def casual_view(client=read):
         """Is casual speak on, and which document is being spoken?"""
-        return buttons.casual.view()
+        return {**buttons.casual.view(), "doing": buttons.doing()}
 
     @app.post(base + "/notebook/casual")
     async def casual_do(req: CasualDo, client=write):

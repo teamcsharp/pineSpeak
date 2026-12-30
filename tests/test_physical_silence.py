@@ -57,7 +57,7 @@ def test_energy_no_voice_missing_packets_stale_and_recent_window():
     observer.audio_vis(device,packed([3]*13))
     now[0]+=.2
     observer.audio_vis(device,packed([3]*8+[0]*5))
-    assert observer.audio_activity['quiet_since']==now[0]
+    assert observer.audio_activity['quiet_since']==pytest.approx(now[0]-.1)  # the pause began after the last loud slice
     now[0]+=.2;observer.audio_vis(device,packed([0]*13))
     validate(observer,device,observer.boot_id,1,SID,.02)
     now[0]+=1
@@ -292,6 +292,33 @@ def test_start_consumed_stop_unconsumed_reset_retains_stop_proof(tmp_path):
             assert 'recording.started' not in kinds and page['retained_segments']==[SID]
         finally:await link.close();await live.close()
     asyncio.run(run())
+
+
+def test_speaking_again_while_the_pause_runs_out_keeps_the_recording_open():
+    observer,device,now=energy_fixture()
+    def hear(*blocks):
+        for b in blocks:now[0]+=.2;observer.audio_vis(device,packed(b))
+    def left(seconds=1.5):
+        q=observer.audio_activity['quiet_since'];return seconds if q is None else seconds-(now[0]-q)
+    silent=[0]*13
+    hear([3]*13,*[silent]*7);assert 0<left()<.4
+    hear([0]*3+[4]*4+[0]*6);assert left()>1.3            # a short word between two notifications
+    hear(*[silent]*6);assert left()<.4
+    hear([0]*7+[1]*6);assert left()==1.5                 # a soft start
+    with pytest.raises(ValueError):validate(observer,device,observer.boot_id,1,SID,1.5)
+    hear(*[[1]*13]*20);assert left()<0                   # but a murmur alone does not go on for ever
+    validate(observer,device,observer.boot_id,1,SID,1.5)
+    # A room whose own noise reads as soft sound still ends in time.
+    observer,device,now=energy_fixture()
+    hear([3]*13,*[[1]*13]*9);validate(observer,device,observer.boot_id,1,SID,1.5)
+
+
+def test_a_thought_that_was_picked_up_again_gets_longer_pauses():
+    from pinespeak.button_link import ButtonLink
+    item={};now=time.time()
+    ButtonLink.picked_up(item,now-1);ButtonLink.picked_up(item,None);assert item['picked_up']==1
+    ButtonLink.picked_up(item,time.time()-.2);ButtonLink.picked_up(item,None);assert item['picked_up']==1  # an ordinary gap between words
+    ButtonLink.picked_up(item,time.time()-1);ButtonLink.picked_up(item,time.time());assert item['picked_up']==2
 
 
 def test_a_first_word_gets_longer_before_silence_ends_it(tmp_path):

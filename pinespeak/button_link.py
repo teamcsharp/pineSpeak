@@ -33,9 +33,23 @@ class ButtonLink:
     ROUTING_EVENTS = {"recording.started", "recording.stopped", "recording.paused", "recording.resumed",
                       "processing", "capture.pending", "recording.failed", "recording.silence", "transcript.final", "history.requested"}
 
+    STEPS = {"recording.started": "listening", "recording.stopped": "transcribing", "processing": "transcribing",
+             "transcript.final": "done", "recording.failed": "failed"}
+    step = ("off", 0.0)
+
+    def now(self):
+        """What the pendant is doing, for the desktop widget."""
+        step, at = self.step
+        s = self.current if self.current and not self.current["closed"] else None
+        pause = s.get("pause") if s and step == "listening" else None
+        return {"step": "pause" if pause else step if s or step != "listening" else "off", "age": round(time.time() - at, 2),
+                "left": round(max(0, pause["seconds"] - (time.time() - pause["since"])), 2) if pause else None}
+
     IDLE_SECONDS = 2.0  # idle this long without a stop: the stop was lost
     EARLY_SECONDS = 3.0  # less said than this may only be a noise or a first word
     EARLY_SILENCE = 3.0
+    PICK_UP_SECONDS = .5  # each time a thought is picked up again, later pauses in it may last this much longer
+    LONGEST_PAUSE = 4.0
 
     def __init__(self, worker, live):
         self.worker = worker
@@ -191,6 +205,11 @@ class ButtonLink:
         while s["events"] and (len(s["events"]) >= self.MAX_EVENTS or s["event_bytes"] + size > self.MAX_EVENT_BYTES):
             old = s["events"].popleft()
             s["event_bytes"] -= old.pop("_size")
+        step = self.STEPS.get(event)
+        if event == "state":
+            step = {"recording": "listening", "closed": "off"}.get(payload.get("state"))
+        if step:
+            self.step = (step, time.time())
         s["cursor"] += 1
         s["events"].append({"id": s["cursor"], "event": event, "payload": payload, "_size": size,
                             "_routing_generation": s["routing_generation"]})
@@ -678,6 +697,18 @@ class ButtonLink:
             return False
 
     @staticmethod
+    def picked_up(item, quiet):
+        """Count how often speech went on after a pause that was already running out."""
+        before, seen = item.get("quiet"), item.get("quiet_for", 0)
+        if quiet is None or before is None or quiet > before + .05:
+            if before is not None and seen >= .7:
+                item["picked_up"] = item.get("picked_up", 0) + 1
+            item["quiet_for"] = 0
+        if quiet is not None:
+            item["quiet_for"] = max(item.get("quiet_for", 0), time.time() - quiet)
+        item["quiet"] = quiet
+
+    @staticmethod
     def show_pause(s, sid=None, since=None, seconds=None):
         """The pause that is running out, for the ring on the computer. Not an event: only the latest one matters."""
         pause = None if since is None else {"session_id": sid, "since": since, "seconds": seconds}
@@ -690,6 +721,8 @@ class ButtonLink:
     async def stop_on_silence(self, s, snapshot):
         """Only the exact new physical recording may be stopped on fresh silence."""
         heard = snapshot.get("audio_activity")
+        if isinstance(heard, dict) and s["pending"].get(heard.get("session_id")):
+            self.picked_up(s["pending"][heard["session_id"]], heard.get("quiet_since"))
         if snapshot.get("state") != "RECORDING" or not isinstance(heard, dict) or heard.get("quiet_since") is None:
             self.show_pause(s)
         if s["closed"] or not s["observing"] or snapshot.get("silence_stop_supported") is not True:
@@ -712,6 +745,7 @@ class ButtonLink:
             return
         # A click or a first word is not yet a dictation: give it longer before ending it.
         needed = s["silence_seconds"] if quiet - item["started_at"] >= self.EARLY_SECONDS else max(s["silence_seconds"], self.EARLY_SILENCE)
+        needed = max(needed, min(self.LONGEST_PAUSE, needed + self.PICK_UP_SECONDS * min(3, item.get("picked_up", 0))))
         self.show_pause(s, sid, quiet, needed)
         if now - quiet < needed:
             return

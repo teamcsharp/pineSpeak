@@ -21,6 +21,10 @@ class PendantButtons:
         self.watch, self.casual = watch, casual
         self.store, self.nabu, self.center, self.gadgets, self.tasks = store, nabu, center, gadgets, set()
 
+    def doing(self):
+        """What is being heard right now; replaced when there are devices to ask."""
+        return {}
+
     def _set_up(self, db):
         row = db.execute("SELECT value FROM library_metadata WHERE key=?", (_KEY,)).fetchone()
         try:

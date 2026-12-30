@@ -17,6 +17,8 @@ from pydantic import BaseModel, Field, ConfigDict
 
 
 class ButtonEvents:
+    SOFT_SECONDS = 2.0
+
     STATES = frozenset(("IDLE", "RECORDING", "PAUSED", "STREAMING", "WIFI_SYNC", "UNINITIALIZED", "ERROR"))
 
     def __init__(self, get_existing, capacity=512, clock=time.time):
@@ -245,16 +247,30 @@ class ButtonEvents:
             # Missing telemetry is not silence. Require a fresh contiguous run.
             quiet_since = old.get("quiet_since") if old and now - old["observed_at"] <= .8 else None
             voice_seen = bool(old and old["voice_seen"])
-            # Firmware orders 20 ms frame energies oldest to newest. Use the
-            # newest 100 ms, not the entire display history, for pause timing.
-            voiced = max(levels[-5:]) >= 2
-            if voiced:
-                quiet_since, voice_seen = None, True
+            # Firmware orders 20 ms frame energies oldest to newest and sends them
+            # about every 200 ms. The pause starts after the last loud one, so that a
+            # word begun and ended between two notifications counts as well.
+            after = next((k for k, level in enumerate(reversed(levels)) if level >= 2), None)
+            loud_until = old.get("loud_until") if old else None
+            calm = old.get("calm", 0) if old and quiet_since is not None else 0
+            if after is not None:
+                voice_seen, calm, loud_until = True, 0, now - after * .02
+                quiet_since = None if after < 5 else loud_until
             elif voice_seen and quiet_since is None:
                 quiet_since = now
+            elif quiet_since is not None:
+                # Picking a thought up again often starts softly. In a pause that was
+                # silent until now this keeps the recording open, for two seconds at
+                # most, so that a room's own noise cannot.
+                soft = sum(level == 1 for level in levels[-10:]) >= 4
+                if soft and calm >= 2 and loud_until is not None and now - loud_until <= self.SOFT_SECONDS:
+                    quiet_since = now
+                elif not soft and max(levels[-10:]) == 0:
+                    calm += 1
             self.audio_activity = {"session_id": self.active["session_id"],
                 "connection_epoch": self.connection_epoch, "observed_at": now,
                 "voice_seen": voice_seen, "quiet_since": quiet_since,
+                "loud_until": loud_until, "calm": calm,
                 "level": levels[-1], "packets": (old["packets"] if old else 0) + 1}
 
     def resume_observation(self, device, boot_id, epoch, sid, start_cursor, start_epoch, lease_id, not_after):
