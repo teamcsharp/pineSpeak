@@ -9,6 +9,7 @@ import pytest
 
 from pinespeak import archive, firmware
 from pinespeak.store import Store
+from test_service import auth, config  # noqa: F401 (config is a fixture)
 
 HERE = firmware.ROOT / "docs/firmware"
 
@@ -145,3 +146,52 @@ def test_a_version_built_on_spark_is_brought_into_the_project(log, tmp_path):
     note.write_text(note.read_text().replace("Not described yet", "Better") + "## What changed\n\nMore.\n")
     assert log.entry("1.1.1")["described"] and tool.missing(log.view()["items"], docs) == ["1.1.0"]
     assert tool.bring("1.1.1", docs, get).read_text().endswith("More.\n")  # what was written stays
+
+
+def test_the_manual_and_the_source_are_read_from_the_pendants_version(log, tmp_path):
+    build(tmp_path, "one", "1.1.0", "/* c */\nint press(void)\n{\n}\n")
+    source = tmp_path / "runtime/firmware-build/one/src"
+    for name, text in {"guide/wifi.md": "---\ndescription: x\n---\n# Wi-Fi `modes`\n\nJoin a router.", "product/overview.md": "# The Clip\n\nTwo microphones.",
+                       "release_notes/v0.9.0.md": "# Nine", "release_notes/v0.10.0.md": "# Ten", "firmware/development-log.md": "# Log", "README.md": "# Map", "assets/a.png": "png", "assets/b.html": "no", "secret.svg": "no"}.items():
+        (source / "docs" / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / "docs" / name).write_text(text)
+    assert log.manual() == {"version": None, "items": []} and log.page("guide/wifi") is None and log.sources()["items"] == [] and log.picture("a.png") is None
+    log.scan()
+    (log.written / "features.md").write_text("# What it does\n\nIt listens.")
+    assert [(i["id"], i["title"], i["section"]) for i in log.manual()["items"]] == [
+        ("yours/features", "What it does", "Your pendant"), ("product/overview", "The Clip", "The device"), ("guide/wifi", "Wi-Fi modes", "Using it"),
+        ("release_notes/v0.10.0", "Ten", "The maker's versions"), ("release_notes/v0.9.0", "Nine", "The maker's versions")]
+    assert [(i["id"], i["hits"]) for i in log.manual("ROUTER join")["items"]] == [("guide/wifi", 2)] and log.manual("router bread")["items"] == []
+    page = log.page("guide/wifi")
+    assert page["text"] == "Join a router." and page["version"] == "1.1.0" and not page["yours"] and log.page("yours/features")["yours"]
+    assert log.picture("a.png")[1] == "image/png"
+    for name in ("../secret.svg", "b.html", "none.png", "../../applications/clip/VERSION", str(source / "docs/secret.svg")):
+        assert log.picture(name) is None, name
+    for name in ("../README", "README", "../../VERSION", "firmware/development-log"):
+        assert log.page(name) is None, name
+    got = log.sources()["items"]
+    assert [(i["title"], i["lines"]) for i in got][:1] == [("button.c", 4)] and got[0]["about"].startswith("Tells apart")
+    assert [i["title"] for i in log.sources("press")["items"]] == ["button.c"]
+    assert "int press" in log.source_file("applications/clip/src/button.c")["text"] and log.source_file("../one/src/docs/README.md") is None and log.source_file("docs/README.md") is None
+
+
+def test_the_api_shows_the_changelog_and_the_manual(tmp_path, monkeypatch, config):  # noqa: F811
+    from fastapi.testclient import TestClient
+    from pinespeak.api import create_app
+    monkeypatch.setattr(firmware.FirmwareLog, "look", _nothing)
+    source = tmp_path / "source"
+    (source / "docs/assets").mkdir(parents=True)
+    (source / "docs/assets/a.svg").write_text("<svg/>")
+    monkeypatch.setattr(firmware.FirmwareLog, "_source", lambda self: ("1.0.8", source))
+    client = TestClient(create_app(config, start_worker=False, mount_mcp=False))
+    base = "/api/v1/pinespeak/notebook"
+    for path in ("/firmware", "/firmware/1.0.8", "/firmware/1.0.8/code", "/changes", "/manual", "/manual?q=glyphy", "/manual/page?id=yours/features", "/manual/picture?name=a.svg", "/source"):
+        assert client.get(base + path).status_code in (401, 403), path
+        assert client.get(base + path, headers=auth()).status_code == 200, path
+    for path in ("/firmware/9.9.9", "/firmware/9.9.9/code", "/manual/page?id=nothing", "/manual/picture?name=../a.svg", "/source/file?id=none", "/changes/2001-01-01"):
+        assert client.get(base + path, headers=auth()).status_code == 404, path
+    assert client.get(base + "/manual/picture?name=a.svg", headers=auth()).headers["content-security-policy"] == "sandbox"
+
+
+async def _nothing(self):
+    return None

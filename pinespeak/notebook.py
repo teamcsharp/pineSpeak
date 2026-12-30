@@ -1122,6 +1122,36 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             raise HTTPException(404, "The code of that version was not kept")
         return {"code": code}
 
+    # The maker's manual and the firmware's source, read from the folder the pendant's version was built from.
+    @app.get(base + "/notebook/manual")
+    def manual_all(q: str = Query("", max_length=200), client=read):
+        return firmware.manual(q)
+
+    @app.get(base + "/notebook/manual/page")
+    def manual_page(id: str = Query(max_length=200), client=read):
+        got = firmware.page(id)
+        if not got:
+            raise HTTPException(404, "That page is not in the manual")
+        return got
+
+    @app.get(base + "/notebook/manual/picture")
+    def manual_picture(name: str = Query(max_length=200), client=read):
+        got = firmware.picture(name)
+        if not got:
+            raise HTTPException(404, "That picture is not in the manual")
+        return FileResponse(got[0], media_type=got[1], headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox", "Cache-Control": "private, max-age=86400"})
+
+    @app.get(base + "/notebook/source")
+    def source_all(q: str = Query("", max_length=200), client=read):
+        return firmware.sources(q)
+
+    @app.get(base + "/notebook/source/file")
+    def source_one(id: str = Query(max_length=200), client=read):
+        got = firmware.source_file(id)
+        if not got:
+            raise HTTPException(404, "That file is not part of the firmware")
+        return got
+
     @app.get(base + "/notebook/changes")
     def changes_all(client=read):
         return {"items": [{"day": d["day"], "count": len(d["items"]), "title": d["items"][0]["title"]} for d in firmware.changes()]}

@@ -1269,14 +1269,18 @@ def reminders_and_clipboard(page, app, shots):
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-fonts.png"))
     page.locator("#dialog .primary").click()
+    beside(page, shots)
+    page.hover("#doc .title")
     page.locator("#doc .head>.letters").click()
-    page.locator(".letterline").nth(0).locator("input[type=number]").fill("64")
+    assert page.locator(".letterline").count() == 1 and page.locator("#dialog h2").inner_text() == "Font of this title"
+    page.locator(".letterline input[type=number]").fill("64")
     page.locator("#dialog .primary").click()
     until(lambda: page.evaluate("api('/notebook/lettering')") == {"all": {"title_font": "Georgia", "body_size": 20}, "pages": {oven: {"title_size": 64}}}, "both kept")
     assert look() == [["64px", "Georgia"], ["20px", "Segoe UI"]], look()
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-font.png"))
     for button in ("#doc .head>.letters", "#letters"):
+        page.hover("#doc .title")
         page.locator(button).click()
         page.locator("#dialog .form button").first.click()
         page.locator("#dialog .primary").click()
@@ -1553,6 +1557,56 @@ def what_others_hear(page, shots):
     page.locator("#dialog .standpicks button", has_text="HiChord").click()
     until(lambda: "HiChord" in page.locator("#dialog .standpick.mods").inner_text(), "the box moves with the choice")
     page.evaluate("() => { document.querySelector('#dialog').close(); api = wasApi; }")
+
+
+def beside(page, shots):
+    """The F beside the title and the one beside the text: each only while the mouse is there, and the copy icon in its place."""
+    title, text, copy = page.locator("#doc .head>.letters"), page.locator("#doc .oftext"), page.locator(".copysel")
+    seen = lambda n: float(n.evaluate("n => getComputedStyle(n).opacity"))
+    both = lambda a, b: until(lambda: abs(seen(title) - a) < .02 and abs(seen(text) - b) < .02, f"title {a}, text {b}")
+    page.evaluate("getSelection().removeAllRanges(); document.activeElement.blur()")
+    page.mouse.move(700, 800)
+    both(0, 0)
+    page.hover("#doc .title")
+    both(.5, 0)
+    page.hover("#doc .meta", position={"x": 5, "y": 5})
+    both(0, 0)
+    page.hover("#doc .body", position={"x": 60, "y": 8})
+    both(0, .5)
+    # Level with the first line, at the same distance from the edge as the one of the title.
+    at = page.evaluate("""() => { const r = new Range(), b = document.querySelector('#doc .body'); r.selectNodeContents(b); const l = [...r.getClientRects()].find(q => q.width > 1), f = document.querySelector('#doc .oftext').getBoundingClientRect(), t = document.querySelector('#doc .head>.letters').getBoundingClientRect();
+        return [f.top + f.height / 2 - l.top - l.height / 2, f.left - t.left, l.left - f.right]; }""")
+    assert abs(at[0]) < 2 and abs(at[1]) < 1 and at[2] >= 2, at
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-beside.png"))
+    spot = text.bounding_box()
+    page.mouse.move(spot["x"] + 11, spot["y"] + 11)
+    both(0, 1)
+    # Something selected: the copy icon stands where the F was, and the F comes back afterwards.
+    page.locator("#doc .body").dblclick(position={"x": 60, "y": 12})
+    until(copy.is_visible, "the copy icon")
+    both(0, 0)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-chosen.png"))
+    box = copy.bounding_box()
+    assert abs(box["x"] - spot["x"]) < 1.5 and abs(box["y"] + box["height"] / 2 - spot["y"] - spot["height"] / 2) < 2, (box, spot)
+    page.hover("#doc .title")
+    until(copy.is_hidden, "it stays with its own part")
+    both(.5, 0)
+    page.locator("#doc .title").dblclick(position={"x": 30, "y": 25})
+    until(copy.is_visible, "words of the title too")
+    page.evaluate("window.wasCopy = copy; window.wordsCopied = null; copy = async t => { wordsCopied = t; }")
+    chosen = page.evaluate("document.activeElement.value.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd)")
+    copy.click()
+    until(lambda: page.evaluate("wordsCopied") == chosen and chosen, "the words chosen in the title")
+    page.evaluate("copy = wasCopy; document.activeElement.setSelectionRange(0, 0); document.activeElement.blur()")
+    page.mouse.move(700, 800)
+    until(copy.is_hidden, "gone")
+    both(0, 0)
+    page.hover("#doc .body", position={"x": 60, "y": 8})
+    text.click()
+    assert page.locator(".letterline").count() == 1 and page.locator("#dialog h2").inner_text() == "Font of this text"
+    page.locator("#dialog .primary").click()
 
 
 def copy_icon(page, img, shots):
@@ -2461,6 +2515,102 @@ def changelog(page, shots):
     page.click('#tabs >> text="Home"')
 
 
+def manual_folder(root):
+    """The firmware's source as it lies on Spark, with a small manual; or the real one, from NOTEBOOK_FIRMWARE."""
+    real = os.environ.get("NOTEBOOK_FIRMWARE")
+    folder = Path(real) if real else root / "firmware-source"
+    if not real:
+        for name, text in {
+            "docs/product/overview.md": "---\ndescription: x\n---\n# The Clip\n\nIt has **two** microphones. See [Wi-Fi](../guide/wifi.md#the-modes) and [the code](../../applications/clip/src/main.c).\n\n<figure>\n  <img src=\"../assets/one.svg\" alt=\"One\">\n  <figcaption>A drawing.</figcaption>\n</figure>\n",
+            "docs/guide/wifi.md": "# Wi-Fi\n\n" + "Words.\n\n" * 60 + "## The modes\n\n| Mode | What |\n|---|---|\n| `on\\|off` | An <img src=x onerror=alert(1)> access point |\n\n1. One\n   - deeper\n2. Two\n\n```c\nint a;\n\nint b;\n```\n\n> A note\n\n## The end\n\nzebra\n",
+            "docs/assets/one.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="#396"/></svg>',
+            "applications/clip/VERSION": "VERSION_MAJOR = 1\nVERSION_MINOR = 0\nPATCHLEVEL = 8\n",
+            "applications/clip/src/main.c": "/* The start */\n#include <a.h>\n\nstatic int help(int a)\n{\n\treturn a; // yes\n}\n" + "\n" * 300 + "int main(void)\n{\n\tprintk(\"hello\");\n}\n",
+            "applications/clip/include/audio.h": "int audio_start(void);\n"}.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(text, encoding="utf-8")
+    from pinespeak import firmware
+    firmware.FirmwareLog._source = lambda self: ("1.0.8", folder)
+
+
+def manual(page, shots):
+    """Pendant > Documentation and Help > Pendant: the features, the maker's manual and the source, all to read and search."""
+    chron, rows, real = page.locator("#chron"), page.locator("#chronList .vers"), bool(os.environ.get("NOTEBOOK_FIRMWARE"))
+    title = lambda t: until(lambda: chron.locator("h1").count() == 1 and t in chron.locator("h1").inner_text(), t)
+    shoot = lambda name: shots and (page.wait_for_timeout(500), page.screenshot(path=shots[0].replace(".png", f"-{name}.png")))
+    page.click('#tabs >> text="Pendant"')
+    page.click("#manual")
+    title("What your pendant can do")
+    assert chron.locator("table").count() == 2 and "not a syllable" not in chron.inner_text() and "`" not in chron.inner_text()
+    assert [t.upper() for t in page.locator("#chronList h3").all_inner_texts()][:2] == ["YOUR PENDANT", "THE DEVICE"]
+    shoot("features")
+    if real:
+        page.set_viewport_size({"width": 1400, "height": 860})
+        for n in range(rows.count()):  # every page of the real manual can be read
+            rows.nth(n).click()
+            name = rows.nth(n).inner_text().strip()
+            until(lambda: page.evaluate("chron.at") == rows.nth(n).get_attribute("data-id") and chron.locator("h1").count() == 1 and name in chron.locator("h1").inner_text(), name)
+            wide = page.evaluate("[...document.querySelectorAll('#chron .chronbody > *')].filter(n => n.scrollWidth > n.clientWidth + 1 && !['auto', 'scroll'].includes(getComputedStyle(n).overflowX)).map(n => n.tagName + ' ' + n.textContent.slice(0, 80))")
+            left = page.evaluate("(() => { const c = document.querySelector('#chron .chronbody').cloneNode(true); c.querySelectorAll('pre, code').forEach(n => n.remove()); return (c.textContent.match(/(\\*\\*|```|\\]\\(|<\\/?(figure|img|div)|\\|---).{0,40}/g) || []); })()")
+            if wide or left:
+                print("   ", name, wide, left[:4])
+        for name in ("Buttons and Display", "AT Command Reference", "Hardware", "Threads and Memory"):
+            page.locator("#chronList .vers", has_text=name).first.click()
+            title(name)
+            page.evaluate("Promise.all([...document.querySelectorAll('#chron img')].map(i => { i.loading = 'eager'; return i.decode().catch(() => {}); }))")
+            assert page.evaluate("[...document.querySelectorAll('#chron img')].every(i => i.naturalWidth > 0)"), name
+            shoot(name.split()[0].lower())
+        page.fill("#chronFind", "dereverberation")
+        until(lambda: 0 < rows.count() < 20, "found in some")
+        shoot("found")
+    else:
+        rows.filter(has_text="The Clip").click()
+        title("The Clip")
+        until(lambda: page.evaluate("document.querySelector('#chron figure img')?.naturalWidth === 300"), "the drawing")
+        assert chron.locator("figcaption").inner_text() == "A drawing."
+        # A link goes to the place on the other page, and back again.
+        chron.locator("a", has_text="Wi-Fi").click()
+        title("Wi-Fi")
+        until(lambda: page.evaluate("$('chron').scrollTop > 500"), "down at the heading")
+        assert chron.locator("td code").inner_text() == "on|off" and chron.locator("td img").count() == 0 and "onerror" in chron.locator("td").nth(1).inner_text()
+        assert chron.locator("ol > li").count() == 2 and chron.locator("ol > li > ul > li").inner_text() == "deeper"
+        assert chron.locator("pre.sample").inner_text() == "int a;\n\nint b;" and chron.locator("blockquote").inner_text().strip() == "A note"
+        page.click(".chronback")
+        title("The Clip")
+        assert page.locator(".chronback").count() == 0
+        page.fill("#chronFind", "ZEBRA")
+        until(lambda: rows.count() == 1 and "1 match" in rows.first.inner_text(), "found on one page")
+        rows.first.click()
+        title("Wi-Fi")
+        until(lambda: page.evaluate("CSS.highlights.get('chron-hit')?.size === 1 && $('chron').scrollTop > 500"), "marked and in view")
+        page.fill("#chronFind", "nothing like this")
+        until(lambda: "Nothing found" in page.locator("#chronList").inner_text(), "says so")
+        page.fill("#chronFind", "")
+        until(lambda: rows.count() > 3, "all again")
+        rows.filter(has_text="The Clip").click()
+        title("The Clip")
+        chron.locator("a", has_text="the code").click()
+        title("main.c")
+    page.click('#tabs >> text="Help"')
+    until(chron.is_hidden, "closed by another tab")
+    page.click("#helpSource")
+    title("main.c")
+    if not real:
+        assert rows.count() == 3 and [b.strip() for b in chron.locator(".chronparts button").all_inner_texts()] == ["help", "main"]
+        chron.locator(".chronparts button", has_text="main").click()
+        until(lambda: page.evaluate("$('chron').scrollTop > 3000"), "at the function")
+        assert chron.locator(".src .note").count() == 2 and chron.locator(".src .str").inner_text() == '"hello"'
+        same = page.evaluate("Math.abs(document.querySelector('.src').offsetHeight - document.querySelector('.nums').offsetHeight)")
+        assert same < 2, same
+    shoot("source")
+    page.click("#helpFeatures")
+    title("What your pendant can do")
+    page.click("#helpVersions")
+    until(lambda: rows.count() >= 9 and page.locator("#chronFind").count() == 0, "the versions")
+    page.click('#tabs >> text="Home"')
+    until(chron.is_hidden, "back to the requests")
+
+
 def turns_back(page, shots):
     """Undo and redo, by button and key, across pages and for more than words."""
     undo, redo, rows, body = page.locator("#undo"), page.locator("#redo"), page.locator("#rows .row"), page.locator("#doc .body")
@@ -2864,6 +3014,8 @@ def main():
         (fonts / "spoiled.ttf").write_bytes(spoiled.replace(b"cmap", b"xmap", 1))
         for extra in Path(os.environ["NOTEBOOK_FONTS"]).glob("*.ttf") if os.environ.get("NOTEBOOK_FONTS") else ():
             (fonts / extra.name).write_bytes(extra.read_bytes())
+        if "--manual" in sys.argv:
+            manual_folder(root)
         app = create_app(Config(*roots, root / "clients.json", scheduler=False, font_dirs=(fonts,), public_url=f"http://127.0.0.1:{port}"), start_worker=False, mount_mcp=False)
         store, noon = app.state.store, time.mktime((*time.localtime()[:3], 12, 0, 0, 0, 0, -1)) - 86400
         for n, words in enumerate(SAID):
@@ -2917,6 +3069,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook pop-ups passed")
+                return
+            if "--manual" in sys.argv:
+                manual(page, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook documentation passed")
                 return
             if "--changelog" in sys.argv:
                 changelog(page, shots)

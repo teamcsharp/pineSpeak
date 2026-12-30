@@ -151,6 +151,26 @@ def notes(text):
     return head, body.strip()
 
 
+# The maker's manual comes with the firmware's source. In the order it is read in; what is not named here follows.
+SECTIONS = (("product", "The device"), ("guide", "Using it"), ("app", "The maker's phone app"), ("firmware", "How the firmware works"),
+            ("protocol", "Talking to it"), ("developers", "Writing programs for it"), ("release_notes", "The maker's versions"))
+_ORDER = ["product/overview", "product/hardware", "product/quick-start", "guide/buttons-and-display", "guide/recording", "guide/wifi", "guide/usb",
+          "guide/firmware-update", "guide/faq", "app/index", "app/connect", "app/recordings", "app/ai", "app/device", "app/faq", "firmware/index", "firmware/build",
+          "firmware/architecture/index", "firmware/architecture/modules", "firmware/architecture/data-and-states", "firmware/architecture/threads-and-memory",
+          "firmware/architecture/hardware-and-config", "firmware/power", "protocol/index", "protocol/at-commands", "developers/index"]
+_YOURS = {"yours/features": "features.md", "yours/build": "how.md"}
+_PICTURE = {".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+# What each part of the source is for.
+PARTS = {"main": "Starts everything up, in order", "clip_event": "The conductor: decides what happens after a press, a command or a change", "button": "Tells apart one, two and three presses and holding",
+         "gpio_button": "The button's driver", "audio": "The microphones, cleaning up the sound, and packing it as Opus", "storage": "Recordings on the pendant's memory", "transfer": "Sends recordings, piece by piece",
+         "transport": "One way of sending, whichever link is used", "transport_ble": "Sending over Bluetooth", "transport_udp": "Sending over Wi-Fi", "udp_push": "Announces itself to a server on the network",
+         "wifi": "Wi-Fi, as an access point or in a network", "wifi_udp": "Commands over Wi-Fi", "ble": "Bluetooth: finding, pairing, commands and presses", "rtc_stream": "Live sound to the computer", "at_server": "Receives text commands and answers them",
+         "at_commands": "Every text command the pendant understands", "display": "Which screen is shown when", "glyphy": "Glyphy, the face on the screen", "anim": "Your own animations", "icons": "The small pictures on the screen",
+         "battery": "Charge, charging and low battery", "battery_model": "How this battery discharges", "haptic": "The vibrations", "config": "Settings that survive switching off", "usb_cdc": "The USB connection", "fault_record": "Remembers why it crashed",
+         "libc_shims": "Small helpers for the system library", "ch1115": "The screen's driver", "prj": "Which parts of the system are switched on", "Kconfig": "The settings the program can be built with", "clip": "Names and states shared by all parts",
+         "clip_sn": "The serial number", "clip_oled": "The screen's functions", "clip_board": "What is connected to which pin", "VERSION": "The version number", "CMakeLists": "Which files belong to the program"}
+
+
 class FirmwareLog:
     def __init__(self, store, data, clip_url, root=ROOT):
         self.store, self.data, self.clip_url = store, Path(data), clip_url
@@ -249,6 +269,80 @@ class FirmwareLog:
     def patch(self, version):
         path = self._file(f"{version}.patch") if NUMBER.match(version) else None
         return path.read_text(encoding="utf-8") if path else None
+
+    # ---- the manual and the source, as they are in the folder the pendant's version was built from
+
+    def _source(self):
+        for version in dict.fromkeys(filter(None, [self.running, *self._all()])):
+            facts = self._file(f"{version}.json")
+            folder = self.root / json.loads(facts.read_text(encoding="utf-8")).get("source", "") if facts else None
+            if folder and folder != self.root and (folder / APP).is_dir():
+                return version, folder
+        return None, None
+
+    def _pages(self):
+        got = {i: self.written / name for i, name in _YOURS.items() if (self.written / name).is_file()}
+        _, source = self._source()
+        found = {p.relative_to(source / "docs").with_suffix("").as_posix(): p for p in (source / "docs").rglob("*.md")} if source else {}
+        rank = {s: n for n, (s, _) in enumerate(SECTIONS)}
+        numbers = lambda i: [-int(n) for n in re.findall(r"\d+", i)] if i.startswith("release_notes/v") else []
+        order = lambda i: (rank[i.split("/")[0]], _ORDER.index(i) if i in _ORDER else 99, not i.endswith("/index"), numbers(i), i)
+        return got | {i: found[i] for i in sorted((i for i in found if "/" in i and i.split("/")[0] in rank and i != "firmware/development-log"), key=order)}
+
+    @staticmethod
+    def _read(page, path):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S).strip()
+        heading = re.match(r"# (.+)\n?", text)
+        title = "Where it comes from and how it is built" if page == "yours/build" else heading[1].replace("`", "").strip() if heading else page.split("/")[-1]
+        return title, text[heading.end():].strip() if heading else text
+
+    @staticmethod
+    def _hits(text, words):
+        text = text.lower()
+        return sum(text.count(w) for w in words) if all(w in text for w in words) else 0
+
+    def manual(self, q=""):
+        names, words, items = dict(SECTIONS) | {"yours": "Your pendant"}, q.lower().split(), []
+        for page, path in self._pages().items():
+            title, text = self._read(page, path)
+            hits = self._hits(title + "\n" + text, words)
+            if hits or not words:
+                items.append({"id": page, "title": title, "section": names[page.split("/")[0]], "hits": hits})
+        return {"version": self._source()[0], "items": items}
+
+    def page(self, page):
+        path = self._pages().get(page)
+        if not path:
+            return None
+        title, text = self._read(page, path)
+        return {"id": page, "title": title, "text": text, "yours": page in _YOURS, "version": self._source()[0]}
+
+    def picture(self, name):
+        """A picture of the manual: (path, type), and nothing outside its folder."""
+        _, source = self._source()
+        if not source:
+            return None
+        top = (source / "docs/assets").resolve()
+        path = (top / name).resolve()
+        return (path, _PICTURE[path.suffix]) if path.is_relative_to(top) and path.suffix in _PICTURE and path.is_file() else None
+
+    def sources(self, q=""):
+        version, source = self._source()
+        words, items = q.lower().split(), []
+        for name, path in (_files(source) if source else {}).items():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            hits = self._hits(name + "\n" + text, words)
+            if hits or not words:
+                kind = "The program" if name.startswith(APP + "/src/") else "What the parts offer each other" if name.startswith(APP + "/include/") else "Settings and assembly" if name.startswith(APP) else "Drivers and the board"
+                items.append({"id": name, "title": path.name, "about": PARTS.get(path.stem, ""), "section": kind, "lines": len(text.splitlines()), "hits": hits})
+        rank = ("The program", "What the parts offer each other", "Drivers and the board", "Settings and assembly")
+        return {"version": version, "items": sorted(items, key=lambda i: (rank.index(i["section"]), i["id"] != APP + "/src/main.c", i["id"]))}
+
+    def source_file(self, name):
+        version, source = self._source()
+        path = _files(source).get(name) if source else None
+        return {"id": name, "title": path.name, "about": PARTS.get(path.stem, ""), "text": path.read_text(encoding="utf-8", errors="replace"), "version": version} if path else None
 
     # ---- the requests behind them, from the library
 
