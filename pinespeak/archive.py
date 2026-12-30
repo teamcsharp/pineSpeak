@@ -354,7 +354,7 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
 
 # What the delivery of an entry was recorded under.
 _SESSION = ("CASE WHEN prompts.source='note' THEN NULL WHEN prompts.id LIKE 'recording:%' THEN (SELECT session_id FROM recordings WHERE id=substr(prompts.id,11)) "
-            "ELSE substr(prompts.id,9) END")
+            "WHEN prompts.id GLOB 'capture:??????????????-part*' THEN substr(prompts.id,9,14) ELSE substr(prompts.id,9) END")
 _TRACE = "(SELECT t.@ FROM dictation_traces t WHERE t.session_id=" + _SESSION + ")"
 _PC, _APP, _HOW = (_TRACE.replace("@", name) for name in ("client_name", "target_app", "delivery_mode"))
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"

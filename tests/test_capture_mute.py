@@ -87,10 +87,10 @@ def test_every_microphone_follows_the_same_recordings(tmp_path):
 def test_the_microphone_choice_is_saved(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "pinelink_data_dir", lambda: tmp_path)
     mic, sound = (service.CaptureMute(tmp_path / n, on, Microphones()) for n, on in (("mics.json", True), ("speakers.json", False)))
-    shots, heard = types.SimpleNamespace(on=False, then="paste", area=None, locked=lambda: shots.area), service.StandIn({}, None)
+    shots, heard = types.SimpleNamespace(on=False, then="paste", when="start", area=None, locked=lambda: shots.area), service.StandIn({}, None)
     me = types.SimpleNamespace(mic_mute=mic, capture_mute=sound, snapshots=shots, stand_in=heard, config={}, win32=types.SimpleNamespace(is_win=True))
     ask = lambda body: service.PineLinkService.capture_mute_request(me, body)
-    rest = {"screenshot": False, "screenshot_then": "paste", "area": None, "area_before": "", "talkback": False, "document": False, "sound_name": False, "supported": True}
+    rest = {"screenshot": False, "screenshot_then": "paste", "screenshot_when": "start", "area": None, "area_before": "", "talkback": False, "document": False, "sound_name": False, "supported": True}
     assert ask({}) == {"ok": True, "enabled": False, "microphone": True, **rest}
     assert ask({"microphone": False})["microphone"] is False and ask({"enabled": True}) == {"ok": True, "enabled": True, "microphone": False, **rest}
     assert json.loads((tmp_path / "config.json").read_text())["mute_microphone"] is False and service.load_config()["mute_microphone"] is False
@@ -234,7 +234,7 @@ def test_only_a_listening_nabu_mutes_and_the_choice_is_saved(tmp_path, monkeypat
     mute = types.SimpleNamespace(enabled=False, hold=lambda k, s: calls.append(("hold", k)),
                                  release=lambda k: calls.append(("release", k)))
     mute.set_enabled = lambda v: setattr(mute, "enabled", v)
-    me = types.SimpleNamespace(capture_mute=mute, mic_mute=mute, snapshots=types.SimpleNamespace(on=False, then="paste", area=None, locked=lambda: None), stand_in=service.StandIn({}), config={}, win32=types.SimpleNamespace(is_win=True))
+    me = types.SimpleNamespace(capture_mute=mute, mic_mute=mute, snapshots=types.SimpleNamespace(on=False, then="paste", when="start", area=None, locked=lambda: None), stand_in=service.StandIn({}), config={}, win32=types.SimpleNamespace(is_win=True))
     ask = lambda body: service.PineLinkService.capture_mute_request(me, body)
     assert ask({})["enabled"] is False and calls == []
     assert ask({"enabled": True})["enabled"] is True

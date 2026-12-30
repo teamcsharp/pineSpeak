@@ -178,6 +178,12 @@ class ButtonEvents:
                         self._last_triple_tap_at = now_tt
                         self.append("button.triple_tap", None, "device", state="IDLE")
                 return
+            if event.get("event") == "mark":
+                # One press while it records: the pendant goes on and sets a mark there.
+                sid = self.session(event.get("session")) or (self.active or {}).get("session_id")
+                if self.active and self.active["session_id"] == sid and self.state == "RECORDING":
+                    self.append("recording.marked", sid, "device")
+                return
             if event.get("event") not in ("state", "state_change"):
                 return
             state = event.get("state")

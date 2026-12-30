@@ -222,7 +222,7 @@ class Store:
         """
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", capture_id):
             raise ValueError("Invalid capture identifier")
-        if source not in ("live_link", "quick_clipboard", "nabu", "watch"):
+        if source not in ("live_link", "quick_clipboard", "nabu", "watch", "clip"):
             raise ValueError("Invalid capture source")
         if started_at is not None and not math.isfinite(started_at):
             raise ValueError("Invalid capture time")

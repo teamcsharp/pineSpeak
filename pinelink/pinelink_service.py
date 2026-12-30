@@ -304,6 +304,7 @@ def load_config() -> dict[str, Any]:
                     "stand_in",
                     "screenshot",
                     "screenshot_then",
+                    "screenshot_when",
                     "speak_into_document",
                     "sound_name",
                     "screenshot_area",
@@ -2071,26 +2072,32 @@ def press_paste(window: int) -> bool:
 
 
 class Shot:
-    def __init__(self, source: str) -> None:
-        self.source, self.at = source, time.time()
+    def __init__(self, source: str, began: float | None = None, mark: int | None = None) -> None:
+        self.source, self.at = source, time.time() if began is None else began  # when the recording began
+        self.mark = mark  # the press on the pendant's button it was taken for
         self.name = "Screenshot " + time.strftime("%Y-%m-%d %H.%M.%S") + ".png"
         self.png = b""
         self.ready, self.ended, self.delivered = threading.Event(), threading.Event(), threading.Event()
 
 
 class Snapshots:
-    """A picture of the screen for each thing said: taken as the recording starts, kept with its words.
+    """A picture of the screen for each thing said: taken as the recording starts, or at each press
+    on the pendant's button while it records, and kept with its words.
 
     A picture finds its words by when the recording began, as Spark counted it.
     One whose recording had no words is forgotten, and never leaves this PC."""
 
     THEN = ("keep", "paste", "copy", "draw")
+    WHEN = ("start", "press")
     NEAR = 8.0  # seconds between Spark's start of a recording and this PC hearing of it
     PATIENCE = 600.0
 
     def __init__(self, on: bool, then: Any, ask: Any, upload: Any, show: Any, allowed: Any = lambda source: True) -> None:
         self.on, self.then = on, then if then in self.THEN else "paste"
         self.ask, self.upload, self.show, self.allowed = ask, upload, show, allowed
+        self.when = "start"
+        self.presses: Any = lambda: None
+        self.look = 0.25
         self.area: dict[str, Any] | None = None  # what every picture is of; without it, the screen the mouse is on
         self.borders = window_borders
         self.grab, self.flash, self.clip, self.paste = self._grab, flash_screen, picture_to_clipboard, press_paste
@@ -2106,9 +2113,35 @@ class Snapshots:
             self._holds[source] = now + seconds
             if running or not self.on or not self.allowed(source):
                 return
+            if self.when == "press":
+                threading.Thread(target=self._watch, args=(source, time.time()), name="pinelink-presses", daemon=True).start()
+                return
             shot = Shot(source)
             self._shots = self._shots[-3:] + [shot]
         threading.Thread(target=self._take, args=(shot,), name="pinelink-screenshot", daemon=True).start()
+
+    def _watch(self, source: str, began: float) -> None:
+        """One picture for each press while this recording runs."""
+        taken, last = 0, False
+        while True:
+            try:
+                told = self.presses() or {}
+            except Exception:
+                told = {}
+            # Presses of the recording before are older than this one. The pendant's start is heard of a moment late.
+            ours = [a for a in told.get("ages") or [] if isinstance(a, (int, float)) and a <= time.time() - began + 1.0]
+            for mark in range(taken + 1, len(ours) + 1):
+                shot = Shot(source, began, mark)
+                with self._lock:
+                    if not self.on or self.when != "press":
+                        return
+                    self._shots = self._shots[-11:] + [shot]
+                threading.Thread(target=self._take, args=(shot,), name="pinelink-screenshot", daemon=True).start()
+            taken = max(taken, len(ours))
+            if last:
+                return
+            last = not self._recording()  # a press just before the end is looked for once more
+            time.sleep(self.look)
 
     def release(self, source: str) -> None:
         with self._lock:
@@ -2165,11 +2198,11 @@ class Snapshots:
                 self._shots.remove(shot)
 
     def _attach(self, shot: Shot) -> None:
-        while self._recording() and shot is self._shots[-1]:
+        while self._recording() and shot.at == self._shots[-1].at:
             time.sleep(self.pause / 5)
         until, found = time.monotonic() + self.PATIENCE, None
         while time.monotonic() < until:
-            got = self.ask({"ago": round(time.time() - shot.at, 2)})
+            got = self.ask({"ago": round(time.time() - shot.at, 2), **({"mark": shot.mark} if shot.mark else {})})
             if got.get("page"):
                 found = found or time.monotonic()
                 pc = str(got.get("pc") or "")
@@ -2178,7 +2211,9 @@ class Snapshots:
                 # Where the words went is told a moment after they are kept.
                 if pc or shot.delivered.is_set() or time.monotonic() - found > 5 * self.pause:
                     made = self.upload(shot.name, got["page"], shot.png)
-                    if made and self.then == "draw":
+                    with self._lock:
+                        latest = not any(s.at == shot.at and (s.mark or 0) > (shot.mark or 0) for s in self._shots)
+                    if made and self.then == "draw" and latest:
                         shot.delivered.wait(3 * self.pause)
                         time.sleep(self.settle)
                         self.show(got["page"], made)
@@ -2186,7 +2221,7 @@ class Snapshots:
             time.sleep(self.pause)
 
     def delivered(self, session: str, mode: str, window: int) -> str:
-        """The words of a recording are where they belong. Says what was done with its picture."""
+        """The words of a recording are where they belong. Says what was done with its pictures."""
         with self._lock:
             waiting = [s for s in self._shots if not s.delivered.is_set()]
         if not waiting or not session:
@@ -2197,6 +2232,15 @@ class Snapshots:
         shot = min(waiting, key=lambda s: abs(time.time() - s.at - ago))
         if abs(time.time() - shot.at - ago) > self.NEAR:
             return "none"
+        done, all_of_it = "none", sorted((s for s in waiting if s.at == shot.at), key=lambda s: s.mark or 0)
+        for n, shot in enumerate(all_of_it):
+            if self.then == "copy" and n < len(all_of_it) - 1:  # the clipboard holds one: the last
+                shot.delivered.set()
+                continue
+            done = self._follow(shot, mode, window, came if not n else time.monotonic())
+        return done
+
+    def _follow(self, shot: Shot, mode: str, window: int, came: float) -> str:
         done = "kept"
         try:
             # Words that found no text field are on the clipboard themselves and stay there.
@@ -2674,6 +2718,8 @@ class PineLinkService:
             self._spoken, self._keep_screenshot, self._draw_on_screenshot,
             # A question to Nabu is not a prompt, and a dictation is for one computer.
             lambda source: source != "nabu" or self.nabu_mode == "dictation" and self._nabu_here)
+        self.snapshots.when = config.get("screenshot_when") if config.get("screenshot_when") in Snapshots.WHEN else "start"
+        self.snapshots.presses = self._presses
         self.snapshots.area = clean_area(config.get("screenshot_area")) if self.win32.is_win else None
         self.every_program = EveryProgram(self.stand_in, pinelink_data_dir() / "microphone-before.json")
         self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
@@ -3134,6 +3180,9 @@ class PineLinkService:
         if body.get("screenshot_then") in Snapshots.THEN:
             save_config_values({"screenshot": True, "screenshot_then": body["screenshot_then"]})
             self.snapshots.then, self.snapshots.on = body["screenshot_then"], self.win32.is_win
+        if body.get("screenshot_when") in Snapshots.WHEN:
+            save_config_values({"screenshot": True, "screenshot_when": body["screenshot_when"]})
+            self.snapshots.when, self.snapshots.on = body["screenshot_when"], self.win32.is_win
         if "area" in body:
             again = body["area"] == "again"  # what it was locked on to before it was released
             area = getattr(self.snapshots, "before", None) if again else clean_area(body["area"]) if body["area"] else None
@@ -3158,7 +3207,7 @@ class PineLinkService:
         elif body.get("recording") is False:
             self.capture_mute.release("pinebox")
         return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled,
-                "screenshot": self.snapshots.on, "screenshot_then": self.snapshots.then, "area": self.snapshots.locked() if self.win32.is_win else None,
+                "screenshot": self.snapshots.on, "screenshot_then": self.snapshots.then, "screenshot_when": self.snapshots.when, "area": self.snapshots.locked() if self.win32.is_win else None,
                 "area_before": area_name(getattr(self.snapshots, "before", None)),
                 "talkback": self.stand_in.settings["talkback"], "document": self.config.get("speak_into_document") is True,
                 "sound_name": self.config.get("sound_name") is True, "supported": self.win32.is_win}
@@ -3167,6 +3216,11 @@ class PineLinkService:
         """When a recording began and which page its words are on: by its name, or by how long ago it began."""
         st, got = self.spark.get("/notebook/spoken?" + urllib.parse.urlencode(asked), timeout=6.0)
         return got if st == 200 and isinstance(got, dict) else {}
+
+    def _presses(self) -> dict[str, Any] | None:
+        """The presses on the pendant's button in the newest recording: how many seconds ago each was."""
+        st, got = self.spark.get("/notebook/casual", timeout=3.0)
+        return ((got.get("doing") or {}).get("pendant") or {}).get("marks") if st == 200 and isinstance(got, dict) else None
 
     def _keep_screenshot(self, name: str, page: str, png: bytes) -> str | None:
         st, raw, _ = self.spark.fetch("POST", "/notebook/board?" + urllib.parse.urlencode({"name": name, "page": page}), png, timeout=60.0)
@@ -4319,7 +4373,7 @@ def make_handler(service: PineLinkService):
                 if sub == "/local/mute":  # what goes quiet on this PC while the pendant or Nabu records; the same switches as in the bubble
                     asked = self._read_json() if method == "POST" else {}
                     try:
-                        answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "talkback", "document", "sound_name", "area") if k in asked})
+                        answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "screenshot_when", "talkback", "document", "sound_name", "area") if k in asked})
                     except ValueError as exc:
                         self._send_raw(409, json.dumps({"detail": str(exc)}).encode("utf-8"))
                         return

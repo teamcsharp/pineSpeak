@@ -249,7 +249,7 @@ class Press(BaseModel):
 
 class CasualDo(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    do: Literal["on", "off", "casual", "devices", "new", "show", "watch", "command", "dictation", "sync"]
+    do: Literal["on", "off", "casual", "devices", "new", "show", "watch", "command", "dictation", "sync", "split", "whole"]
     text: str = Field("", max_length=600)
     devices: list[Literal["pendant", "nabu"]] = Field(default=[], max_length=2)
 
@@ -356,7 +356,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", ""), rewriter=None):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", ""), rewriter=None, parts=None):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -638,8 +638,10 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return Response(made, media_type="video/mp4")
 
     @app.get(base + "/notebook/spoken")
-    def when_it_began(session: str | None = Query(None, max_length=120), ago: float | None = Query(None, ge=-30, le=86400), client=read):
+    def when_it_began(session: str | None = Query(None, max_length=120), ago: float | None = Query(None, ge=-30, le=86400),
+                      mark: int | None = Query(None, ge=1, le=60), client=read):
         """One recording, by its name or by how many seconds ago it began, and the page its words are on.
+        With `mark`, the page of what was said before that press on the pendant's button.
 
         Ages, not times: the clocks of the computers and of the pendant differ."""
         now = time.time()
@@ -656,6 +658,9 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             page = db.execute("SELECT coalesce((SELECT host.id FROM prompts host WHERE host.id=p.inline_in AND host.removed_at IS NULL),p.id) FROM prompts p "
                               "WHERE p.removed_at IS NULL AND p.id IN (SELECT 'recording:'||id FROM recordings WHERE session_id=? UNION SELECT ?) LIMIT 1",
                               (row["session_id"], "capture:" + row["session_id"])).fetchone()
+            if page and mark and parts:
+                part = parts.page(db, row["session_id"], mark)
+                page = page if part is False else (part,)
         return {"session": row["session_id"], "ago": round(now - row["began"], 3), "page": page[0] if page else None, "pc": row["client_name"]}
 
     @app.get(base + "/notebook/board/shared")
@@ -989,12 +994,17 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     @app.get(base + "/notebook/casual")
     async def casual_view(client=read):
         """Is casual speak on, and which document is being spoken?"""
-        return {**await asyncio.to_thread(buttons.casual.view), "doing": await buttons.doing()}
+        return {**await asyncio.to_thread(buttons.casual.view), "split": bool(parts and parts.on), "doing": await buttons.doing()}
 
     @app.post(base + "/notebook/casual")
     async def casual_do(req: CasualDo, client=write):
         """What a click on the desktop widget does, and the same from the Notebook."""
         speech = buttons.casual
+        if req.do in ("split", "whole"):  # does the pendant's button, pressed while it records, begin a new request?
+            if parts is None:
+                raise HTTPException(404, "That is not possible right now")
+            parts.switch(req.do == "split")
+            return {**speech.view(), "split": parts.on}
         if req.do in ("on", "off"):
             return speech.switch(req.do == "on")
         if req.do == "devices":

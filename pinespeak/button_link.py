@@ -901,6 +901,8 @@ class ButtonLink:
                 s["pending"][sid] = {"started_at": at, "stopped": False,
                     "sdk_start_cursor": cursor, "sdk_start_epoch": s["connection_epoch"],
                     "sdk_start_boot": s["boot_id"]}
+                if getattr(self.worker, "parts", None):
+                    self.worker.parts.began(sid, at)
                 self.emit(s, "recording.started", {"segment_id": sid, "session_id": sid, "started_at": at})
                 s["pending"][sid]["start_event_id"] = s["cursor"]
                 if hasattr(self.worker.store, "trace_upsert"):
@@ -909,6 +911,8 @@ class ButtonLink:
                 item = s["pending"][sid]
                 if kind == "recording.stopped" and not item["stopped"]:
                     self.stopped(s, sid, item, at)
+                elif kind == "recording.marked" and not item["stopped"] and getattr(self.worker, "parts", None):
+                    self.worker.parts.marked(sid, at)
                 elif kind in ("recording.paused", "recording.resumed"):
                     self.emit(s, kind, {"segment_id": sid, "session_id": sid})
         # Consume the contiguous owned-epoch prefix before a reconnect reset.

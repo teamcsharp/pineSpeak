@@ -188,10 +188,18 @@ async function watch() {
   if (Date.now() - lockAt > 4000) { lockAt = Date.now(); void ask('/local/mute').then(lockFrom).catch(() => {}); }
   try { const got = await ask('/notebook/casual'); now = wanted === null ? got : {...got, on: wanted, devices: now.devices}; reached = true; missed = 0; } catch { reached = ++missed < 3; }  // one late answer is not worth a message
   if (!widget) return;
-  tell(); void lookForUpdate();
+  tell(); void lookForUpdate(); countPresses();
   if (queued && reached && !speaking()) { queued = false; void rebuildAll(); }
   const busy = ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
   timer = setTimeout(watch, !reached ? 5000 : busy ? 200 : 600);
+}
+// A press on the pendant's button while it records: said here at once, as the pendant itself only buzzes.
+let counted = null;
+function countPresses() {
+  const m = now.doing?.pendant?.marks; if (!m) return;
+  const n = m.ages?.length || 0, before = counted; counted = {session: m.session, n};
+  if (!before || before.session !== m.session || n <= before.n || now.doing.pendant.step !== 'listening') return;
+  widget?.webContents.send('fire', 'double'); if (now.split) note('Request ' + (n + 1));
 }
 // The stand-in for your voice: a hidden page feeds the virtual microphone. PineLink says when something is recorded.
 const VOICE = path.join(__dirname, 'pinespeak-voice.html');
@@ -466,6 +474,7 @@ function optionsMenu(mutes, standing) {
     ...repeat, {label: 'What I say', enabled: false},
     ...[['Is typed into the window I am in', []], ['Goes into one document: every device', ['pendant', 'nabu']], ['Goes into one document: only Nabu', ['nabu']], ['Goes into one document: only the pendant', ['pendant']]].map(([label, devices]) =>
       ({label, type: 'radio', checked: String(now.on ? now.devices || ['pendant', 'nabu'] : []) === String(devices), click: () => void perform({do: 'devices', devices}).catch(e => note(e.message))})),
+    ...(typeof now.split === 'boolean' ? [{type: 'separator'}, {label: "The pendant's button, pressed while I speak, starts a new request", type: 'checkbox', checked: now.split, click: m => void ask('/notebook/casual', {do: m.checked ? 'split' : 'whole'}).then(g => { now = {...now, split: g.split}; note(g.split ? 'Press the pendant while you speak: a new request' : 'Each recording is one request'); }).catch(e => note(e.message))}] : []),
     {type: 'separator'},
     {...go('Open the document' + (now.words ? ' (' + now.words.toLocaleString('en-US') + (now.words === 1 ? ' word)' : ' words)') : ''), {do: 'document'}), enabled: !!now.page}, go('Start a new document', {do: 'new'}), go('Open PineNote', {do: 'notebook'}),
     {type: 'separator'},
@@ -474,7 +483,8 @@ function optionsMenu(mutes, standing) {
     {label: 'Size', submenu: [...SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)})), {type: 'separator'}, {label: 'Now ' + state.size + ' × ' + state.size + '. Drag a corner for any size', enabled: false}]},
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); hand?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
-    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, ...[['paste', 'Paste it right after the words'], ['copy', 'Leave it on the clipboard'], ['keep', 'Only keep it on the page'], ['draw', 'Open it to crop and draw']].map(([k, label]) =>
+    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, ...(mutes.screenshot_when ? [...[['start', 'As I begin to speak'], ['press', "Only when I press the pendant's button while I speak"]].map(([k, label]) =>
+      ({label, type: 'radio', checked: mutes.screenshot_when === k, click: () => void ask('/local/mute', {screenshot_when: k}).catch(e => note(e.message))})), {type: 'separator'}] : []), ...[['paste', 'Paste it right after the words'], ['copy', 'Leave it on the clipboard'], ['keep', 'Only keep it on the page'], ['draw', 'Open it to crop and draw']].map(([k, label]) =>
       ({label, type: 'radio', checked: mutes.screenshot_then === k, click: () => void ask('/local/mute', {screenshot_then: k}).catch(e => note(e.message))}))]}] : []), mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(typeof mutes.document === 'boolean' ? [mute('Speak into the open document', 'document')] : []), ...(typeof mutes.sound_name === 'boolean' ? [mute('Show the name of the sound', 'sound_name')] : []), ...(standing?.supported ? [{label: 'Others hear instead', submenu: [...(typeof standing.settings.talkback === 'boolean' ? [{label: 'Talkback: I hear it too', type: 'checkbox', checked: standing.settings.talkback, click: m => void ask('/local/voice', {talkback: m.checked}).catch(e => note(e.message))}] : []), ...(typeof standing.settings.tinkle === 'boolean' ? [{label: 'Add tinkling to the sound', type: 'checkbox', checked: standing.settings.tinkle || standing.settings.style === 'tinkle', enabled: !['off', 'silence', 'tinkle'].includes(standing.settings.style), click: m => void ask('/local/voice', {tinkle: m.checked}).catch(e => note(e.message))}] : []), {label: 'In every program', type: 'checkbox', checked: standing.settings.everywhere === true, click: m => void ask('/local/voice', {everywhere: m.checked}).catch(e => note(e.message))}, {type: 'separator'}, ...STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))]}] : [])] : []),
     {type: 'separator'}, {label: 'Rebuild everything', accelerator: 'F5', registerAccelerator: false, click: () => void rebuildAll()},
     {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}];

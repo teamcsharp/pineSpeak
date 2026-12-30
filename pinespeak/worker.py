@@ -15,6 +15,7 @@ from .adapters import Clip,Whisper,session_id
 from .media import Media,atomic_json,digest_file
 from .archive import clip_time
 from . import onair
+from .parts import Parts
 from .commands import CommandCenter
 from .store import StoreConflict
 
@@ -202,6 +203,7 @@ class Worker:
         self.operation=asyncio.Lock()
         self.live_link=None
         self.commands=CommandCenter(store,config.clients_file.parent/"targets.json")
+        self.parts=Parts(store,self.transcribe_part,self.sound_of)
         self.commands.recorded=lambda pid,triggers:onair.clip(store,self.whisper,pid,triggers)
 
     def look_now(self):
@@ -779,6 +781,8 @@ class Worker:
                 command=await self.commands.consider("recording:"+row["id"],result["text"],self.recording_ended(row))
                 self.store.finish_transcript(job,result["text"],result["model"],result["language"])
                 self.commands.start(command)
+                if getattr(self,"parts",None):
+                    self.parts.begin(row,command)
                 self.last_transcribed=time.time()
                 txt_clean=str(result.get("text") or "").strip()
                 self.store.trace_upsert(
@@ -837,6 +841,23 @@ class Worker:
     QUICK_RETRIES=20
     OFFLOAD_BACKOFF=900
     OFFLOAD_INVENTORY_MAX_AGE=600
+
+    async def transcribe_part(self,pcm):
+        async with self.whisper.inference_lock:
+            return await self.whisper.transcribe_pcm(pcm)
+
+    async def sound_of(self,rid):
+        """A recording as 16 kHz mono samples."""
+        proc=await asyncio.create_subprocess_exec("ffmpeg","-nostdin","-loglevel","error","-i",str(self.media.audio(rid)),
+            "-ar","16000","-ac","1","-c:a","pcm_s16le","-f","s16le","pipe:1",stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+        try:
+            pcm,_=await asyncio.wait_for(proc.communicate(),120)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+        if proc.returncode or not pcm:
+            raise RuntimeError("Audio preprocessing failed")
+        return pcm
 
     async def delete_device_session(self,sid,actor,inventory=None):
         """Delete one verified session from the Clip; the caller holds operation.
