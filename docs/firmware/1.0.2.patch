@@ -1,0 +1,1452 @@
+--- a/applications/clip/CMakeLists.txt
++++ b/applications/clip/CMakeLists.txt
+@@ -34,6 +34,7 @@
+     src/haptic.c
+     src/button.c
+     src/display.c
++    src/glyphy.c
+     src/icons.c
+     src/wifi.c
+     src/wifi_udp.c
+--- a/applications/clip/VERSION
++++ b/applications/clip/VERSION
+@@ -1,4 +1,4 @@
+ VERSION_MAJOR = 1
+ VERSION_MINOR = 0
+-PATCHLEVEL = 1
++PATCHLEVEL = 3
+ VERSION_TWEAK = 0
+--- a/applications/clip/include/display.h
++++ b/applications/clip/include/display.h
+@@ -29,9 +29,8 @@
+ 	UI_STATE_OFF = 0,              /**< Display off */
+ 	UI_STATE_PAIRING_GUIDE,        /**< Pairing guide (BLE not bonded) */
+ 	UI_STATE_STATUS_BAR,           /**< Status bar with battery/connection */
+-	UI_STATE_REC_WAVE,             /**< Recording with wave animation */
+-	UI_STATE_REC_DOT,              /**< Recording with dot animation */
+-	UI_STATE_MARKING,              /**< Bookmark animation */
++	UI_STATE_REC_WAVE,             /**< Recording: Glyphy follows the voice */
++	UI_STATE_GLYPHY,               /**< Glyphy: an emotion or a task */
+ 	UI_STATE_PAUSED,               /**< Paused recording */
+ 	UI_STATE_POWER_OFF,            /**< Power-off confirmation */
+ 	UI_STATE_USB_CONNECTED,        /**< USB plugged in */
+@@ -78,7 +77,19 @@
+ 	UI_EVENT_USB_BLOCKED,          /**< USB MSC active, cannot record */
+ 	UI_EVENT_WIFI_ON,              /**< WiFi AP or STA came up */
+ 	UI_EVENT_WIFI_OFF,             /**< WiFi AP or STA went down */
++	UI_EVENT_SYNC,                 /**< A transfer started */
++	UI_EVENT_GLYPHY_TASK,          /**< Show the task from display_show_task() */
+ 	UI_EVENT_ANIM_TICK,            /**< Animation frame tick (internal) */
++};
++
++/**
++ * @brief What Glyphy can be asked to show while the device is not recording
++ */
++enum glyphy_task {
++	GLYPHY_TASK_NONE = 0,
++	GLYPHY_TASK_READING,           /**< The host is transcribing */
++	GLYPHY_TASK_TYPED,             /**< The words reached the text box */
++	GLYPHY_TASK_HISTORY,           /**< Double-tap: clipboard history */
+ };
+ 
+ /* =============================================================================
+@@ -230,4 +241,9 @@
+  */
+ void display_notify_usb_mode(bool on);
+ 
++/**
++ * @brief Show a task; ignored while recording. Safe from any thread.
++ */
++int display_show_task(enum glyphy_task task);
++
+ #endif /* CLIP_DISPLAY_H */
+--- /dev/null
++++ b/applications/clip/include/glyphy.h
+@@ -0,0 +1,45 @@
++/*
++ * Glyphy on the Clip's 88x48 OLED.
++ *
++ * The face is the canonical 24x6 sprite shared by Quanta
++ * (system/src/avatar/glyphy.js) and Pine Box Radio (orchestrator-glass.js),
++ * drawn cell for cell. The moods are Pine Box Radio's. Do not restyle it.
++ *
++ * No Zephyr dependency: the same file renders the previews on a computer.
++ */
++#ifndef CLIP_GLYPHY_H
++#define CLIP_GLYPHY_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++enum glyphy_mood {
++	GLYPHY_PLEASED = 0,     /* the first GLYPHY_EMOTIONS are the random ones */
++	GLYPHY_THINKING,
++	GLYPHY_ANGRY,
++	GLYPHY_ANXIOUS,
++	GLYPHY_RUSHING,
++	GLYPHY_ROLLING,
++	GLYPHY_GLUM,
++	GLYPHY_EMOTIONS,
++	GLYPHY_LISTENING = GLYPHY_EMOTIONS, /* mouth and side bars follow level */
++	GLYPHY_WORKING,         /* Quanta's tool_calling: a spinner */
++	GLYPHY_ASLEEP,
++};
++
++/* Animation step length the moods are drawn for. */
++#define GLYPHY_STEP_MS 125
++
++/* The idle screen: he fills up like a battery at the left edge, leaving the
++ * right 22 columns free. Eyes closed when not awake (no host connected). */
++void glyphy_battery(uint8_t *buf, int percent, bool charging, bool awake, uint32_t step);
++
++/* Syncing: he leans in from the right edge and winks. The left 40 columns are
++ * free above row 28. */
++void glyphy_peek(uint8_t *buf, uint32_t elapsed_ms, bool done);
++
++/* Draws into a cleared 88x48 page buffer. small leaves the bottom 12 rows
++ * free for a caption. level is 0..100 and only used when listening. */
++void glyphy_draw(uint8_t *buf, enum glyphy_mood mood, uint32_t step, int level, bool small);
++
++#endif
+--- a/applications/clip/src/at_commands.c
++++ b/applications/clip/src/at_commands.c
+@@ -793,6 +793,19 @@
+     k_sleep(K_MSEC(100));
+ }
+ 
++/* GLYPHY Command Handler - the host tells Glyphy what it is doing */
++static int cmd_glyphy_handler(struct at_cmd_ctx *ctx, char *response, size_t len)
++{
++    if (ctx->args && strcmp(ctx->args, "reading") == 0) {
++        display_show_task(GLYPHY_TASK_READING);
++    } else if (ctx->args && strcmp(ctx->args, "typed") == 0) {
++        display_show_task(GLYPHY_TASK_TYPED);
++    } else {
++        return create_json_response(false, "Use reading or typed", NULL, response, len);
++    }
++    return create_json_response(true, NULL, NULL, response, len);
++}
++
+ /* BRIGHTNESS Command Handler - Get/Set OLED brightness */
+ static int cmd_brightness_handler(struct at_cmd_ctx *ctx, char *response, size_t len)
+ {
+@@ -3187,6 +3200,15 @@
+ 
+ 
+ 
++    /* GLYPHY - Show what the host is doing */
++    static const struct at_command glyphy_cmd = {
++        .name = "GLYPHY",
++        .flags = AT_CMD_SET,
++        .handler = cmd_glyphy_handler,
++    };
++    err = at_server_register_cmd(&glyphy_cmd);
++    if (err) return err;
++
+     /* BRIGHTNESS - Get/Set OLED brightness */
+     static const struct at_command brightness_cmd = {
+         .name = "BRIGHTNESS",
+--- a/applications/clip/src/audio.c
++++ b/applications/clip/src/audio.c
+@@ -1173,8 +1173,8 @@
+             }
+ 
+             /* Calculate energy level for visualization.
+-             * Skip when BLE vis not subscribed AND display is in REC_DOT
+-             * (no display animation needs the data). Always calculate when
++             * Skip when BLE vis not subscribed AND the display is not
++             * following the voice. Always calculate when
+              * BLE client is subscribed or display shows REC_WAVE.
+              */
+             if (ble_is_audio_vis_subscribed() ||
+--- a/applications/clip/src/clip_event.c
++++ b/applications/clip/src/clip_event.c
+@@ -771,6 +771,9 @@
+         if (item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK) {
+             result = ble_notify_button_double_click(item.ble_epoch, item.posted_at_ms) == 0
+                 ? CLIP_EVENT_OK : CLIP_EVENT_ERROR;
++            if (result == CLIP_EVENT_OK) {
++                display_show_task(GLYPHY_TASK_HISTORY);
++            }
+         } else {
+             result = execute_transition(item.event, current, new_state);
+         }
+--- a/applications/clip/src/display.c
++++ b/applications/clip/src/display.c
+@@ -10,9 +10,10 @@
+ #include <zephyr/pm/device.h>
+ #include <zephyr/logging/log.h>
+ #include <string.h>
+-#include <math.h>
++#include <zephyr/random/random.h>
+ 
+ #include "display.h"
++#include "glyphy.h"
+ #include "wifi.h"
+ #include "icons.h"
+ #include "audio.h"
+@@ -42,7 +43,15 @@
+ #define DISPLAY_EVENT_QUEUE_SIZE  16
+ #define DISPLAY_ANIMATION_PERIOD  K_MSEC(50)
+ #define DISPLAY_STATUS_TIMEOUT_MS       CONFIG_CLIP_DISPLAY_STATUS_TIMEOUT_MS
+-#define DISPLAY_REC_WAVE_TIMEOUT_MS 10000
++/* Recording: smooth while the talk starts, then calmer to save battery. */
++#define DISPLAY_REC_SMOOTH_MS        10000
++#define DISPLAY_REC_CALM_PERIOD      K_MSEC(150)
++#define GLYPHY_EMOTION_MS            2200
++#define GLYPHY_MARK_MS               900
++#define GLYPHY_NOTE_MS               1800
++#define GLYPHY_WORK_MAX_MS           20000
++#define GLYPHY_SYNC_MIN_MS           2600     /* leans in and winks at least once */
++#define GLYPHY_SYNCED_MS             1300
+ /* The USB icon on VBUS, then the status bar for its own DISPLAY_STATUS_TIMEOUT_MS. */
+ #define DISPLAY_USB_TIMEOUT_MS       3000
+ /* A paired phone or computer connecting wakes the screen for this long. What
+@@ -64,37 +73,8 @@
+  * Recording Screen
+  * ============================================================================= */
+ 
+-/* Fourteen rounded bars in fixed positions stretch and shrink with the
+- * voice. Each follows the level at its own phase, so the row does not move
+- * as one block; a quiet room leaves a row of dashes. The level is already
+- * log-scaled (audio_get_energy_fine), so a voice next to the mic does not
+- * sit on the ceiling either. */
+-#define WAVE_BAR_COUNT          14
+-#define WAVE_BAR_WIDTH          4
+-#define WAVE_BAR_GAP            2
+-#define WAVE_X0                 ((OLED_WIDTH - (WAVE_BAR_COUNT * WAVE_BAR_WIDTH + \
+-                                                (WAVE_BAR_COUNT - 1) * WAVE_BAR_GAP)) / 2)
+-#define WAVE_Y_MID              24
+-#define WAVE_MIN_HEIGHT         2                       /* silence: a dash */
+-#define WAVE_LO_STRETCH         6                       /* px at full level, quietest phase */
+-#define WAVE_HI_STRETCH         37                      /* px at full level, loudest phase */
+-#define WAVE_RELEASE_PER_TICK   5                       /* of 100, per 50 ms tick */
+-
+-/* Dot Circle Animation */
+-#define DOT_CIRCLE_STABLE_RADIUS  4
+-#define DOT_CIRCLE_MAX_RADIUS     8
+-#define DOT_CIRCLE_ANIM_FRAMES    8
+-
+-/* Mark Animation */
+-#define MARK_ANIM_FRAMES          10
+-#define MARK_WHITE_CIRCLE_MAX_RADIUS   6
+-#define MARK_WHITE_CIRCLE_STABLE_RADIUS 4
+-#define MARK_BLACK_CIRCLE_MAX_RADIUS   4
+-#define MARK_BLACK_CIRCLE_STABLE_RADIUS 3
+-#define MARK_LINE_THICKNESS           2
+-#define MARK_LINE_STABLE_LENGTH       12
+-#define MARK_LINE_MAX_LENGTH          14
+-#define MARK_LINE_OFFSET_FROM_WHITE   2
++/* Voice level shown by Glyphy: fast attack, slow release */
++#define LEVEL_RELEASE_PER_50MS  5
+ 
+ /* =============================================================================
+  * Module State
+@@ -115,10 +95,25 @@
+ 	return g_ui_state;
+ }
+ 
+-/* Recording screen: one height and one phase per bar */
+-static uint8_t g_wave_height[WAVE_BAR_COUNT];
+-static uint8_t g_wave_phase[WAVE_BAR_COUNT];
+-static uint8_t g_wave_level;
++/* Recording screen: the voice level Glyphy follows */
++static uint8_t g_level;
++static int64_t g_level_ms;
++static int64_t g_mark_until_ms;
++
++/* Glyphy between recordings: an emotion, then what the device or its host is
++ * doing. Owned by the display thread, except the request slot. */
++static enum glyphy_mood g_gly_mood;
++static const char *g_gly_caption;
++static enum { GLY_EMOTION, GLY_TASK, GLY_SYNC, GLY_SYNCED } g_gly_kind;
++static int64_t g_gly_since_ms;
++static int64_t g_gly_until_ms;
++static atomic_t g_gly_request = ATOMIC_INIT(GLYPHY_TASK_NONE);
++static enum glyphy_task g_gly_next = GLYPHY_TASK_NONE;
++static uint8_t g_last_emotion = GLYPHY_EMOTIONS;
++
++/* What the panel shows, so that a still face costs no I2C traffic */
++static uint8_t g_shadow[OLED_BUF_SIZE];
++static bool g_shadow_valid;
+ 
+ /* Display status */
+ static struct display_status g_status = {
+@@ -133,8 +128,6 @@
+ static bool g_recording = false;
+ static bool g_has_untransferred = false;
+ 
+-/* REC_DOT animation tracking */
+-static bool g_dot_animation_played = false;
+ static int64_t g_rec_wave_start_ms = 0;
+ static int64_t g_status_bar_start_ms = 0;
+ 
+@@ -165,7 +158,6 @@
+ static void render_current_state(void);
+ static void draw_char_6x12(uint8_t *buf, char c, int x, int y);
+ static int draw_string_6x12(uint8_t *buf, const char *str, int x, int y);
+-static void draw_string_8x16(uint8_t *buf, const char *str, int x, int y);
+ 
+ /* Event queue */
+ K_MSGQ_DEFINE(display_event_queue, sizeof(enum ui_event),
+@@ -215,167 +207,6 @@
+ 	memset(buf, 0, OLED_BUF_SIZE);
+ }
+ 
+-/* =============================================================================
+- * Recording Animation - Wave with Audio Energy
+- * ============================================================================= */
+-
+-/* sin(2*pi*k/64) * 127 for k = 0..63, and how far each bar's phase moves
+- * per tick: the bars with different speeds never move in lockstep. */
+-static const int8_t wave_sine[64] = {
+-	0, 12, 25, 37, 49, 60, 71, 81, 90, 98, 106, 112, 117,
+-	122, 125, 126, 127, 126, 125, 122, 117, 112, 106, 98, 90, 81,
+-	71, 60, 49, 37, 25, 12, 0, -12, -25, -37, -49, -60, -71,
+-	-81, -90, -98, -106, -112, -117, -122, -125, -126, -127, -126, -125, -122,
+-	-117, -112, -106, -98, -90, -81, -71, -60, -49, -37, -25, -12,
+-};
+-
+-static const uint8_t wave_speed[WAVE_BAR_COUNT] = {
+-	3, 4, 3, 5, 4, 3, 4, 5, 3, 4, 5, 3, 4, 4,
+-};
+-
+-static void wave_reset(void)
+-{
+-	for (int i = 0; i < WAVE_BAR_COUNT; i++) {
+-		g_wave_height[i] = WAVE_MIN_HEIGHT;
+-		g_wave_phase[i] = (uint8_t)(i * 23);
+-	}
+-	g_wave_level = 0;
+-}
+-
+-static void wave_step(void)
+-{
+-	int level = audio_get_energy_fine();    /* 0..100, linear in dB */
+-
+-	if (level < 0) {
+-		level = 0;
+-	} else if (level > 100) {
+-		level = 100;
+-	}
+-
+-	/* Fast attack, slow release: a syllable stays visible while it decays. */
+-	if (level >= g_wave_level) {
+-		g_wave_level = (uint8_t)level;
+-	} else if (g_wave_level > WAVE_RELEASE_PER_TICK) {
+-		g_wave_level -= WAVE_RELEASE_PER_TICK;
+-	} else {
+-		g_wave_level = 0;
+-	}
+-
+-	for (int i = 0; i < WAVE_BAR_COUNT; i++) {
+-		int mod = (wave_sine[g_wave_phase[i] & 63] + 127) / 2;    /* 0..127 */
+-		int target = WAVE_MIN_HEIGHT +
+-			(g_wave_level * (WAVE_LO_STRETCH + WAVE_HI_STRETCH * mod / 127)) / 100;
+-		int height = g_wave_height[i];
+-
+-		g_wave_phase[i] += wave_speed[i];
+-
+-		/* Each bar eases towards its target and always gets there: an
+-		 * integer step of 0 would leave it a few pixels short. */
+-		if (target > height) {
+-			int step = (target - height) * 3 / 5;
+-			height += step ? step : 1;
+-		} else if (target < height) {
+-			int step = (height - target) / 4;
+-			height -= step ? step : 1;
+-		}
+-		g_wave_height[i] = (uint8_t)height;
+-	}
+-}
+-
+-static void render_recording_wave(uint8_t *buf)
+-{
+-	clear_screen(buf);
+-
+-	for (int i = 0; i < WAVE_BAR_COUNT; i++) {
+-		int height = g_wave_height[i];
+-		int top = WAVE_Y_MID - height / 2;
+-		int x = WAVE_X0 + i * (WAVE_BAR_WIDTH + WAVE_BAR_GAP);
+-
+-		for (int y = top; y < top + height; y++) {
+-			/* The end rows are 2 px narrower: a rounded bar. */
+-			int inset = (height >= 5 && (y == top || y == top + height - 1)) ? 1 : 0;
+-
+-			for (int dx = inset; dx < WAVE_BAR_WIDTH - inset; dx++) {
+-				set_pixel_direct(buf, x + dx, y);
+-			}
+-		}
+-	}
+-}
+-
+-/* =============================================================================
+- * Dot Circle Animation
+- * ============================================================================= */
+-
+-static void draw_circle_mark(uint8_t *buf, int radius, float scale)
+-{
+-	const int x_mid = OLED_WIDTH / 2;
+-	const int y_mid = OLED_HEIGHT / 2;
+-
+-	int scaled_radius = (int)(radius * scale);
+-	if (scaled_radius < 1) scaled_radius = 1;
+-
+-	for (int dy = -scaled_radius; dy <= scaled_radius; dy++) {
+-		for (int dx = -scaled_radius; dx <= scaled_radius; dx++) {
+-			int x = x_mid + dx;
+-			int y = y_mid + dy;
+-
+-			if (x < 0 || x >= OLED_WIDTH || y < 0 || y >= OLED_HEIGHT) {
+-				continue;
+-			}
+-
+-			int dist_sq = dx * dx + dy * dy;
+-			int radius_sq = scaled_radius * scaled_radius;
+-
+-			if (dist_sq <= radius_sq) {
+-				set_pixel_direct(buf, x, y);
+-			}
+-		}
+-	}
+-}
+-
+-static void render_dot_circle(uint8_t *buf, int frame)
+-{
+-	clear_screen(buf);
+-
+-	/* Calculate current radius: stable → max → stable */
+-	const int total_frames = DOT_CIRCLE_ANIM_FRAMES;
+-	float phase = (float)frame / (float)total_frames;
+-	float sine_val = (1.0f - (float)cosf(phase * 6.28318f)) / 2.0f;
+-
+-	int current_radius = DOT_CIRCLE_STABLE_RADIUS +
+-		(int)((DOT_CIRCLE_MAX_RADIUS - DOT_CIRCLE_STABLE_RADIUS) * sine_val);
+-
+-	draw_circle_mark(buf, current_radius, 1.0f);
+-}
+-
+-/* Paused: the pause bars beside the elapsed time, both standing still (the
+- * audio thread counts encoded frames, and encodes none while paused). The
+- * screen is drawn once and then left alone, as the recording screen is: one
+- * lit dot for the whole recording is what the battery can afford. */
+-static void render_paused(uint8_t *buf)
+-{
+-	char text[10];
+-	uint32_t secs = audio_recording_elapsed_sec();
+-
+-	clear_screen(buf);
+-	for (int y = 17; y < 31; y++) {
+-		for (int x = PAUSE_X - 4; x <= PAUSE_X - 2; x++) {
+-			set_pixel_direct(buf, x, y);
+-		}
+-		for (int x = PAUSE_X + 2; x <= PAUSE_X + 4; x++) {
+-			set_pixel_direct(buf, x, y);
+-		}
+-	}
+-	if (secs >= 3600U) {
+-		snprintk(text, sizeof(text), "%u:%02u:%02u", (unsigned int)(secs / 3600U),
+-			 (unsigned int)((secs % 3600U) / 60U), (unsigned int)(secs % 60U));
+-	} else {
+-		snprintk(text, sizeof(text), "%02u:%02u",
+-			 (unsigned int)(secs / 60U), (unsigned int)(secs % 60U));
+-	}
+-	draw_string_8x16(buf, text, PAUSE_TIME_X, PAUSE_TIME_Y);
+-}
+-
+ /* The two lines of the next prompt, each cut to PROMPT_LEN characters. */
+ static void set_prompt(const char *headline, const char *reason)
+ {
+@@ -398,103 +229,6 @@
+ 	draw_string_6x12(buf, g_prompt_l1, (OLED_WIDTH - (int)strlen(g_prompt_l1) * 6 + 1) / 2, 16);
+ 	draw_string_6x12(buf, g_prompt_l2, (OLED_WIDTH - (int)strlen(g_prompt_l2) * 6 + 1) / 2, 30);
+ }
+-
+-/* =============================================================================
+- * Mark Animation
+- * ============================================================================= */
+-
+-static void draw_black_circle(uint8_t *buf, int radius, float scale)
+-{
+-	const int x_mid = OLED_WIDTH / 2;
+-	const int y_mid = OLED_HEIGHT / 2;
+-
+-	int scaled_radius = (int)(radius * scale);
+-	if (scaled_radius < 0) scaled_radius = 0;
+-
+-	for (int dy = -scaled_radius; dy <= scaled_radius; dy++) {
+-		for (int dx = -scaled_radius; dx <= scaled_radius; dx++) {
+-			int x = x_mid + dx;
+-			int y = y_mid + dy;
+-
+-			if (x < 0 || x >= OLED_WIDTH || y < 0 || y >= OLED_HEIGHT) {
+-				continue;
+-			}
+-
+-			int dist_sq = dx * dx + dy * dy;
+-			int radius_sq = scaled_radius * scaled_radius;
+-
+-			if (dist_sq <= radius_sq) {
+-				clear_pixel_direct(buf, x, y);
+-			}
+-		}
+-	}
+-}
+-
+-static void draw_vertical_lines(uint8_t *buf, int white_circle_radius,
+-				int line_length, int thickness, int offset_pixels)
+-{
+-	const int x_mid = OLED_WIDTH / 2;
+-	const int y_mid = OLED_HEIGHT / 2;
+-
+-	int top_start_y = y_mid - white_circle_radius - offset_pixels;
+-	int bottom_start_y = y_mid + white_circle_radius + offset_pixels;
+-
+-	for (int i = 0; i < line_length; i++) {
+-		for (int t = 0; t < thickness; t++) {
+-			int x = x_mid - (thickness / 2) + t;
+-			int y = top_start_y - i;
+-			if (x >= 0 && x < OLED_WIDTH && y >= 0 && y < OLED_HEIGHT) {
+-				set_pixel_direct(buf, x, y);
+-			}
+-		}
+-	}
+-
+-	for (int i = 0; i < line_length; i++) {
+-		for (int t = 0; t < thickness; t++) {
+-			int x = x_mid - (thickness / 2) + t;
+-			int y = bottom_start_y + i;
+-			if (x >= 0 && x < OLED_WIDTH && y >= 0 && y < OLED_HEIGHT) {
+-				set_pixel_direct(buf, x, y);
+-			}
+-		}
+-	}
+-}
+-
+-static float get_animation_progress(int frame, int total_frames)
+-{
+-	float phase = (float)frame / (float)total_frames;
+-	float sine_val = (1.0f - (float)cosf(phase * 6.28318f)) / 2.0f;
+-	return sine_val;
+-}
+-
+-static void render_mark_animation(uint8_t *buf, int frame)
+-{
+-	clear_screen(buf);
+-
+-	float anim_value = get_animation_progress(frame, MARK_ANIM_FRAMES);
+-
+-	int white_radius = MARK_WHITE_CIRCLE_STABLE_RADIUS +
+-		(int)((MARK_WHITE_CIRCLE_MAX_RADIUS - MARK_WHITE_CIRCLE_STABLE_RADIUS) * anim_value);
+-	draw_circle_mark(buf, white_radius, 1.0f);
+-
+-	int black_radius;
+-	if (anim_value <= 0.5f) {
+-		black_radius = (int)(MARK_BLACK_CIRCLE_MAX_RADIUS * (anim_value * 2.0f));
+-	} else {
+-		float contract = 1.0f - ((anim_value - 0.5f) * 2.0f);
+-		black_radius = MARK_BLACK_CIRCLE_STABLE_RADIUS +
+-			(int)((MARK_BLACK_CIRCLE_MAX_RADIUS - MARK_BLACK_CIRCLE_STABLE_RADIUS) * contract);
+-	}
+-	draw_black_circle(buf, black_radius, 1.0f);
+-
+-	int line_length = MARK_LINE_STABLE_LENGTH +
+-		(int)((MARK_LINE_MAX_LENGTH - MARK_LINE_STABLE_LENGTH) * anim_value);
+-	draw_vertical_lines(buf, white_radius, line_length, MARK_LINE_THICKNESS,
+-			    MARK_LINE_OFFSET_FROM_WHITE);
+-}
+-
+-/* Mark animation frame counter */
+-static int g_mark_frame = 0;
+ 
+ /* =============================================================================
+  * Display Flush
+@@ -516,87 +250,135 @@
+ 	display_write(display_dev, 0, 0, &desc, display_buffer);
+ }
+ 
++static void flush_if_changed(void)
++{
++	if (g_shadow_valid && memcmp(g_shadow, display_buffer, OLED_BUF_SIZE) == 0) {
++		return;
++	}
++	memcpy(g_shadow, display_buffer, OLED_BUF_SIZE);
++	g_shadow_valid = true;
++	flush_display();
++}
++
++/* =============================================================================
++ * Glyphy
++ * ============================================================================= */
++
++static void render_glyphy(uint8_t *buf, enum glyphy_mood mood, const char *caption)
++{
++	uint32_t step = (uint32_t)(k_uptime_get() / GLYPHY_STEP_MS);
++
++	clear_screen(buf);
++	glyphy_draw(buf, mood, step, g_level, caption != NULL);
++	if (caption) {
++		draw_string_6x12(buf, caption,
++				 (OLED_WIDTH - (int)strlen(caption) * 6 + 1) / 2, 36);
++	}
++}
++
++/* Recording: he listens, and his mouth and the side bars follow the voice. */
++static void render_listening(uint8_t *buf)
++{
++	int64_t now = k_uptime_get();
++	int level = CLAMP(audio_get_energy_fine(), 0, 100);
++	int fall = (int)(MIN(now - g_level_ms, 1000) * LEVEL_RELEASE_PER_50MS / 50);
++
++	/* A syllable stays visible while it decays. */
++	g_level_ms = now;
++	g_level = (uint8_t)MAX(level, (int)g_level - fall);
++
++	if (now < g_mark_until_ms) {
++		render_glyphy(buf, GLYPHY_PLEASED, "Marked");
++	} else {
++		render_glyphy(buf, GLYPHY_LISTENING, NULL);
++	}
++}
++
++/* Paused: asleep beside the elapsed time. Drawn once and then left alone (the
++ * audio thread counts encoded frames, and encodes none while paused). */
++static void render_paused(uint8_t *buf)
++{
++	char text[14];
++	uint32_t secs = audio_recording_elapsed_sec();
++
++	if (secs >= 3600U) {
++		snprintk(text, sizeof(text), "%u:%02u:%02u", (unsigned int)(secs / 3600U),
++			 (unsigned int)((secs % 3600U) / 60U), (unsigned int)(secs % 60U));
++	} else {
++		snprintk(text, sizeof(text), "Paused %02u:%02u",
++			 (unsigned int)(secs / 60U), (unsigned int)(secs % 60U));
++	}
++	render_glyphy(buf, GLYPHY_ASLEEP, text);
++}
++
++static void glyphy_show(int kind, enum glyphy_mood mood, const char *caption, int32_t ms)
++{
++	k_work_cancel_delayable(&display_timeout_work);
++	g_gly_mood = mood;
++	g_gly_caption = caption;
++	g_gly_kind = kind;
++	g_gly_since_ms = k_uptime_get();
++	g_gly_until_ms = g_gly_since_ms + ms;
++	set_ui_state(UI_STATE_GLYPHY);
++}
++
++static void glyphy_show_task(enum glyphy_task task)
++{
++	switch (task) {
++	case GLYPHY_TASK_READING:
++		glyphy_show(GLY_TASK, GLYPHY_THINKING, "Reading", GLYPHY_WORK_MAX_MS);
++		break;
++	case GLYPHY_TASK_TYPED:
++		glyphy_show(GLY_TASK, GLYPHY_PLEASED, "Typed", GLYPHY_NOTE_MS);
++		break;
++	case GLYPHY_TASK_HISTORY:
++		glyphy_show(GLY_TASK, GLYPHY_ROLLING, "History", GLYPHY_NOTE_MS);
++		break;
++	default:
++		break;
++	}
++}
++
++static void glyphy_show_emotion(void)
++{
++	uint8_t pick = (uint8_t)(sys_rand32_get() % GLYPHY_EMOTIONS);
++
++	if (pick == g_last_emotion) {
++		pick = (pick + 1U) % GLYPHY_EMOTIONS;
++	}
++	g_last_emotion = pick;
++	g_gly_next = GLYPHY_TASK_NONE;
++	glyphy_show(GLY_EMOTION, (enum glyphy_mood)pick, NULL, GLYPHY_EMOTION_MS);
++}
++
++/* The current face has had its time: what is there to show next? */
++static void glyphy_advance(void)
++{
++	int64_t now = k_uptime_get();
++
++	if (now < g_gly_until_ms &&
++	    (g_gly_kind != GLY_SYNC || g_status.transferring ||
++	     now - g_gly_since_ms < GLYPHY_SYNC_MIN_MS)) {
++		return;
++	}
++	if (g_gly_next != GLYPHY_TASK_NONE) {
++		enum glyphy_task next = g_gly_next;
++
++		g_gly_next = GLYPHY_TASK_NONE;
++		glyphy_show_task(next);
++	} else if (g_gly_kind == GLY_EMOTION && g_status.transferring) {
++		glyphy_show(GLY_SYNC, GLYPHY_PLEASED, "Sync", GLYPHY_WORK_MAX_MS);
++	} else if (g_gly_kind == GLY_SYNC && !g_status.transferring) {
++		glyphy_show(GLY_SYNCED, GLYPHY_PLEASED, "Synced", GLYPHY_SYNCED_MS);
++	} else {
++		set_ui_state(UI_STATE_STATUS_BAR);
++		k_work_schedule(&display_timeout_work, K_MSEC(DISPLAY_STATUS_TIMEOUT_MS));
++	}
++}
++
+ /* =============================================================================
+  * Status Bar Rendering
+  * ============================================================================= */
+-
+-/* 8x16 font for battery percentage (0-9) */
+-static const uint8_t digit_8x16[10][16] = {
+-	{0x00,0x00,0x7C,0xC6,0xCE,0xDE,0xD6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00}, /* 0 */
+-	{0x00,0x00,0x18,0x38,0x78,0x18,0x18,0x18,0x18,0x18,0x18,0x7E,0x00,0x00,0x00,0x00}, /* 1 */
+-	{0x00,0x00,0x7C,0xC6,0x06,0x0C,0x18,0x30,0x60,0xC0,0xC6,0xFE,0x00,0x00,0x00,0x00}, /* 2 */
+-	{0x00,0x00,0x7C,0xC6,0x06,0x06,0x3C,0x06,0x06,0x06,0xC6,0x7C,0x00,0x00,0x00,0x00}, /* 3 */
+-	{0x00,0x00,0x0C,0x1C,0x3C,0x6C,0xCC,0xFE,0x0C,0x0C,0x0C,0x0C,0x00,0x00,0x00,0x00}, /* 4 */
+-	{0x00,0x00,0xFE,0xC0,0xC0,0xC0,0xFC,0x06,0x06,0x06,0xC6,0x7C,0x00,0x00,0x00,0x00}, /* 5 */
+-	{0x00,0x00,0x38,0x60,0xC0,0xC0,0xFC,0xC6,0xC6,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00}, /* 6 */
+-	{0x00,0x00,0xFE,0xC6,0xC6,0x0C,0x18,0x30,0x30,0x30,0x30,0x30,0x00,0x00,0x00,0x00}, /* 7 */
+-	{0x00,0x00,0x7C,0xC6,0xC6,0xC6,0x7C,0xC6,0xC6,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00}, /* 8 */
+-	{0x00,0x00,0x7C,0xC6,0xC6,0xC6,0x7E,0x06,0x06,0x06,0x0C,0x78,0x00,0x00,0x00,0x00}, /* 9 */
+-};
+-
+-/* 8x16 percent sign */
+-static const uint8_t percent_8x16[16] = {
+-	0x00,0x00,0x00,0x00,0x63,0x66,0x66,0x0C,0x18,0x30,0x66,0xC3,0x00,0x00,0x00,0x00
+-};
+-
+-static void draw_digit(uint8_t *buf, char c, int x, int y)
+-{
+-	if (c >= '0' && c <= '9') {
+-		int digit = c - '0';
+-		const uint8_t *bitmap = digit_8x16[digit];
+-		for (int row = 0; row < 16; row++) {
+-			uint8_t row_data = bitmap[row];
+-			for (int col = 0; col < 8; col++) {
+-				if (row_data & (0x80 >> col)) {
+-					set_pixel_direct(buf, x + col, y + row);
+-				}
+-			}
+-		}
+-	}
+-}
+-
+-static void draw_percent(uint8_t *buf, int x, int y)
+-{
+-	for (int row = 0; row < 16; row++) {
+-		uint8_t row_data = percent_8x16[row];
+-		for (int col = 0; col < 8; col++) {
+-			if (row_data & (1 << (7 - col))) {
+-				set_pixel_direct(buf, x + col, y + row);
+-			}
+-		}
+-	}
+-}
+-
+-/**
+- * @brief Draw battery icon based on charging status and level
+- */
+-static void draw_battery_by_level(uint8_t *buf, int x, int y, uint8_t percent, bool charging)
+-{
+-	if (charging) {
+-		const uint8_t *bmp = icon_get_bitmap(ICON_BATTERY_CHARGING, NULL, NULL);
+-		if (bmp) {
+-			icon_draw_bitmap(buf, x, y, bmp, ICON_WIDTH, ICON_HEIGHT);
+-		}
+-		return;
+-	}
+-
+-	/* Draw empty battery outline */
+-	const uint8_t *outline = icon_get_bitmap(ICON_BATTERY_LOW, NULL, NULL);
+-	if (outline) {
+-		icon_draw_bitmap(buf, x, y, outline, ICON_WIDTH, ICON_HEIGHT);
+-	}
+-
+-	/* Fill bar: 1px gap from walls → cols 9–14 (6 px) × rows 7–18 (12 rows) */
+-	int fill_rows = ((int)percent * 12 + 50) / 100;
+-	if (fill_rows > 12) fill_rows = 12;
+-	if (percent > 0 && fill_rows == 0) fill_rows = 1;
+-
+-	for (int row = 18; row >= (19 - fill_rows); row--) {
+-		for (int col = 9; col <= 14; col++) {
+-			set_pixel_direct(buf, x + col, y + row);
+-		}
+-	}
+-}
+ 
+ /* Full-screen 88x48 low battery icon (Vertical MSB First, 88 cols x 6 bytes/col) */
+ #define LOWBAT_WIDTH  88
+@@ -709,26 +491,18 @@
+ 	}
+ }
+ 
++/* The idle screen: Glyphy is the battery. The percentage is at the top right
++ * and, under it, the mode that is blocking recording or the charging bolt. */
+ static void render_status_bar(uint8_t *buf)
+ {
++	char pct_str[8];
++	uint8_t percent = MIN(g_status.battery_percent, 100);
++
+ 	clear_screen(buf);
+-
+-	/* Battery icon vertically centered */
+-	draw_battery_by_level(buf, STATUS_MARGIN - 5, 12, g_status.battery_percent,
+-			      g_status.battery_charging);
+-
+-	/* Battery percentage text (8x16 font, vertically centered with icon) */
+-	char pct_str[8];
+-	snprintk(pct_str, sizeof(pct_str), "%u", g_status.battery_percent);
+-	int digit_x = STATUS_MARGIN + 18;
+-	int digit_y = 18;
+-	for (const char *p = pct_str; *p && digit_x < OLED_WIDTH - 8; p++) {
+-		draw_digit(buf, *p, digit_x, digit_y);
+-		digit_x += 8;
+-	}
+-
+-	/* Percent symbol */
+-	draw_percent(buf, digit_x + 2, digit_y);
++	glyphy_battery(buf, percent, g_status.battery_charging, g_status.ble_connected,
++		       (uint32_t)(k_uptime_get() / GLYPHY_STEP_MS));
++	snprintk(pct_str, sizeof(pct_str), "%u%%", percent);
++	draw_string_6x12(buf, pct_str, percent == 100 ? 63 : 66, 1);
+ 
+ 	/* Status icon at the right end.
+ 	 * Query live USB-drive and Wi-Fi state so the mode icon updates
+@@ -742,27 +516,34 @@
+ 	bool wifi_sta = wifi_is_sta_mode();
+ 	icon_id_t icon_id;
+ 
+-	LOG_DBG("icon: usb=%d wf=%d sta=%d xf=%d ble=%d chg=%d utx=%d",
+-		usb_mode, wifi_up, wifi_sta, g_status.transferring,
+-		g_status.ble_connected, g_status.battery_charging,
+-		g_has_untransferred);
+ 	if (usb_mode) {
+ 		icon_id = ICON_WIRED_TRANSFER;
+ 	} else if (wifi_up) {
+ 		icon_id = wifi_sta ? ICON_WIFI_CONNECTED : ICON_WIFI_AP;
+-	} else if (g_status.transferring) {
+-		icon_id = ICON_ARROW;
+-	} else if (g_has_untransferred) {
+-		icon_id = ICON_DISCONNECT_NOT_TRANSFORM;
+-	} else if (g_status.ble_connected) {
+-		icon_id = ICON_ARROW;
+ 	} else {
++		if (g_status.battery_charging) {
++			for (int y = 0; y < 14; y++) {      /* a bolt */
++				int x = y < 7 ? 78 - y : 81 - (y - 6);
++
++				for (int w = 0; w < (y == 6 || y == 7 ? 7 : 3); w++) {
++					set_pixel_direct(buf, x + w - (y == 7 ? 2 : 0), 28 + y);
++				}
++			}
++		} else if (g_has_untransferred) {
++			for (int y = 0; y < 12; y++) {      /* an arrow: not synced yet */
++				int half = y < 5 ? y : 1;
++
++				for (int x = -half; x <= half; x++) {
++					set_pixel_direct(buf, 77 + x, 29 + y);
++				}
++			}
++		}
+ 		return;
+ 	}
+ 
+ 	const uint8_t *bitmap = icon_get_bitmap(icon_id, NULL, NULL);
+ 	if (bitmap) {
+-		icon_draw_bitmap(buf, status_icon_x(icon_id), 12,
++		icon_draw_bitmap(buf, status_icon_x(icon_id), 24,
+ 				 bitmap, ICON_WIDTH, ICON_HEIGHT);
+ 	}
+ }
+@@ -1089,13 +870,9 @@
+ 		k_work_cancel_delayable(&display_anim_work);
+ 
+ 		g_ui_state = new_state;
+-
+-		/* Reset animation counters */
+-		g_mark_frame = 0;
+-
+-		/* Initialize dot animation on first entry to REC_DOT */
++		g_shadow_valid = false;
++
+ 		if (new_state == UI_STATE_REC_WAVE) {
+-			g_dot_animation_played = false;
+ 			g_rec_wave_start_ms = k_uptime_get();
+ 		}
+ 
+@@ -1111,18 +888,42 @@
+ 	switch (event) {
+ 	case UI_EVENT_REC_START:
+ 		g_recording = true;
+-		wave_reset();
++		g_level = 0;
++		g_level_ms = k_uptime_get();
++		g_mark_until_ms = 0;
++		g_gly_next = GLYPHY_TASK_NONE;
++		k_work_cancel_delayable(&display_timeout_work);
+ 		set_ui_state(UI_STATE_REC_WAVE);
+-		/* Schedule transition to dot animation */
+-		k_work_schedule(&display_timeout_work, K_MSEC(DISPLAY_REC_WAVE_TIMEOUT_MS));
+ 		break;
+ 
+ 	case UI_EVENT_REC_STOP:
+ 		g_recording = false;
+-		k_work_cancel_delayable(&display_timeout_work);
+-		set_ui_state(UI_STATE_STATUS_BAR);
+-		k_work_schedule(&display_timeout_work, K_MSEC(DISPLAY_STATUS_TIMEOUT_MS));
+-		break;
++		glyphy_show_emotion();
++		break;
++
++	case UI_EVENT_SYNC:
++		if (g_status.transferring && !g_recording && !g_ota_active &&
++		    (g_ui_state == UI_STATE_OFF || g_ui_state == UI_STATE_STATUS_BAR)) {
++			glyphy_show(GLY_SYNC, GLYPHY_PLEASED, "Sync", GLYPHY_WORK_MAX_MS);
++		}
++		break;
++
++	case UI_EVENT_GLYPHY_TASK:
++	{
++		enum glyphy_task task =
++			(enum glyphy_task)atomic_set(&g_gly_request, GLYPHY_TASK_NONE);
++
++		if (task == GLYPHY_TASK_NONE || g_recording || g_ota_active) {
++			break;
++		}
++		if (g_ui_state == UI_STATE_GLYPHY && g_gly_kind == GLY_EMOTION) {
++			g_gly_next = task;      /* let the emotion finish */
++		} else if (g_ui_state == UI_STATE_GLYPHY || g_ui_state == UI_STATE_OFF ||
++			   g_ui_state == UI_STATE_STATUS_BAR) {
++			glyphy_show_task(task);
++		}
++		break;
++	}
+ 
+ 	case UI_EVENT_REC_PAUSE:
+ 		set_ui_state(UI_STATE_PAUSED);
+@@ -1130,13 +931,15 @@
+ 
+ 	case UI_EVENT_REC_RESUME:
+ 		if (g_recording) {
+-			set_ui_state(UI_STATE_REC_DOT);
++			set_ui_state(UI_STATE_REC_WAVE);
+ 		}
+ 		break;
+ 
+ 	case UI_EVENT_MARK:
+-		g_mark_frame = 0;
+-		set_ui_state(UI_STATE_MARKING);
++		if (g_recording && g_ui_state != UI_STATE_PAUSED) {
++			g_mark_until_ms = k_uptime_get() + GLYPHY_MARK_MS;
++			set_ui_state(UI_STATE_REC_WAVE);
++		}
+ 		break;
+ 
+ 	case UI_EVENT_STATUS_SHOW:
+@@ -1268,21 +1071,12 @@
+ 				k_work_schedule(&display_timeout_work,
+ 						K_MSEC(DISPLAY_PAIRING_GUIDE_TIMEOUT_MS));
+ 			}
+-		} else if (g_ui_state == UI_STATE_REC_WAVE) {
+-				/* Only transition if 5s actually elapsed.
+-				 * A stale TIMEOUT event from a previous state's
+-				 * timeout work may be in the queue.
+-				 */
+-				if (k_uptime_get() - g_rec_wave_start_ms
+-						>= DISPLAY_REC_WAVE_TIMEOUT_MS) {
+-					set_ui_state(UI_STATE_REC_DOT);
+-				}
+ 		} else if (g_ui_state == UI_STATE_PAIRING_GUIDE) {
+ 			set_ui_state(UI_STATE_OFF);
+ 		} else if (g_ui_state == UI_STATE_ERROR) {
+ 			g_error_active = false;
+ 			if (g_recording) {
+-				set_ui_state(UI_STATE_REC_DOT);
++				set_ui_state(UI_STATE_REC_WAVE);
+ 			} else {
+ 				set_ui_state(UI_STATE_OFF);
+ 			}
+@@ -1369,7 +1163,7 @@
+ 
+ 	case UI_STATE_STATUS_BAR: /* Status bar */
+ 		render_status_bar(display_buffer);
+-		flush_display();
++		flush_if_changed();
+ 		/* Check 3s timeout - transition to OFF or PAIRING_GUIDE */
+ 		if (k_uptime_get() - g_status_bar_start_ms >= DISPLAY_STATUS_TIMEOUT_MS) {
+ 			if (ble_is_bonded()) {
+@@ -1382,66 +1176,29 @@
+ 		}
+ 		break;
+ 
+-	case UI_STATE_REC_WAVE: /* Recording waveform */
+-		wave_step();
+-		render_recording_wave(display_buffer);
+-		flush_display();
+-		if (k_uptime_get() - g_rec_wave_start_ms >= DISPLAY_REC_WAVE_TIMEOUT_MS) {
+-			set_ui_state(UI_STATE_REC_DOT);
+-			/* Render dot animation inline — the queue may be full
+-			 * of stale ANIM_TICKs, so we can't rely on the next
+-			 * loop iteration to render the dot.
+-			 */
+-			for (int f = 0; f < DOT_CIRCLE_ANIM_FRAMES; f++) {
+-				render_dot_circle(display_buffer, f);
+-				flush_display();
+-				k_sleep(K_MSEC(35));
+-			}
+-			g_dot_animation_played = true;
+-			/* Last frame is already the stable frame, no need to re-render */
+-		}
+-		break;
+-
+-	case UI_STATE_REC_DOT: /* Recording dot animation */
+-		if (!g_dot_animation_played) {
+-			/* Play dot animation (8 frames) */
+-			for (int f = 0; f < DOT_CIRCLE_ANIM_FRAMES; f++) {
+-				render_dot_circle(display_buffer, f);
+-				flush_display();
+-				k_sleep(K_MSEC(35));
+-			}
+-			g_dot_animation_played = true;
+-			/* Last frame is already the stable frame, no need to re-render */
++	case UI_STATE_REC_WAVE: /* Recording: Glyphy listens */
++		render_listening(display_buffer);
++		flush_if_changed();
++		break;
++
++	case UI_STATE_GLYPHY: /* An emotion or a task */
++		glyphy_advance();
++		if (g_ui_state != UI_STATE_GLYPHY) {
++			render_status_bar(display_buffer);
++			flush_display();
++			break;
++		}
++		if (g_gly_kind == GLY_SYNC || g_gly_kind == GLY_SYNCED) {
++			clear_screen(display_buffer);
++			glyphy_peek(display_buffer,
++				    g_gly_kind == GLY_SYNCED ? GLYPHY_SYNC_MIN_MS
++				    : (uint32_t)(k_uptime_get() - g_gly_since_ms),
++				    g_gly_kind == GLY_SYNCED);
++			draw_string_6x12(display_buffer, g_gly_caption, 2, 8);
+ 		} else {
+-			/* Show stable frame */
+-			render_dot_circle(display_buffer, DOT_CIRCLE_ANIM_FRAMES - 1);
+-			flush_display();
+-		}
+-		break;
+-
+-	case UI_STATE_MARKING: /* Bookmark animation */
+-		if (g_mark_frame == 0) {
+-			/* Play mark animation synchronously (10 frames @ 6ms = 60ms) */
+-			for (int f = 0; f < MARK_ANIM_FRAMES; f++) {
+-				render_mark_animation(display_buffer, f);
+-				flush_display();
+-				k_sleep(K_MSEC(6));
+-			}
+-			g_mark_frame = MARK_ANIM_FRAMES;
+-			/* Transition back to recording */
+-			if (g_recording) {
+-				set_ui_state(UI_STATE_REC_DOT);
+-				g_dot_animation_played = true;
+-				k_work_cancel_delayable(&display_timeout_work);
+-				/* Render stable dot frame since we won't re-enter render_current_state */
+-				render_dot_circle(display_buffer, DOT_CIRCLE_ANIM_FRAMES - 1);
+-				flush_display();
+-			} else {
+-				set_ui_state(UI_STATE_STATUS_BAR);
+-				k_work_schedule(&display_timeout_work, K_MSEC(DISPLAY_STATUS_TIMEOUT_MS));
+-			}
+-		}
+-		/* Don't render again - animation is complete and state has changed */
++			render_glyphy(display_buffer, g_gly_mood, g_gly_caption);
++		}
++		flush_if_changed();
+ 		break;
+ 
+ 	case UI_STATE_PAUSED: /* Paused */
+@@ -1459,18 +1216,10 @@
+ 		flush_display();
+ 		break;
+ 
+-	case UI_STATE_USB_CONNECTED: /* USB power applied (charging base) */
+-	{
+-		clear_screen(display_buffer);
+-		const uint8_t *usb_icon = icon_get_bitmap(ICON_WIRED_TRANSFER, NULL, NULL);
+-		if (usb_icon) {
+-			int x = (OLED_WIDTH - ICON_WIDTH) / 2;
+-			int y = (OLED_HEIGHT - ICON_HEIGHT) / 2;
+-			icon_draw_bitmap(display_buffer, x, y, usb_icon, ICON_WIDTH, ICON_HEIGHT);
+-		}
+-		flush_display();
+-		break;
+-	}
++	case UI_STATE_USB_CONNECTED: /* USB power applied: he starts filling up */
++		render_status_bar(display_buffer);
++		flush_if_changed();
++		break;
+ 
+ 	case UI_STATE_OTA: /* OTA update */
+ 	{
+@@ -1592,9 +1341,12 @@
+ 	while (true) {
+ 		k_timeout_t wait;
+ 		if (g_ui_state == UI_STATE_REC_WAVE) {
+-			wait = K_MSEC(100);
+-		} else if (g_ui_state == UI_STATE_STATUS_BAR ||
+-			   g_ui_state == UI_STATE_PAIRING_GUIDE) {
++			wait = K_MSEC(250);
++		} else if (g_ui_state == UI_STATE_GLYPHY ||
++			   g_ui_state == UI_STATE_STATUS_BAR ||
++			   g_ui_state == UI_STATE_USB_CONNECTED) {
++			wait = K_MSEC(GLYPHY_STEP_MS);
++		} else if (g_ui_state == UI_STATE_PAIRING_GUIDE) {
+ 			wait = K_SECONDS(1);
+ 		} else {
+ 			wait = K_FOREVER;
+@@ -1622,7 +1374,9 @@
+ 
+ 		/* Start/stop animation work */
+ 		if (g_ui_state == UI_STATE_REC_WAVE) {
+-			k_work_schedule(&display_anim_work, DISPLAY_ANIMATION_PERIOD);
++			k_work_schedule(&display_anim_work,
++				k_uptime_get() - g_rec_wave_start_ms < DISPLAY_REC_SMOOTH_MS
++					? DISPLAY_ANIMATION_PERIOD : DISPLAY_REC_CALM_PERIOD);
+ 		} else {
+ 			k_work_cancel_delayable(&display_anim_work);
+ 		}
+@@ -1671,6 +1425,12 @@
+ int display_post_event(enum ui_event event)
+ {
+ 	return k_msgq_put(&display_event_queue, &event, K_NO_WAIT);
++}
++
++int display_show_task(enum glyphy_task task)
++{
++	atomic_set(&g_gly_request, (atomic_val_t)task);
++	return display_post_event(UI_EVENT_GLYPHY_TASK);
+ }
+ 
+ int display_update_status(const struct display_status *status)
+@@ -1743,9 +1503,11 @@
+ 		g_has_untransferred = storage_has_unsynced_sessions();
+ 	}
+ 
+-	/* A transfer does not wake the screen -- the phone that asked for it
+-	 * shows the progress. A status bar that is already up picks up the icon. */
+-	if (g_ui_state == UI_STATE_STATUS_BAR) {
++	/* Glyphy leans in and winks while recordings are being fetched. A live
++	 * transfer during a recording leaves the recording screen alone. */
++	if (transferring) {
++		display_post_event(UI_EVENT_SYNC);
++	} else if (g_ui_state == UI_STATE_STATUS_BAR) {
+ 		display_post_event(UI_EVENT_STATUS_REFRESH);
+ 	}
+ }
+@@ -1951,17 +1713,6 @@
+ 	}
+ }
+ 
+-static void draw_string_8x16(uint8_t *buf, const char *str, int x, int y)
+-{
+-	int cur_x = x;
+-
+-	while (*str && cur_x <= OLED_WIDTH - 8) {
+-		draw_char_8x16(buf, *str, cur_x, y);
+-		cur_x += 8;
+-		str++;
+-	}
+-}
+-
+ static void display_start_ui(void)
+ {
+ 	if (ble_is_bonded()) {
+--- /dev/null
++++ b/applications/clip/src/glyphy.c
+@@ -0,0 +1,288 @@
++/*
++ * Glyphy on the Clip's 88x48 OLED. See glyphy.h.
++ */
++#include "glyphy.h"
++
++#define W 88
++#define H 48
++#define COLS 13
++
++/* F full block, B bottom half, T top half; L R eyes, N nose, 1 2 3 mouth */
++static const char face[6][COLS + 1] = {
++	"  BBFFFFBB   ",
++	"FF        FF ",
++	"F  L    R  F ",
++	"F     N     F",
++	"FF   123   FF",
++	"  TTFFFFTT   ",
++};
++
++/* 5x8 characters, one row per byte, bit 4 is the left column. Rows 0 and 7
++ * stay empty so that the small face can use rows 1..6. */
++enum { C_EYE, C_DASH, C_CARET, C_CROSS, C_RING, C_NOSE, C_UNDER, C_BACK, C_SLASH,
++       C_OVER, C_TILDE, C_SQUARE, C_BAR };
++
++static const uint8_t art[][8] = {
++	[C_EYE]    = { 0x00, 0x00, 0x0E, 0x1F, 0x1F, 0x1F, 0x0E, 0x00 },
++	[C_DASH]   = { 0x00, 0x00, 0x00, 0x1F, 0x1F, 0x00, 0x00, 0x00 },
++	[C_CARET]  = { 0x00, 0x00, 0x04, 0x0E, 0x1B, 0x11, 0x00, 0x00 },
++	[C_CROSS]  = { 0x00, 0x11, 0x1B, 0x0E, 0x0E, 0x1B, 0x11, 0x00 },
++	[C_RING]   = { 0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E, 0x00 },
++	[C_NOSE]   = { 0x00, 0x00, 0x11, 0x1B, 0x0E, 0x04, 0x00, 0x00 },
++	[C_UNDER]  = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F, 0x1F, 0x00 },
++	[C_BACK]   = { 0x00, 0x00, 0x18, 0x0C, 0x06, 0x03, 0x01, 0x00 },
++	[C_SLASH]  = { 0x00, 0x00, 0x03, 0x06, 0x0C, 0x18, 0x10, 0x00 },
++	[C_OVER]   = { 0x00, 0x00, 0x1F, 0x1F, 0x00, 0x00, 0x00, 0x00 },
++	[C_TILDE]  = { 0x00, 0x00, 0x00, 0x09, 0x1F, 0x12, 0x00, 0x00 },
++	[C_SQUARE] = { 0x00, 0x00, 0x0E, 0x0E, 0x0E, 0x0E, 0x00, 0x00 },
++	[C_BAR]    = { 0x00, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x00 },
++};
++
++static void plot(uint8_t *buf, int x, int y, bool on)
++{
++	if (x < 0 || x >= W || y < 0 || y >= H) {
++		return;
++	}
++	if (on) {
++		buf[(y / 8) * W + x] |= (uint8_t)(1U << (y % 8));
++	} else {
++		buf[(y / 8) * W + x] &= (uint8_t)~(1U << (y % 8));
++	}
++}
++
++static void rect(uint8_t *buf, int x, int y, int w, int h)
++{
++	for (int j = y; j < y + h; j++) {
++		for (int i = x; i < x + w; i++) {
++			plot(buf, i, j, true);
++		}
++	}
++}
++
++struct look {
++	int l, r, n, m1, m2, m3;
++};
++
++/* skip: the first art row used by the small face; its mouth sits one row
++ * higher so that it does not merge with the chin. halo clears a 1 px border
++ * around the character so that it stays readable on the battery fill. */
++static void put(uint8_t *buf, int c, int x, int y, bool small, int skip, bool halo)
++{
++	int first = small ? skip : 0;
++	int rows = small ? 6 : 8;
++
++	for (int r = 0; r < rows; r++) {
++		for (int b = 0; b < 5; b++) {
++			if (!(art[c][r + first] & (0x10 >> b))) {
++				continue;
++			}
++			if (!halo) {
++				plot(buf, x + b, y + r, true);
++				continue;
++			}
++			for (int k = 0; k < 9; k++) {
++				plot(buf, x + b + k % 3 - 1, y + r + k / 3 - 1, false);
++			}
++		}
++	}
++}
++
++static void draw_face(uint8_t *buf, int x0, bool small, const struct look *k, bool halo)
++{
++	const int cw = small ? 4 : 5;
++	const int ch = small ? 6 : 8;
++
++	for (int pass = halo ? 0 : 1; pass < 2; pass++) {
++		for (int row = 0; row < 6; row++) {
++			for (int col = 0; col < COLS; col++) {
++				int x = x0 + col * cw;
++				int y = row * ch;
++				int c = -1;
++
++				switch (face[row][col]) {
++				case 'F': rect(buf, x, y, cw, ch); break;
++				case 'B': rect(buf, x, y + ch / 2, cw, ch - ch / 2); break;
++				case 'T': rect(buf, x, y, cw, ch / 2); break;
++				case 'L': c = k->l; break;
++				case 'R': c = k->r; break;
++				case 'N': c = k->n; break;
++				case '1': c = k->m1; break;
++				case '2': c = k->m2; break;
++				case '3': c = k->m3; break;
++				default: break;
++				}
++				if (c >= 0) {
++					put(buf, c, x, y, small, row == 4 ? 2 : 1, pass == 0);
++				}
++			}
++		}
++	}
++}
++
++/* The inside of the full-size face, filled from the chin up. A light
++ * pattern keeps the outline and the eyes distinct; the surface moves like water. */
++static void fill_face(uint8_t *buf, int x0, int percent, uint32_t step)
++{
++	static const uint8_t first[4] = { 2, 1, 1, 2 };     /* rows 1..4 */
++	static const uint8_t last[4] = { 9, 10, 11, 10 };
++	const int top = 40 - percent * 32 / 100;
++
++	if (percent <= 0) {
++		return;
++	}
++	for (int y = 8; y < 40; y++) {
++		int row = y / 8 - 1;
++
++		for (int x = first[row] * 5; x < (last[row] + 1) * 5; x++) {
++			int wave = (int)((x + step * 2U) / 4U) & 1;
++			int surface = top + (percent < 100 ? wave : 0);
++
++			if (y == surface || (y > surface && (y & 1) && ((x + y / 2) & 1))) {
++				plot(buf, x0 + x, y, true);
++			}
++		}
++	}
++}
++
++void glyphy_battery(uint8_t *buf, int percent, bool charging, bool awake, uint32_t step)
++{
++	struct look k = { C_EYE, C_EYE, C_NOSE, C_UNDER, C_UNDER, C_UNDER };
++	uint32_t t = step % 40U;
++	int shown = percent;
++
++	if (percent > 100) {
++		percent = shown = 100;
++	}
++	if (charging && percent < 100) {
++		/* Rises from the real level to full in 2 s, then starts again. */
++		shown = percent + (100 - percent) * (int)(step % 16U) / 15;
++	}
++	if (!awake) {
++		k.l = k.r = C_DASH;
++	} else if (charging || percent >= 95) {
++		k.l = k.r = C_CARET;
++		k.m1 = C_BACK;
++		k.m3 = C_SLASH;
++	} else if (percent <= 20) {
++		k.m1 = C_SLASH;
++		k.m2 = C_OVER;
++		k.m3 = C_BACK;
++	} else if (t == 12U || t == 13U) {
++		k.l = k.r = C_DASH;
++	} else if (t >= 26U && t < 30U) {
++		k.r = C_DASH;                   /* a wink now and then */
++		k.m1 = C_BACK;
++		k.m3 = C_SLASH;
++	}
++	fill_face(buf, 0, shown, step);
++	draw_face(buf, 0, false, &k, true);
++}
++
++void glyphy_peek(uint8_t *buf, uint32_t elapsed_ms, bool done)
++{
++	struct look k = { C_EYE, C_EYE, C_NOSE, C_BACK, C_UNDER, C_SLASH };
++	int left = elapsed_ms < 600U ? (int)(600U - elapsed_ms) : 0;
++	int x0 = 42 + 46 * left / 600 * left / 600;     /* leans in and slows down */
++	uint32_t t = elapsed_ms / GLYPHY_STEP_MS;
++
++	if (done || (t >= 6U && (t - 6U) % 14U < 4U)) {
++		k.l = C_DASH;
++	}
++	draw_face(buf, x0, false, &k, false);
++	if (!done) {
++		for (uint32_t i = 0; i < 4U; i++) {
++			int size = (t % 4U == i) ? 4 : 2;
++
++			rect(buf, 6 + (int)i * 8 - size / 2, 32 - size / 2, size, size);
++		}
++	}
++}
++
++void glyphy_draw(uint8_t *buf, enum glyphy_mood mood, uint32_t step, int level, bool small)
++{
++	const int cw = small ? 4 : 5;
++	const int ch = small ? 6 : 8;
++	const int x0 = small ? 18 : 11;
++	const int beat = (int)(step / 2U);      /* 250 ms */
++	int l = C_EYE, r = C_EYE, n = C_NOSE;
++	int m1 = C_UNDER, m2 = C_UNDER, m3 = C_UNDER;
++	bool blink = (step % 26U) == 12U || (step % 26U) == 13U;
++
++	switch (mood) {
++	case GLYPHY_PLEASED:
++		l = r = C_CARET;
++		m1 = C_BACK;
++		m3 = C_SLASH;
++		break;
++	case GLYPHY_ANGRY:
++		l = r = C_CROSS;
++		m1 = m2 = m3 = C_DASH;
++		break;
++	case GLYPHY_ANXIOUS:
++		m1 = m3 = C_DASH;
++		m2 = C_RING;
++		if (beat % 6 < 3) {
++			n = C_CARET;
++		}
++		break;
++	case GLYPHY_RUSHING:
++		m1 = m2 = m3 = C_DASH;
++		if (beat % 4 < 2) {
++			l = r = C_RING;
++		}
++		break;
++	case GLYPHY_ROLLING:
++		l = (beat % 2) ? C_RING : C_EYE;
++		r = (beat % 2) ? C_EYE : C_RING;
++		m1 = m2 = m3 = C_TILDE;
++		break;
++	case GLYPHY_GLUM:
++		m1 = C_SLASH;
++		m2 = C_OVER;
++		m3 = C_BACK;
++		break;
++	case GLYPHY_LISTENING:
++		if (level >= 55) {
++			m1 = m2 = m3 = C_SQUARE;
++		} else if (level >= 20) {
++			m1 = m3 = C_DASH;
++			m2 = C_RING;
++		}
++		if (level >= 80) {
++			l = r = C_RING;
++		} else if (blink) {
++			l = r = C_DASH;
++		}
++		break;
++	case GLYPHY_ASLEEP:
++		l = r = C_DASH;
++		break;
++	default:
++		if (blink) {
++			l = r = C_DASH;
++		}
++		break;
++	}
++
++	const struct look k = { l, r, n, m1, m2, m3 };
++
++	draw_face(buf, x0, small, &k, false);
++
++	if (mood == GLYPHY_THINKING) {
++		for (int i = 0; i <= beat % 4 && i < 3; i++) {
++			rect(buf, x0 + COLS * cw + 2 + i * 4, 2 * ch + ch / 2, 2, 2);
++		}
++	} else if (mood == GLYPHY_WORKING) {
++		static const uint8_t spin[4] = { C_BAR, C_SLASH, C_DASH, C_BACK };
++
++		put(buf, spin[step % 4U], x0 + COLS * cw + 4, 0, small, 1, false);
++	} else if (mood == GLYPHY_LISTENING && !small) {
++		int outer = 2 + level * 30 / 100;
++		int inner = 2 + level * 44 / 100;
++
++		rect(buf, 1, (H - outer) / 2, 3, outer);
++		rect(buf, 6, (H - inner) / 2, 3, inner);
++		rect(buf, 79, (H - inner) / 2, 3, inner);
++		rect(buf, 84, (H - outer) / 2, 3, outer);
++	}
++}

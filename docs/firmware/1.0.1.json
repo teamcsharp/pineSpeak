@@ -1,0 +1,40 @@
+{
+ "version": "1.0.1",
+ "base": "1.0.0",
+ "package": "clip-live-sync-1.0.1-ota.zip",
+ "sha256": "ac589f3de61f1a622aab86627917c69192402de0af4924e11f539330e888389a",
+ "package_size": 1091316,
+ "app_size": 924348,
+ "built": "2026-12-27T23:02",
+ "flash": 923500,
+ "flash_of": 957952,
+ "ram": 448024,
+ "ram_of": 450560,
+ "source": "runtime/firmware-build/livesync-test/before-glyphy",
+ "files": [
+  {
+   "path": "applications/clip/Kconfig",
+   "new": false,
+   "added": 3,
+   "removed": 3
+  },
+  {
+   "path": "applications/clip/VERSION",
+   "new": false,
+   "added": 1,
+   "removed": 1
+  },
+  {
+   "path": "applications/clip/prj.conf",
+   "new": false,
+   "added": 1,
+   "removed": 1
+  },
+  {
+   "path": "applications/clip/src/transfer.c",
+   "new": false,
+   "added": 10,
+   "removed": 2
+  }
+ ]
+}

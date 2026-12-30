@@ -156,6 +156,20 @@ Spark must be allowed to write to the Clip service's recordings folder (`ReadWri
 
 Deleting an entry in Clipboard History removes its recording but keeps its notebook page.
 
+## The changelog
+
+The **Pendant** tab shows every version of the pendant's firmware where the list of requests normally is, and the changelog of the chosen version where the page is. The arrow keys go from one to the next. Each version has:
+
+- what changed, how it works and what to expect
+- the requests that led to it, with the device they came from; a click opens the request
+- Glyphy as that version draws him, when he was changed
+- when it was built and installed, how full the pendant's memory is, and the change of the code, file by file
+- where the firmware comes from and how it is put together
+
+**Help > Changelog** does the same for PineSpeak itself, day by day, from the project's own history. Any other tab, a list at the side or a search brings the requests back.
+
+Spark records every new build by itself. A new version appears at once with its code, its pictures and what was said about the pendant before it; its explanation is written in `docs/firmware/<version>.md`.
+
 ## Watch mode
 
 Three presses put the pendant in watch mode; three more, or holding the button, end it. It then listens all the time, but keeps nothing until it hears one of your words: "idea", a product's name, the start of a voice command, or words of your own (**Pendant > Watch mode**). From that word on it saves what you say, with its sound, until you pause for 4 seconds, for at most 3 minutes. After a bare "idea" or product name it waits 12 seconds for the rest. The pendant buzzes and shows "Got It" when it caught a word.

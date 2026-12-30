@@ -1,0 +1,70 @@
+{
+ "version": "1.0.8",
+ "base": "1.0.7",
+ "package": "clip-1.0.8-dfu.zip",
+ "sha256": "ebdcf8d7b56840fa6dc961e5782a54bfb4ed29298413377e53644a0f1842cd30",
+ "package_size": 1096204,
+ "app_size": 929236,
+ "built": "2026-12-30T15:53",
+ "flash": 928388,
+ "flash_of": 957952,
+ "ram": 449864,
+ "ram_of": 450560,
+ "source": "runtime/firmware-build/from-press/src",
+ "files": [
+  {
+   "path": "applications/clip/VERSION",
+   "new": false,
+   "added": 1,
+   "removed": 1
+  },
+  {
+   "path": "applications/clip/include/audio.h",
+   "new": false,
+   "added": 9,
+   "removed": 0
+  },
+  {
+   "path": "applications/clip/include/clip_event.h",
+   "new": false,
+   "added": 1,
+   "removed": 0
+  },
+  {
+   "path": "applications/clip/src/at_commands.c",
+   "new": false,
+   "added": 2,
+   "removed": 1
+  },
+  {
+   "path": "applications/clip/src/audio.c",
+   "new": false,
+   "added": 275,
+   "removed": 58
+  },
+  {
+   "path": "applications/clip/src/button.c",
+   "new": false,
+   "added": 20,
+   "removed": 0
+  },
+  {
+   "path": "applications/clip/src/clip_event.c",
+   "new": false,
+   "added": 19,
+   "removed": 0
+  },
+  {
+   "path": "drivers/input/gpio_button.c",
+   "new": false,
+   "added": 14,
+   "removed": 0
+  },
+  {
+   "path": "include/zephyr/drivers/input/button.h",
+   "new": false,
+   "added": 2,
+   "removed": 0
+  }
+ ]
+}

@@ -1,0 +1,175 @@
+--- a/applications/clip/VERSION
++++ b/applications/clip/VERSION
+@@ -1,4 +1,4 @@
+ VERSION_MAJOR = 1
+ VERSION_MINOR = 0
+-PATCHLEVEL = 3
++PATCHLEVEL = 4
+ VERSION_TWEAK = 0
+--- a/applications/clip/include/ble.h
++++ b/applications/clip/include/ble.h
+@@ -108,7 +108,7 @@
+ uint32_t ble_connection_epoch(void);
+ 
+ /** Send a fresh idle gesture on this exact connection generation only. */
+-int ble_notify_button_double_click(uint32_t expected_epoch, uint32_t posted_at_ms);
++int ble_notify_button_clicks(bool triple, uint32_t expected_epoch, uint32_t posted_at_ms);
+ 
+ /**
+  * @brief Check if BLE notify is enabled
+--- a/applications/clip/include/clip_event.h
++++ b/applications/clip/include/clip_event.h
+@@ -34,6 +34,7 @@
+     CLIP_EVENT_OTA_START,
+     CLIP_EVENT_OTA_DONE,
+     CLIP_EVENT_BUTTON_DOUBLE_CLICK, /* Idle host shortcut; no state change. */
++    CLIP_EVENT_BUTTON_TRIPLE_CLICK, /* Same, for a third press. */
+     CLIP_EVENT_COUNT,
+ };
+ 
+--- a/applications/clip/include/display.h
++++ b/applications/clip/include/display.h
+@@ -90,6 +90,7 @@
+ 	GLYPHY_TASK_READING,           /**< The host is transcribing */
+ 	GLYPHY_TASK_TYPED,             /**< The words reached the text box */
+ 	GLYPHY_TASK_HISTORY,           /**< Double-tap: clipboard history */
++	GLYPHY_TASK_NOTEBOOK,          /**< Triple-tap: the notebook */
+ };
+ 
+ /* =============================================================================
+--- a/applications/clip/src/ble.c
++++ b/applications/clip/src/ble.c
+@@ -974,9 +974,11 @@
+     return 0;
+ }
+ 
+-int ble_notify_button_double_click(uint32_t expected_epoch, uint32_t posted_at_ms)
+-{
+-    static const char event[] = "{\"event\":\"button\",\"status\":\"double_click\"}";
++int ble_notify_button_clicks(bool triple, uint32_t expected_epoch, uint32_t posted_at_ms)
++{
++    const char *event = triple ? "{\"event\":\"button\",\"status\":\"triple_click\"}"
++                               : "{\"event\":\"button\",\"status\":\"double_click\"}";
++    const size_t event_len = strlen(event);
+     struct bt_conn *conn = NULL;
+     int err = 0;
+ 
+@@ -994,14 +996,14 @@
+ 
+     uint16_t max_len = bt_gatt_get_mtu(conn) - 3;
+     atomic_inc(&g_replies_waiting);
+-    for (size_t offset = 0; offset < sizeof(event) - 1;) {
++    for (size_t offset = 0; offset < event_len;) {
+         if ((uint32_t)atomic_get(&connection_epoch) != expected_epoch ||
+             !ble_ctx.notify_enabled ||
+             (uint32_t)(k_uptime_get_32() - posted_at_ms) > 1000U) {
+             err = -ECANCELED;
+             break;
+         }
+-        size_t len = MIN(sizeof(event) - 1 - offset, max_len);
++        size_t len = MIN(event_len - offset, max_len);
+         err = bt_gatt_notify(conn, &clip_svc.attrs[4], event + offset, len);
+         if (err != 0) {
+             break;
+--- a/applications/clip/src/button.c
++++ b/applications/clip/src/button.c
+@@ -38,6 +38,12 @@
+  * pop the status bar over the power-off screen or even race a START
+  * before ship mode cut power. Cleared only by reboot. */
+ static atomic_t shutdown_lockout = ATOMIC_INIT(0);
++
++/* From the second release to the driver reporting the third press, which it
++ * holds for its own 200 ms double-click window. Button thread only. */
++#define TRIPLE_CLICK_WINDOW_MS 750
++static bool idle_double_click_pending;
++static uint32_t idle_double_click_ms;
+ 
+ static void button_event_callback(const struct device *dev, enum button_action action)
+ {
+@@ -81,10 +87,15 @@
+     case BUTTON_SINGLE_CLICK:
+         if (state == CLIP_STATE_RECORDING || state == CLIP_STATE_PAUSED) {
+             clip_post_event(CLIP_EVENT_MARK);  /* MARK event handler vibrates */
++        } else if (state == CLIP_STATE_IDLE && idle_double_click_pending &&
++                   (uint32_t)(k_uptime_get_32() - idle_double_click_ms) <= TRIPLE_CLICK_WINDOW_MS) {
++            /* The driver reports a triple press as a double and a single. */
++            clip_post_event(CLIP_EVENT_BUTTON_TRIPLE_CLICK);
+         } else if (state == CLIP_STATE_IDLE || state == CLIP_STATE_ERROR
+                    || state == CLIP_STATE_WIFI_SYNC) {
+             clip_post_event(CLIP_EVENT_STATUS_SHOW);
+         }
++        idle_double_click_pending = false;
+         break;
+ 
+     case BUTTON_LONG_PRESS:
+@@ -199,6 +210,8 @@
+             /* Notify the paired host without blocking the button poll thread.
+              * Offline gestures are deliberately not saved for later replay. */
+             clip_post_event(CLIP_EVENT_BUTTON_DOUBLE_CLICK);
++            idle_double_click_pending = true;
++            idle_double_click_ms = k_uptime_get_32();
+         }
+         break;
+ 
+--- a/applications/clip/src/clip_event.c
++++ b/applications/clip/src/clip_event.c
+@@ -59,7 +59,8 @@
+  * session ended through WIFI_OFF -> IDLE and the device then sat in IDLE
+  * with the pipeline still paused (button START answered -EBUSY, STOP is
+  * invalid in IDLE) until an AT+STOP force-stop or a reboot.
+- * BUTTON_DOUBLE_CLICK is an idle-only host shortcut (implicit zero elsewhere).
++ * BUTTON_DOUBLE_CLICK and BUTTON_TRIPLE_CLICK are idle-only host shortcuts
++ * (implicit zero elsewhere).
+  */
+ static const uint8_t transition_table[CLIP_STATE_OTA + 1][CLIP_EVENT_COUNT] = {
+     /* UNINITIALIZED */ { 0, 0, 0, 0, 0, 0, 0, TRANS_SAME, TRANS_SAME, 0,    0,    0,    0 },
+@@ -67,7 +68,8 @@
+                          CLIP_STATE_WIFI_SYNC, 0,
+                          TRANS_SAME, TRANS_SAME, TRANS_SAME,
+                          TRANS_SAME, TRANS_SAME, TRANS_SAME,
+-                         [CLIP_EVENT_BUTTON_DOUBLE_CLICK] = TRANS_SAME },
++                         [CLIP_EVENT_BUTTON_DOUBLE_CLICK] = TRANS_SAME,
++                         [CLIP_EVENT_BUTTON_TRIPLE_CLICK] = TRANS_SAME },
+     /* RECORDING     */ { 0, CLIP_STATE_IDLE, CLIP_STATE_PAUSED, 0,
+                          TRANS_SAME, 0, 0,
+                          TRANS_SAME, TRANS_SAME, 0,
+@@ -666,7 +668,9 @@
+         /* A host shortcut is a live gesture, never a durable device action.
+          * Drop it after a busy dispatcher, reconnect, update or data reset.
+          * Unsigned subtraction also handles the 32-bit uptime wrap. */
+-        if (item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK &&
++        const bool host_shortcut = item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK ||
++                                   item.event == CLIP_EVENT_BUTTON_TRIPLE_CLICK;
++        if (host_shortcut &&
+             ((uint32_t)(k_uptime_get_32() - item.posted_at_ms) > 1000U ||
+              item.ble_epoch != ble_connection_epoch() ||
+              !ble_is_connected() || !ble_is_notify_enabled() ||
+@@ -768,11 +772,13 @@
+                                                          : (enum clip_state)next;
+ 
+         enum clip_event_result result;
+-        if (item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK) {
+-            result = ble_notify_button_double_click(item.ble_epoch, item.posted_at_ms) == 0
++        if (host_shortcut) {
++            const bool triple = item.event == CLIP_EVENT_BUTTON_TRIPLE_CLICK;
++
++            result = ble_notify_button_clicks(triple, item.ble_epoch, item.posted_at_ms) == 0
+                 ? CLIP_EVENT_OK : CLIP_EVENT_ERROR;
+             if (result == CLIP_EVENT_OK) {
+-                display_show_task(GLYPHY_TASK_HISTORY);
++                display_show_task(triple ? GLYPHY_TASK_NOTEBOOK : GLYPHY_TASK_HISTORY);
+             }
+         } else {
+             result = execute_transition(item.event, current, new_state);
+--- a/applications/clip/src/display.c
++++ b/applications/clip/src/display.c
+@@ -333,6 +333,9 @@
+ 		break;
+ 	case GLYPHY_TASK_HISTORY:
+ 		glyphy_show(GLY_TASK, GLYPHY_ROLLING, "History", GLYPHY_NOTE_MS);
++		break;
++	case GLYPHY_TASK_NOTEBOOK:
++		glyphy_show(GLY_TASK, GLYPHY_PLEASED, "Notebook", GLYPHY_NOTE_MS);
+ 		break;
+ 	default:
+ 		break;

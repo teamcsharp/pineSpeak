@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+The Pendant tab lists every version of the pendant's firmware, and the page explains the chosen one: what changed, how it works, what to expect, the requests behind it, Glyphy's pictures, the memory, and the code itself. New builds are recorded by themselves. Help > Changelog shows the same for PineSpeak, day by day.
+
 Copied words answer with a shockwave from the middle of the text: every letter is knocked aside and springs back, and quick clicks hit harder. Beside the widget each click copies at once.
 
 Lists and menus in PineNote open upwards when there is no room below, stay whole inside the window, and close with a click anywhere beside them. Windows close that way too, and ask first if something typed would be lost.

@@ -29,6 +29,7 @@ from .auth import AuthMiddleware
 from . import notebook
 from .casual import Casual
 from .pendant_buttons import PendantButtons
+from .firmware import FirmwareLog
 from .pendant_screen import PendantScreen
 from .devices import Devices,listen
 from .fonts import Library as FontLibrary
@@ -314,7 +315,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
                      gadgets,device,buttons,screen,watch,nabu.dictate_to_page,config.data_dir/"board",
                      lambda req:ink.read(config.ollama_url,config.title_model,req),plans,
-                     (config.pinecam_url,config.pinecam_status_dir),Rewriter(plans,config.vllm_url),parts=worker.parts)
+                     (config.pinecam_url,config.pinecam_status_dir),Rewriter(plans,config.vllm_url),parts=worker.parts,
+                     firmware=FirmwareLog(store,config.data_dir/"firmware",config.clip_url))
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 

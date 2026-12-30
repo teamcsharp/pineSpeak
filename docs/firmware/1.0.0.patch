@@ -1,0 +1,228 @@
+--- a/applications/clip/include/ble.h
++++ b/applications/clip/include/ble.h
+@@ -104,6 +104,12 @@
+  */
+ bool ble_is_connected(void);
+ 
++/** Connection generation for dropping queued host gestures after reconnect. */
++uint32_t ble_connection_epoch(void);
++
++/** Send a fresh idle gesture on this exact connection generation only. */
++int ble_notify_button_double_click(uint32_t expected_epoch, uint32_t posted_at_ms);
++
+ /**
+  * @brief Check if BLE notify is enabled
+  *
+--- a/applications/clip/include/clip_event.h
++++ b/applications/clip/include/clip_event.h
+@@ -33,6 +33,7 @@
+     CLIP_EVENT_USB_CONNECTED,
+     CLIP_EVENT_OTA_START,
+     CLIP_EVENT_OTA_DONE,
++    CLIP_EVENT_BUTTON_DOUBLE_CLICK, /* Idle host shortcut; no state change. */
+     CLIP_EVENT_COUNT,
+ };
+ 
+--- a/applications/clip/src/ble.c
++++ b/applications/clip/src/ble.c
+@@ -26,6 +26,10 @@
+ LOG_MODULE_REGISTER(ble, LOG_LEVEL_WRN); /* flash budget: INF kept for battery/wifi/storage/button/audio/main */
+ 
+ /* BLE context */
++/* Changes on both edges so queued gestures cannot cross a reconnect. */
++static atomic_t connection_epoch;
++static struct k_spinlock connection_lock;
++
+ static struct ble_context ble_ctx = {
+     .conn = NULL,
+     .notify_enabled = false,
+@@ -567,7 +571,10 @@
+     }
+ 
+     bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
++    k_spinlock_key_t conn_key = k_spin_lock(&connection_lock);
++    atomic_inc(&connection_epoch);
+     ble_ctx.conn = bt_conn_ref(conn);
++    k_spin_unlock(&connection_lock, conn_key);
+     mtu_exchanged = false;
+ 
+     /* Update transport layer with new connection */
+@@ -619,8 +626,12 @@
+         char addr[BT_ADDR_LE_STR_LEN];
+ 
+         bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
+-        bt_conn_unref(ble_ctx.conn);
++        k_spinlock_key_t conn_key = k_spin_lock(&connection_lock);
++        atomic_inc(&connection_epoch);
++        struct bt_conn *old_conn = ble_ctx.conn;
+         ble_ctx.conn = NULL;
++        k_spin_unlock(&connection_lock, conn_key);
++        bt_conn_unref(old_conn);
+         ble_ctx.notify_enabled = false;
+         ble_ctx.file_data_notify_enabled = false;
+         ble_ctx.audio_vis_notify_enabled = false;
+@@ -963,6 +974,48 @@
+     return 0;
+ }
+ 
++int ble_notify_button_double_click(uint32_t expected_epoch, uint32_t posted_at_ms)
++{
++    static const char event[] = "{\"event\":\"button\",\"status\":\"double_click\"}";
++    struct bt_conn *conn = NULL;
++    int err = 0;
++
++    /* Pin this peer before releasing the lock. A reconnect after the guard
++     * must never redirect an old UI gesture to the new ble_ctx.conn. */
++    k_spinlock_key_t key = k_spin_lock(&connection_lock);
++    if (ble_ctx.conn && ble_ctx.notify_enabled &&
++        (uint32_t)atomic_get(&connection_epoch) == expected_epoch) {
++        conn = bt_conn_ref(ble_ctx.conn);
++    }
++    k_spin_unlock(&connection_lock, key);
++    if (conn == NULL) {
++        return -ENOTCONN;
++    }
++
++    uint16_t max_len = bt_gatt_get_mtu(conn) - 3;
++    atomic_inc(&g_replies_waiting);
++    for (size_t offset = 0; offset < sizeof(event) - 1;) {
++        if ((uint32_t)atomic_get(&connection_epoch) != expected_epoch ||
++            !ble_ctx.notify_enabled ||
++            (uint32_t)(k_uptime_get_32() - posted_at_ms) > 1000U) {
++            err = -ECANCELED;
++            break;
++        }
++        size_t len = MIN(sizeof(event) - 1 - offset, max_len);
++        err = bt_gatt_notify(conn, &clip_svc.attrs[4], event + offset, len);
++        if (err != 0) {
++            break;
++        }
++        offset += len;
++    }
++    atomic_dec(&g_replies_waiting);
++    bt_conn_unref(conn);
++    if (err == 0) {
++        ble_activity_refresh();
++    }
++    return err;
++}
++
+ int ble_notify_state_change(const char *state, const char *session_id, int duration)
+ {
+     char buf[128];
+@@ -1107,6 +1160,11 @@
+     return bt_gatt_notify(ble_ctx.conn, &clip_svc.attrs[7], data, len);
+ }
+ 
++uint32_t ble_connection_epoch(void)
++{
++    return (uint32_t)atomic_get(&connection_epoch);
++}
++
+ bool ble_is_connected(void)
+ {
+     return ble_ctx.conn != NULL;
+--- a/applications/clip/src/button.c
++++ b/applications/clip/src/button.c
+@@ -11,6 +11,7 @@
+ #include <zephyr/drivers/input/button.h>
+ 
+ #include "button.h"
++#include "ble.h"
+ #include "clip_event.h"
+ #include "battery.h"
+ #include "display.h"
+@@ -193,6 +194,11 @@
+             clip_post_event(CLIP_EVENT_PAUSE);
+         } else if (state == CLIP_STATE_PAUSED) {
+             clip_post_event(CLIP_EVENT_RESUME);
++        } else if (state == CLIP_STATE_IDLE &&
++                   ble_is_connected() && ble_is_notify_enabled()) {
++            /* Notify the paired host without blocking the button poll thread.
++             * Offline gestures are deliberately not saved for later replay. */
++            clip_post_event(CLIP_EVENT_BUTTON_DOUBLE_CLICK);
+         }
+         break;
+ 
+--- a/applications/clip/src/clip_event.c
++++ b/applications/clip/src/clip_event.c
+@@ -59,13 +59,15 @@
+  * session ended through WIFI_OFF -> IDLE and the device then sat in IDLE
+  * with the pipeline still paused (button START answered -EBUSY, STOP is
+  * invalid in IDLE) until an AT+STOP force-stop or a reboot.
++ * BUTTON_DOUBLE_CLICK is an idle-only host shortcut (implicit zero elsewhere).
+  */
+ static const uint8_t transition_table[CLIP_STATE_OTA + 1][CLIP_EVENT_COUNT] = {
+     /* UNINITIALIZED */ { 0, 0, 0, 0, 0, 0, 0, TRANS_SAME, TRANS_SAME, 0,    0,    0,    0 },
+     /* IDLE          */ { CLIP_STATE_RECORDING, 0, 0, 0, 0,
+                          CLIP_STATE_WIFI_SYNC, 0,
+                          TRANS_SAME, TRANS_SAME, TRANS_SAME,
+-                         TRANS_SAME, TRANS_SAME, TRANS_SAME },
++                         TRANS_SAME, TRANS_SAME, TRANS_SAME,
++                         [CLIP_EVENT_BUTTON_DOUBLE_CLICK] = TRANS_SAME },
+     /* RECORDING     */ { 0, CLIP_STATE_IDLE, CLIP_STATE_PAUSED, 0,
+                          TRANS_SAME, 0, 0,
+                          TRANS_SAME, TRANS_SAME, 0,
+@@ -99,6 +101,8 @@
+ 
+ struct clip_event_item {
+     enum clip_event event;
++    uint32_t posted_at_ms;
++    uint32_t ble_epoch;
+     bool start_rtc;
+     int start_transport;
+     struct k_sem *done_sem;
+@@ -558,6 +562,8 @@
+ {
+     struct clip_event_item item = {
+         .event = event,
++        .posted_at_ms = k_uptime_get_32(),
++        .ble_epoch = ble_connection_epoch(),
+         .start_rtc = start_rtc,
+         .start_transport = TRANSPORT_TYPE_BLE,
+     };
+@@ -581,6 +587,8 @@
+ 
+     struct clip_event_item item = {
+         .event = event,
++        .posted_at_ms = k_uptime_get_32(),
++        .ble_epoch = ble_connection_epoch(),
+         .start_rtc = start_rtc,
+         .start_transport = start_transport,
+         .done_sem = &sem,
+@@ -652,6 +660,20 @@
+ 
+         if (item.event >= CLIP_EVENT_COUNT) {
+             LOG_DBG("Invalid event: %d", item.event);
++            goto notify;
++        }
++
++        /* A host shortcut is a live gesture, never a durable device action.
++         * Drop it after a busy dispatcher, reconnect, update or data reset.
++         * Unsigned subtraction also handles the 32-bit uptime wrap. */
++        if (item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK &&
++            ((uint32_t)(k_uptime_get_32() - item.posted_at_ms) > 1000U ||
++             item.ble_epoch != ble_connection_epoch() ||
++             !ble_is_connected() || !ble_is_notify_enabled() ||
++             clip_event_ota_in_progress() || clip_data_reset_pending())) {
++            if (item.result) {
++                item.result->result = CLIP_EVENT_INVALID;
++            }
+             goto notify;
+         }
+ 
+@@ -745,7 +767,13 @@
+         enum clip_state new_state = (next == TRANS_SAME) ? current
+                                                          : (enum clip_state)next;
+ 
+-        enum clip_event_result result = execute_transition(item.event, current, new_state);
++        enum clip_event_result result;
++        if (item.event == CLIP_EVENT_BUTTON_DOUBLE_CLICK) {
++            result = ble_notify_button_double_click(item.ble_epoch, item.posted_at_ms) == 0
++                ? CLIP_EVENT_OK : CLIP_EVENT_ERROR;
++        } else {
++            result = execute_transition(item.event, current, new_state);
++        }
+ 
+         if (result == CLIP_EVENT_OK && next != TRANS_SAME) {
+             /* Sanity check: warn if state leaves RECORDING while audio active */

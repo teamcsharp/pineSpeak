@@ -2399,6 +2399,68 @@ def popups(page, shots):
     page.click('#tabs >> text="Home"')
 
 
+def changelog(page, shots):
+    """The Pendant tab: every firmware version at the side, what changed in it on the page. Help: PineSpeak's own changes."""
+    rows, chron, versions = page.locator("#rows .row"), page.locator("#chron"), page.locator("#chronList .vers")
+    rows.first.click()
+    page.click('#tabs >> text="Pendant"')
+    until(lambda: versions.count() >= 9, "the versions")
+    names = [t.strip() for t in page.locator("#chronList .vers b").all_inner_texts()]
+    assert names == sorted(names, key=lambda v: [int(n) for n in v.split(".")], reverse=True) and names[-1] == "1.0.0", names
+    until(lambda: chron.locator("h1").count() == 1, "the newest one")
+    assert versions.first.get_attribute("aria-selected") == "true"
+    one = lambda v: (page.locator("#chronList .vers", has_text=v).first.click(), until(lambda: v in chron.locator("h1 small").inner_text(), v))
+    one("1.0.8")
+    until(lambda: chron.locator(".when").count() == 1, "the clock")
+    text = chron.inner_text()
+    for words in ("Listens from the moment you press", "What changed", "How it works", "What to expect", "The requests behind it", "The code", "Where the firmware comes from", "How it is put together", "not a syllable can be missed", "99.8 %"):
+        assert words in text, words
+    assert "**" not in text and "`" not in text and "##" not in text
+    chron.locator("details", has_text="audio.c").first.locator("summary").click()
+    until(lambda: chron.locator("details[open] .add").count() > 200, "the change of the code")
+    assert "early_buf" in chron.locator("details[open] pre").inner_text()
+    chron.locator("details[open] summary").click()
+    if shots:
+        page.screenshot(path=shots[0])
+    one("1.0.2")
+    faces = chron.locator(".glyphs canvas")
+    until(lambda: faces.count() == 10, "the faces")
+    lit = lambda: page.evaluate("[...document.querySelectorAll('#chron .glyphs canvas')].map(c => { const d = c.getContext('2d').getImageData(0, 0, 88, 48).data; let n = 0; for (let k = 0; k < d.length; k += 4) n += d[k] > 100; return n; })")
+    until(lambda: min(lit()) > 60, "every face is drawn")
+    first = lit()
+    until(lambda: lit() != first, "they move")
+    if shots:
+        page.wait_for_timeout(1500)
+        page.screenshot(path=shots[0].replace(".png", "-faces.png"))
+    page.keyboard.press("ArrowDown")
+    until(lambda: "1.0.1" in chron.locator("h1 small").inner_text(), "the arrow keys go on")
+    for size in ((1400, 860), (1000, 700)):
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        until(lambda: page.evaluate("document.querySelector('#chron .when').moves.every(a => a.playState === 'finished')"), "the clock stands")
+        assert page.evaluate("$('chron').scrollWidth <= $('chron').clientWidth && $('chronList').scrollWidth <= $('chronList').clientWidth"), (size, page.evaluate("(() => { const b = k => { const p = $(k), r = p.getBoundingClientRect(); return [k, p.scrollWidth, p.clientWidth, ...[...p.querySelectorAll('*')].filter(n => n.getBoundingClientRect().right > r.right - 6).slice(0, 6).map(n => n.tagName + '.' + n.className + ' ' + Math.round(n.getBoundingClientRect().right - r.left))]; }; return [b('chron'), b('chronList')]; })()"))
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-narrow.png"))
+    page.set_viewport_size({"width": 1400, "height": 860})
+    # The requests come back with any other tab, a list at the side, or a search, and nothing is chosen anew.
+    page.click('#tabs >> text="Home"')
+    until(chron.is_hidden, "back to the page")
+    assert rows.first.get_attribute("aria-selected") == "true" and page.evaluate("!$('page').inert")
+    page.click('#tabs >> text="Pendant"')
+    until(lambda: versions.count() >= 9, "again")
+    page.locator("#views .row", has_text="All requests").click()
+    until(chron.is_hidden, "a list at the side")
+    page.click("#firmware")
+    until(chron.is_visible, "the button")
+    page.click('#tabs >> text="Help"')
+    until(chron.is_hidden, "another tab")
+    page.click("#changelog")
+    until(lambda: versions.count() >= 3 and chron.locator("h3").count() > 3, "PineSpeak's own changes")
+    assert "Co-Authored-By" not in chron.inner_text()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-changes.png"))
+    page.click('#tabs >> text="Home"')
+
+
 def turns_back(page, shots):
     """Undo and redo, by button and key, across pages and for more than words."""
     undo, redo, rows, body = page.locator("#undo"), page.locator("#redo"), page.locator("#rows .row"), page.locator("#doc .body")
@@ -2855,6 +2917,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook pop-ups passed")
+                return
+            if "--changelog" in sys.argv:
+                changelog(page, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook changelog passed")
                 return
             if "--programs" in sys.argv:
                 programs(page, app, shots)

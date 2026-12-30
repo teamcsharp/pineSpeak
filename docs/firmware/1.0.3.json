@@ -1,0 +1,15 @@
+{
+ "version": "1.0.3",
+ "base": "1.0.2",
+ "package": "clip-glyphy-1.0.3-ota.zip",
+ "sha256": "5710c6eea6ff86a3c928dcd9474943c43da862a8996b10d2a3bf75272f62af58",
+ "package_size": 1089316,
+ "app_size": 922348,
+ "built": "2026-12-27T23:59",
+ "flash": 921500,
+ "flash_of": 957952,
+ "ram": 448560,
+ "ram_of": 450560,
+ "source": "runtime/firmware-build/livesync-test/src",
+ "files": []
+}

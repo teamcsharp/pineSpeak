@@ -1,0 +1,70 @@
+{
+ "version": "1.0.2",
+ "base": "1.0.1",
+ "package": "clip-glyphy-1.0.2-ota.zip",
+ "sha256": "b0cb22ab79466cb3a8f52576732402a8252d6afca398fb1a10842f5f3f38aec0",
+ "package_size": 1088748,
+ "app_size": 921780,
+ "built": "2026-12-27T23:38",
+ "flash": 920932,
+ "flash_of": 957952,
+ "ram": 448552,
+ "ram_of": 450560,
+ "source": "runtime/firmware-build/livesync-test/src",
+ "files": [
+  {
+   "path": "applications/clip/CMakeLists.txt",
+   "new": false,
+   "added": 1,
+   "removed": 0
+  },
+  {
+   "path": "applications/clip/VERSION",
+   "new": false,
+   "added": 1,
+   "removed": 1
+  },
+  {
+   "path": "applications/clip/include/display.h",
+   "new": false,
+   "added": 19,
+   "removed": 3
+  },
+  {
+   "path": "applications/clip/include/glyphy.h",
+   "new": true,
+   "added": 45,
+   "removed": 0
+  },
+  {
+   "path": "applications/clip/src/at_commands.c",
+   "new": false,
+   "added": 22,
+   "removed": 0
+  },
+  {
+   "path": "applications/clip/src/audio.c",
+   "new": false,
+   "added": 2,
+   "removed": 2
+  },
+  {
+   "path": "applications/clip/src/clip_event.c",
+   "new": false,
+   "added": 3,
+   "removed": 0
+  },
+  {
+   "path": "applications/clip/src/display.c",
+   "new": false,
+   "added": 271,
+   "removed": 520
+  },
+  {
+   "path": "applications/clip/src/glyphy.c",
+   "new": true,
+   "added": 288,
+   "removed": 0
+  }
+ ]
+}

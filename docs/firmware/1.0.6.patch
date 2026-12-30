@@ -1,0 +1,67 @@
+--- a/applications/clip/VERSION
++++ b/applications/clip/VERSION
+@@ -1,4 +1,4 @@
+ VERSION_MAJOR = 1
+ VERSION_MINOR = 0
+-PATCHLEVEL = 5
++PATCHLEVEL = 6
+ VERSION_TWEAK = 0
+--- a/applications/clip/include/clip_event.h
++++ b/applications/clip/include/clip_event.h
+@@ -169,4 +169,7 @@
+  */
+ void clip_event_ota_cancel(void);
+ 
++/* True when a recording ended less than within_ms ago. */
++bool clip_recording_just_ended(uint32_t within_ms);
++
+ #endif /* CLIP_EVENT_H */
+--- a/applications/clip/src/button.c
++++ b/applications/clip/src/button.c
+@@ -124,6 +124,12 @@
+ 		 */
+ 		clip_post_event(CLIP_EVENT_STOP);  /* STOP handler vibrates */
+ 		atomic_set(&recording_stopped, 1);
++	} else if (clip_recording_just_ended(1300)) {
++		/* The recording ended (silence, the host) while this press was
++		 * already held to stop it. It is still that stop: without this,
++		 * its release started a second, unwanted recording. */
++		haptic_play_pattern(HAPTIC_DOUBLE);
++		atomic_set(&recording_stopped, 1);
+ 	} else if (state == CLIP_STATE_IDLE ||
+ 		   (state == CLIP_STATE_WIFI_SYNC && udp_push_window_active())) {
+ 		/* Vibrate to confirm long-press threshold.
+--- a/applications/clip/src/clip_event.c
++++ b/applications/clip/src/clip_event.c
+@@ -225,6 +225,15 @@
+ /* ========================================================================== */
+ 
+ static atomic_t g_state;
++/* When a recording last ended, by any path (button, AT, silence on the host). */
++static atomic_t g_rec_ended_ms;
++
++bool clip_recording_just_ended(uint32_t within_ms)
++{
++	uint32_t at = (uint32_t)atomic_get(&g_rec_ended_ms);
++
++	return at != 0 && k_uptime_get_32() - at < within_ms;
++}
+ static atomic_t g_boost_refcnt;
+ static bool current_start_rtc;
+ static int current_start_transport;
+@@ -1057,6 +1066,7 @@
+             return CLIP_EVENT_OK;
+         }
+ 
++        atomic_set(&g_rec_ended_ms, (atomic_val_t)k_uptime_get_32());
+         bool was_rtc = g_current_session_rtc || rtc_stream_session_active();
+         g_current_session_rtc = false;
+ 
+@@ -1072,6 +1082,7 @@
+         display_set_recording(false, false);
+ 
+         err = audio_stop_recording();
++        atomic_set(&g_rec_ended_ms, (atomic_val_t)k_uptime_get_32());
+         if (err == -ETIMEDOUT) {
+             /* Stop was requested but the audio thread is slow to flush/close
+              * the file (SD busy, e.g. a concurrent transfer reading the card).

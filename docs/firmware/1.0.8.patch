@@ -1,0 +1,674 @@
+--- a/applications/clip/VERSION
++++ b/applications/clip/VERSION
+@@ -1,4 +1,4 @@
+ VERSION_MAJOR = 1
+ VERSION_MINOR = 0
+-PATCHLEVEL = 7
++PATCHLEVEL = 8
+ VERSION_TWEAK = 0
+--- a/applications/clip/include/audio.h
++++ b/applications/clip/include/audio.h
+@@ -84,6 +84,15 @@
+  * @param mode Audio mode (mono/stereo/merge)
+  * @return 0 on success, negative error code on failure
+  */
++/* Listen before it is known whether a recording will follow. The sound is
++ * kept in memory; the next audio_start_recording() begins with it, and
++ * audio_early_cancel() forgets it. None of these block. */
++void audio_early_begin(void);
++void audio_early_cancel(void);
++/* Buzz "I am listening" if that is so already. Otherwise the recording
++ * buzzes itself with its first sound. */
++void audio_early_tell(void);
++
+ int audio_start_recording(enum audio_mode mode);
+ 
+ /**
+--- a/applications/clip/include/clip_event.h
++++ b/applications/clip/include/clip_event.h
+@@ -170,6 +170,7 @@
+ void clip_event_ota_cancel(void);
+ 
+ /* True when a recording ended less than within_ms ago. */
++uint32_t clip_main_stack_free(void);
+ bool clip_recording_just_ended(uint32_t within_ms);
+ 
+ #endif /* CLIP_EVENT_H */
+--- a/applications/clip/src/at_commands.c
++++ b/applications/clip/src/at_commands.c
+@@ -1129,13 +1129,14 @@
+             snprintf(data, sizeof(data),
+                      "{\"supp\":\"%s\",\"ev\":\"%u/%u/%u\",\"conn_ms\":%d,"
+                      "\"calls\":\"%u/%u/%u\",\"idle_offs\":%u,\"heap_free\":%u,"
+-                     "\"heap_max_used\":%u,\"audio_stack_free\":%u,"
++                     "\"heap_max_used\":%u,\"audio_stack_free\":%u,\"main_stack_free\":%u,"
+                      "\"resetreas\":%u,\"fault\":\"%s\"}",
+                      wifi_supp_state_name(), (unsigned)ev_conn, (unsigned)ev_disc,
+                      (unsigned)ev_addr, conn_ms, (unsigned)c_on, (unsigned)c_off,
+                      (unsigned)c_conn, (unsigned)wifi_idle_off_count(),
+                      (unsigned)heap_free, (unsigned)heap_max,
+                      (unsigned)audio_thread_stack_free(),
++                     (unsigned)clip_main_stack_free(),
+                      (unsigned)fault_record_resetreas(), fault_record_get());
+             return create_json_response(true, NULL, data, response, len);
+         }
+--- a/applications/clip/src/audio.c
++++ b/applications/clip/src/audio.c
+@@ -114,11 +114,30 @@
+     enum audio_mode mode;
+     bool persists;
+     bool no_dsp;
++    bool early;              /* only listen; gen is the time it was asked */
+     char session_id[STORAGE_SESSION_ID_LEN];
+ };
+ 
+ K_MSGQ_DEFINE(audio_start_q, sizeof(struct audio_start_req), 4, 4);
+ static volatile uint32_t start_gen;
++
++/* Listening before the recording is certain. The encoded frames wait in the
++ * system heap (2-byte length, then the packet, as in the files). */
++#define DMIC_FLUSH_FRAMES CONFIG_CLIP_AUDIO_DMIC_FLUSH_FRAMES
++#define EARLY_ASK_MS   500     /* an older request is no longer wanted */
++#define EARLY_MAX_MS   10000   /* nobody followed up: stop listening */
++#define EARLY_FLUSH    2       /* 40 ms of power-up noise */
++static volatile bool early_cancel;
++static volatile bool early_running;
++static volatile bool early_told;
++static uint8_t *early_buf;
++static uint32_t early_len;
++static uint32_t early_cap;
++
++/* From the creation of a session's files until the audio thread has closed
++ * or removed them. No other session may be created meanwhile: they share
++ * the write buffer. */
++static volatile bool files_busy;
+ 
+ /* Mutex for protecting recording state */
+ static K_MUTEX_DEFINE(audio_state_mutex);
+@@ -228,9 +247,10 @@
+ static int16_t *process_pcm_frame(int16_t *stereo_input, int frame_size);
+ static int mic_power_on(void);
+ static int mic_power_off(void);
+-static int audio_start_recording_internal(enum audio_mode mode);
++static int audio_start_recording_internal(bool listening);
+ static int audio_stop_recording_internal(void);
+ static void calculate_energy_level(int16_t *pcm_data, int frame_size);
++static void dmic_flush(int frames);
+ static void dmic_flush_initial(void);
+ 
+ /* Static Opus packet buffer (shared across encoding operations) */
+@@ -435,14 +455,16 @@
+         return -EBUSY;
+     }
+ 
+-    session_persists = persists;
+-
+-    /* Store mode for audio thread */
+-    current_mode = mode;
+-    if (current_mode == AUDIO_MODE_STEREO) {
+-        opus_channels = 2;
+-    } else {
+-        opus_channels = 1;
++    /* The audio thread may still be closing the last recording (slow SD). */
++    for (int i = 0; files_busy && i < 500; i++) {
++        k_mutex_unlock(&audio_state_mutex);
++        k_sleep(K_MSEC(10));
++        k_mutex_lock(&audio_state_mutex, K_FOREVER);
++    }
++    if (files_busy) {
++        k_mutex_unlock(&audio_state_mutex);
++        LOG_WRN("last recording still closing");
++        return -EBUSY;
+     }
+ 
+     generate_session_id(current_session_id, sizeof(current_session_id));
+@@ -459,6 +481,40 @@
+     stats.recording_time_ms = 0;
+     stats.frames_encoded = 0;
+     stats.total_bytes = 0;
++
++    /* Create the session and its first file here, not in the audio thread:
++     * that takes longer than the DMIC queue lasts, and the audio thread may
++     * be listening already (audio_early_begin) and must go on doing so. */
++    current_file_index = 1;
++    files_created = 0;
++    file_start_frame_count = 0;
++    memset(&current_storage_file, 0, sizeof(current_storage_file));
++    if (persists) {
++        files_busy = true;
++        k_mutex_unlock(&audio_state_mutex);
++        ret = storage_create_session(current_session_id,
++                                     (mode == AUDIO_MODE_STEREO) ? 2 : 1, AUDIO_SAMPLE_RATE,
++                                     (mode == AUDIO_MODE_STEREO) ? "stereo" : "mono");
++        if (ret != 0 && ret != -EEXIST) {
++            LOG_WRN("create storage session: %d", ret);
++        }
++        ret = storage_create_file(&current_storage_file, current_session_id,
++                                  current_file_index);
++        k_mutex_lock(&audio_state_mutex, K_FOREVER);
++        if (ret != 0) {
++            /* Going on meant a recording without a file, and a session.json
++             * with files:1 and none on the card. */
++            LOG_ERR("first file create %d, abort", ret);
++            storage_abort_session(current_session_id);
++            current_session_id[0] = '\0';
++            files_busy = false;
++            start_pending = false;
++            k_mutex_unlock(&audio_state_mutex);
++            return ret;
++        }
++        files_created = 1;
++        LOG_DBG("Recording to: %s", current_storage_file.filename);
++    }
+ 
+     /* Hand the request (with its parameters) to the audio thread.
+      * RTC beside Wi-Fi bypasses SpeexDSP (~36 KB) so the Opus encoder fits
+@@ -473,12 +529,49 @@
+     ret = k_msgq_put(&audio_start_q, &req, K_NO_WAIT);
+     if (ret != 0) {
+         start_pending = false;
++        if (persists) {
++            storage_close_file(&current_storage_file);
++            storage_abort_session(current_session_id);
++            files_busy = false;
++        }
+         k_mutex_unlock(&audio_state_mutex);
+         LOG_ERR("start queue full");
+         return -ENOMSG;
+     }
+     k_mutex_unlock(&audio_state_mutex);
+     return 0;
++}
++
++void audio_early_begin(void)
++{
++    struct audio_start_req req = {
++        .gen = k_uptime_get_32(),
++        .mode = AUDIO_MODE_MERGE,
++        .early = true,
++    };
++    bool leaving = early_cancel;
++
++    /* Beside Wi-Fi the heap has no room for it. */
++    if (recording_active || start_pending || wifi_ap_is_running() || wifi_on_pending()) {
++        return;
++    }
++    early_cancel = false;
++    if (!early_running || leaving) {
++        (void)k_msgq_put(&audio_start_q, &req, K_NO_WAIT);
++    }
++}
++
++void audio_early_cancel(void)
++{
++    early_cancel = true;
++}
++
++void audio_early_tell(void)
++{
++    if (early_running) {
++        early_told = true;
++        haptic_play_pattern(HAPTIC_SHORT);
++    }
+ }
+ 
+ int audio_start_recording(enum audio_mode mode)
+@@ -730,10 +823,9 @@
+ #endif
+ }
+ 
+-static int audio_start_recording_internal(enum audio_mode mode)
+-{
+-	audio_wait_haptic_quiet();
+-
++/* Microphones, encoder and DMIC on. */
++static int audio_capture_on(int flush)
++{
+     int ret;
+     struct clip_context *c = clip_get_context();
+ 
+@@ -752,11 +844,6 @@
+     agc_hp_x1 = 0;
+     agc_envelope = 0;
+     agc_gain_q8 = 256;
+-
+-    /* Reset file index */
+-    current_file_index = 1;
+-    files_created = 0;
+-    file_start_frame_count = 0;
+ 
+     /* Boost CPU to 128MHz for encoding, before mic power-on.
+      * The 10ms mic stabilization delay also serves as CPU frequency
+@@ -800,6 +887,16 @@
+     }
+ #endif
+ 
++    /* Nothing of an earlier recording may be left in the queue. */
++    for (void *old; k_mem_slab_num_used_get(&audio_mem_slab) > 0;) {
++        uint32_t old_size;
++
++        if (dmic_read(dmic_dev, 0, &old, &old_size, 0) != 0) {
++            break;
++        }
++        k_mem_slab_free(&audio_mem_slab, old);
++    }
++
+     /* Start DMIC */
+     ret = dmic_trigger(dmic_dev, DMIC_TRIGGER_START);
+     if (ret < 0) {
+@@ -811,43 +908,124 @@
+     }
+ 
+     /* Discard initial frames to eliminate mic power-up pop */
+-    dmic_flush_initial();
+-
+-    /* Create storage session + first file — done AFTER mic/opus/dmic init
+-     * so a failure in those steps doesn't leak an orphan session. */
+-    if (session_persists && !stop_requested) {
+-        uint8_t channels = (mode == AUDIO_MODE_STEREO) ? 2 : 1;
+-        const char *mode_str = (mode == AUDIO_MODE_STEREO) ? "stereo" : "mono";
+-        ret = storage_create_session(current_session_id, channels,
+-                                     AUDIO_SAMPLE_RATE, mode_str);
+-        if (ret != 0 && ret != -EEXIST) {
+-            LOG_WRN("create storage session: %d", ret);
+-        }
+-
+-        ret = storage_create_file(&current_storage_file, current_session_id,
+-                                  current_file_index);
+-        if (ret != 0) {
+-            /* Hard-fail the start: continuing meant recording_active with
+-             * no open file (every frame silently dropped) and a stop that
+-             * wrote files:1 into session.json with ZERO files on disk —
+-             * a json-only phantom the scan trusts forever. Tear the
+-             * just-created session down and surface Rec Fail. */
+-            LOG_ERR("first file create %d, abort", ret);
+-            storage_abort_session(current_session_id);
+-            current_session_id[0] = '\0';
+-            mic_power_off();
+-            clip_cpu_boost_release();
+-            release_codec_state();     /* 15 KB (50 in enhanced) must not stay */
++    dmic_flush(flush);
++    return 0;
++}
++
++static void audio_capture_off(void)
++{
++    (void)dmic_trigger(dmic_dev, DMIC_TRIGGER_STOP);
++    k_sleep(K_MSEC(10));
++    mic_power_off();
++    clip_cpu_boost_release();
++    release_codec_state();
++}
++
++static void early_forget(void)
++{
++    early_running = false;
++    early_told = false;
++    k_free(early_buf);
++    early_buf = NULL;
++    early_len = 0;
++}
++
++static void early_keep(const uint8_t *packet, uint32_t len)
++{
++    while (early_len > 0 && early_len + 2 + len > early_cap) {
++        /* Full: the oldest frame goes. It does not come to this while the
++         * card is well: 16 KB hold over four seconds. */
++        uint32_t first = 2 + (early_buf[0] | (early_buf[1] << 8));
++
++        early_len -= first;
++        memmove(early_buf, early_buf + first, early_len);
++    }
++    if (early_len + 2 + len > early_cap) {
++        return;
++    }
++    early_buf[early_len] = len & 0xFF;
++    early_buf[early_len + 1] = len >> 8;
++    memcpy(early_buf + early_len + 2, packet, len);
++    early_len += 2 + len;
++}
++
++/* Listen until a recording is asked for (1: *req is that request and the
++ * pipeline is running), something else is (2: *req is the request, and all
++ * is off again), or it is no longer wanted (0). */
++static int early_listen(struct audio_start_req *req)
++{
++    static const uint16_t sizes[] = {16384, 8192, 4096};
++    uint32_t began = k_uptime_get_32();
++    int missed = 0;
++
++    if (early_cancel || began - req->gen > EARLY_ASK_MS || audio_capture_on(EARLY_FLUSH) < 0) {
++        return 0;
++    }
++    for (int i = 0; i < ARRAY_SIZE(sizes) && !early_buf; i++) {
++        early_cap = sizes[i];
++        early_buf = k_malloc(early_cap);
++    }
++
++    while (early_buf && !early_cancel && missed < 3 && k_uptime_get_32() - began < EARLY_MAX_MS) {
++        void *buffer;
++        uint32_t size;
++
++        if (k_msgq_get(&audio_start_q, req, K_NO_WAIT) == 0 && !req->early) {
++            if (req->persists && req->gen == start_gen && !stop_requested) {
++                early_running = false;
++                return 1;
++            }
++            early_forget();
++            audio_capture_off();
++            return 2;
++        }
++        if (dmic_read(dmic_dev, 0, &buffer, &size, 200) < 0) {
++            missed++;
++            continue;
++        }
++        if (size == AUDIO_BLOCK_SIZE) {
++            int16_t *pcm = process_pcm_frame((int16_t *)buffer, AUDIO_OPUS_FRAME_SIZE);
++            opus_int32 bytes = opus_encode(opus_encoder, pcm, AUDIO_OPUS_FRAME_SIZE,
++                                           opus_packet, AUDIO_MAX_PACKET_SIZE);
++
++            if (bytes > 0) {
++                early_keep(opus_packet, bytes);
++                early_running = true;
++            }
++        }
++        k_mem_slab_free(&audio_mem_slab, buffer);
++        k_yield();
++    }
++    early_forget();
++    audio_capture_off();
++    return 0;
++}
++
++static int audio_start_recording_internal(bool listening)
++{
++    int ret;
++
++    if (!listening) {
++        audio_wait_haptic_quiet();
++        ret = audio_capture_on(DMIC_FLUSH_FRAMES);
++        if (ret < 0) {
+             return ret;
+         }
+-        files_created++;
+-        LOG_DBG("Recording to: %s", current_storage_file.filename);
+-    } else {
+-        /* RTC: no on-card session/file. Also a STOP that arrived during
+-         * the init above: nothing goes to the card, and the stop's own
+-         * cleanup below releases what the init acquired. */
+-        memset(&current_storage_file, 0, sizeof(current_storage_file));
+-    }
++    }
++
++    /* What was said since the button went down comes first. */
++    for (uint32_t at = 0; listening && at < early_len;) {
++        uint32_t len = early_buf[at] | (early_buf[at + 1] << 8);
++
++        if (storage_write_frame(&current_storage_file, early_buf + at + 2, len) != 0) {
++            LOG_ERR("SD write error (early)");
++        }
++        stats.frames_encoded++;
++        stats.total_bytes += len;
++        recording_frame_count++;
++        at += 2 + len;
++    }
++    stats.recording_time_ms = (uint64_t)stats.frames_encoded * AUDIO_FRAME_MS;
+ 
+     recording_active = true;
+     is_paused = false;
+@@ -943,11 +1121,36 @@
+         /* Wait for a start request (blocks here) */
+         k_msgq_get(&audio_start_q, &req, K_FOREVER);
+ 
++        bool listening = false;
++
++        if (req.early) {
++            session_persists = true;
++            current_no_dsp = false;
++            current_mode = req.mode;
++            opus_channels = 1;
++            ret = early_listen(&req);
++            if (ret == 0) {
++                continue;
++            }
++            listening = (ret == 1);
++        }
++
+         /* Stale: a STOP (or a newer START) came after this request was
+          * queued. Drop it — never start it. (start_pending stays as it is:
+          * a newer request may still be queued, and the STOP that made this
+          * one stale has already cleared it.) */
+         if (req.gen != start_gen || stop_requested) {
++            if (listening) {
++                early_forget();
++                audio_capture_off();
++            }
++            if (req.persists) {
++                if (current_storage_file.is_open) {
++                    (void)storage_close_file(&current_storage_file);
++                }
++                (void)storage_abort_session(req.session_id);
++                files_busy = false;
++            }
+             stop_requested = false;
+             continue;
+         }
+@@ -962,9 +1165,18 @@
+ 
+         /* Perform initialization in audio thread context */
+         start_in_init = true;
+-        ret = audio_start_recording_internal(req.mode);
++        ret = audio_start_recording_internal(listening);
+         start_in_init = false;
++        bool tell_started = session_persists && !(listening && early_told);
++        early_forget();
+         if (ret < 0) {
++            if (req.persists) {
++                if (current_storage_file.is_open) {
++                    (void)storage_close_file(&current_storage_file);
++                }
++                (void)storage_abort_session(req.session_id);
++                files_busy = false;
++            }
+             start_pending = false;
+             LOG_ERR("start recording: %d", ret);
+             /* The dispatcher already committed RECORDING when it accepted
+@@ -986,8 +1198,8 @@
+         bool self_aborted = false;
+         /* "Speak now": felt only once sound really is being captured. The
+          * buzz itself is recorded, softly, which is better than losing the
+-         * first words. RTC starts are confirmed by their own path. */
+-        bool tell_started = session_persists;
++         * first words. RTC starts are confirmed by their own path, a held
++         * button by audio_early_tell(). */
+ 
+         while (!stop_requested) {
+             /* Check for pause request */
+@@ -1279,6 +1491,7 @@
+ 
+         /* Perform cleanup in audio thread context */
+         audio_stop_recording_internal();
++        files_busy = false;
+         stop_requested = false;
+         pause_requested = false;
+ 
+@@ -1676,14 +1889,18 @@
+ }
+ 
+ /* Flush initial DMIC frames to discard mic power-up transients */
+-#define DMIC_FLUSH_FRAMES CONFIG_CLIP_AUDIO_DMIC_FLUSH_FRAMES
+ 
+ static void dmic_flush_initial(void)
++{
++    dmic_flush(DMIC_FLUSH_FRAMES);
++}
++
++static void dmic_flush(int frames)
+ {
+     void *buf;
+     uint32_t sz;
+ 
+-    for (int i = 0; i < DMIC_FLUSH_FRAMES; i++) {
++    for (int i = 0; i < frames; i++) {
+         if (dmic_read(dmic_dev, 0, &buf, &sz, AUDIO_FRAME_MS * 2) == 0) {
+             k_mem_slab_free(&audio_mem_slab, buf);
+         }
+--- a/applications/clip/src/button.c
++++ b/applications/clip/src/button.c
+@@ -16,6 +16,7 @@
+ #include "battery.h"
+ #include "display.h"
+ #include "haptic.h"
++#include "audio.h"
+ #include "udp_push.h"
+ 
+ LOG_MODULE_REGISTER(button, LOG_LEVEL_INF); /* flash budget (SN page, see linker/sn_reserve.ld): DBG is compiled for audio/wifi only */
+@@ -73,6 +74,21 @@
+     /* Shutdown committed: ignore everything (unless the shutdown
+      * failed and the handler unlocked us again). */
+     if (atomic_get(&shutdown_lockout)) {
++        return;
++    }
++
++    /* The microphone listens from the moment the button goes down, so that
++     * a recording holds what was said during the hold. Nothing is written
++     * unless the press becomes a hold: a click forgets it. */
++    if (action == BUTTON_DOWN) {
++        if (state == CLIP_STATE_IDLE && !atomic_get(&poweroff_screen_active) &&
++            !clip_recording_just_ended(1300) && battery_recording_allowed()) {
++            audio_early_begin();
++        }
++        return;
++    }
++    if (action == BUTTON_UP) {
++        audio_early_cancel();
+         return;
+     }
+ 
+@@ -147,11 +163,15 @@
+ 		 */
+ 		atomic_set(&started_by_hold, 1);
+ 		if (!battery_recording_allowed()) {
++			audio_early_cancel();
+ 			display_post_error("Cannot Record", "Battery Low");
+ 		} else if (state == CLIP_STATE_WIFI_SYNC) {
+ 			udp_push_preempt_for_recording();
+ 		} else if (clip_post_event(CLIP_EVENT_START) != 0) {
+ 			LOG_WRN("START event queue failed");
++			audio_early_cancel();
++		} else {
++			audio_early_tell();  /* it is listening already: buzz now */
+ 		}
+ 	}
+ 	break;
+--- a/applications/clip/src/clip_event.c
++++ b/applications/clip/src/clip_event.c
+@@ -654,8 +654,19 @@
+     k_sem_take(&event_notify_sem, timeout);
+ }
+ 
++static k_tid_t main_tid;
++
++uint32_t clip_main_stack_free(void)
++{
++    size_t unused = 0;
++
++    return main_tid && k_thread_stack_space_get(main_tid, &unused) == 0 ? (uint32_t)unused : 0;
++}
++
+ void clip_event_process(void)
+ {
++    main_tid = k_current_get();
++
+     struct clip_event_item item;
+ 
+     while (k_msgq_get(&clip_ev_msgq, &item, K_NO_WAIT) == 0) {
+@@ -960,6 +971,7 @@
+          * external power feeds the system). */
+         if (!battery_recording_allowed()) {
+             LOG_DBG("START refused: battery critical");
++            audio_early_cancel();
+             display_post_error("Cannot Record", "Battery Low");
+             return CLIP_EVENT_ERROR;
+         }
+@@ -1002,11 +1014,16 @@
+             return CLIP_EVENT_OK;
+         }
+ 
++        /* Listen from here on (a held button already does), while the card
++         * wakes up and the files are made. */
++        audio_early_begin();
++
+         /* SD may be idle-powered-off — bring it up before recording writes */
+         err = storage_ensure_mounted();
+         if (err) {
+             LOG_ERR("storage_ensure_mounted failed: %d", err);
+             display_post_error("Cannot Record", "SD Card Error");
++            audio_early_cancel();
+             return CLIP_EVENT_ERROR;
+         }
+ 
+@@ -1017,6 +1034,7 @@
+             LOG_DBG("Storage full, refusing recording");
+             display_post_error("Cannot Record", "Storage Full");
+             ble_notify_event("storage", "full");
++            audio_early_cancel();
+             return CLIP_EVENT_ERROR;
+         }
+ 
+@@ -1027,6 +1045,7 @@
+             }
+             LOG_ERR("audio_start_recording failed: %d", err);
+             display_post_error("Cannot Record", "Try Again");
++            audio_early_cancel();
+             return CLIP_EVENT_ERROR;
+         }
+         g_current_session_rtc = false;
+--- a/drivers/input/gpio_button.c
++++ b/drivers/input/gpio_button.c
+@@ -31,6 +31,7 @@
+ 	bool waiting_for_release;
+ 	bool long_press_triggered; /* Flag to prevent duplicate long press events */
+ 	bool level0_auto_fired;   /* Level 0 auto-triggered while held */
++	bool down_told;           /* BUTTON_DOWN fired, BUTTON_UP not yet */
+ 
+ #if defined(CONFIG_INPUT_GPIO_BUTTON_OWN_THREAD)
+ 	K_KERNEL_STACK_MEMBER(thread_stack, CONFIG_INPUT_GPIO_BUTTON_THREAD_STACK_SIZE);
+@@ -111,6 +112,10 @@
+ 				data->press_count++;
+ 				data->waiting_for_release = true;
+ 				data->long_press_triggered = false;
++				data->down_told = true;
++				if (data->event_cb[BUTTON_DOWN]) {
++					data->event_cb[BUTTON_DOWN](dev, BUTTON_DOWN);
++				}
+ 			} else if (!data->long_press_triggered && cfg->long_press_count > 0) {
+ 				uint32_t press_duration = now - data->press_time;
+ 				uint32_t max_long_press_idx = cfg->long_press_count - 1;
+@@ -144,6 +149,15 @@
+ 			}
+ 			k_sleep(K_MSEC(30));
+ 		} else {
++			if (data->down_told) {
++				data->down_told = false;
++				if (cfg->long_press_count == 0 ||
++				    now - data->press_time < cfg->long_press_ms[0]) {
++					if (data->event_cb[BUTTON_UP]) {
++						data->event_cb[BUTTON_UP](dev, BUTTON_UP);
++					}
++				}
++			}
+ 			if (data->press_count == 0) {
+ 				/* If an auto-triggered long press was fired, emit BUTTON_RELEASE
+ 				 * so the application knows the button is now up. */
+--- a/include/zephyr/drivers/input/button.h
++++ b/include/zephyr/drivers/input/button.h
+@@ -11,6 +11,8 @@
+ 	BUTTON_SINGLE_CLICK,
+ 	BUTTON_DOUBLE_CLICK,
+ 	BUTTON_RELEASE,   /* fired when button is released after an auto-triggered long press */
++	BUTTON_DOWN,      /* fired the moment the button goes down */
++	BUTTON_UP,        /* fired when it comes up again before the first long press level */
+ 	BUTTON_EVENT_NUM
+ };
+ 

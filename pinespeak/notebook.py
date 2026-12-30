@@ -366,7 +366,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", ""), rewriter=None, parts=None):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", ""), rewriter=None, parts=None, firmware=None):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -1099,6 +1099,39 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         except LiveError as exc:
             raise HTTPException(409, str(exc))
         return watch.view()
+
+    # ---- what changed: in the pendant's firmware, version by version, and in PineSpeak itself, day by day
+
+    @app.get(base + "/notebook/firmware")
+    async def firmware_all(client=read):
+        await asyncio.to_thread(firmware.scan)
+        await firmware.look()
+        return await asyncio.to_thread(firmware.view)
+
+    @app.get(base + "/notebook/firmware/{version}")
+    def firmware_one(version: str, client=read):
+        got = firmware.entry(version)
+        if not got:
+            raise HTTPException(404, "That version is not known")
+        return got
+
+    @app.get(base + "/notebook/firmware/{version}/code")
+    def firmware_code(version: str, client=read):
+        code = firmware.patch(version)
+        if code is None:
+            raise HTTPException(404, "The code of that version was not kept")
+        return {"code": code}
+
+    @app.get(base + "/notebook/changes")
+    def changes_all(client=read):
+        return {"items": [{"day": d["day"], "count": len(d["items"]), "title": d["items"][0]["title"]} for d in firmware.changes()]}
+
+    @app.get(base + "/notebook/changes/{day}")
+    def changes_day(day: date, client=read):
+        got = firmware.day(day.isoformat())
+        if not got:
+            raise HTTPException(404, "Nothing changed on that day")
+        return got
 
     @app.get(base + "/notebook/screen")
     def screen_view(client=read):
