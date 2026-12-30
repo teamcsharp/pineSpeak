@@ -926,6 +926,28 @@ def transitions(page, app, shots):
     assert all(apart(now[p], now[q]) for p in part for q in part if p < q), now
     page.click(".engine .wtold >> text=Put everything back")
     until(lambda: abs(where("day")["y"] - where("time")["y"] - rest["day"]["y"] + rest["time"]["y"]) < 1.5, "all put back")
+    # Lines show what it is level with, and it snaps to them; with Alt it does not.
+    press("words")
+    page.keyboard.press("Shift+ArrowDown")
+    page.wait_for_timeout(100)
+    grip = page.locator(".engine .wpick button[title*='Move up']").bounding_box()
+    lines, off = page.locator(".engine .wguide"), lambda: where("words")["y"] - where("spoken")["y"]  # noqa: E731
+    assert abs(off() - 10) < 1 and lines.count() == 0 or lines.first.bounding_box()["width"] < 2, off()
+    page.mouse.move(*middle(grip))
+    page.mouse.down()
+    page.mouse.move(middle(grip)[0], middle(grip)[1] - 6, steps=3)  # four short of level
+    assert abs(off()) < .6, ("snapped", off())
+    flat = [b for b in (g.bounding_box() for g in lines.all()) if b["width"] > b["height"]]
+    assert len(flat) == 2 and abs(flat[0]["y"] - where("words")["y"]) < 2.5 and all(b["x"] < where("spoken")["x"] and b["x"] + b["width"] > where("words")["x"] + where("words")["width"] for b in flat), flat
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-guides.png"))
+    page.keyboard.down("Alt")
+    page.mouse.move(middle(grip)[0], middle(grip)[1] - 7)
+    assert abs(off() - 3) < 1, ("free with Alt", off())
+    page.keyboard.up("Alt")
+    page.mouse.move(middle(grip)[0], middle(grip)[1] - 8)
+    page.mouse.up()
+    until(lambda: abs(off()) < .6 and lines.count() == 0, "level, and the lines are gone")
     # Two at once: with the keys, and by taking hold of either.
     press("spoken")
     press("words", modifiers=["Shift"])
