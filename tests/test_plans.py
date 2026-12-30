@@ -78,3 +78,17 @@ def test_what_cannot_be_made(made):
         build().start(["note:gone"], "plan")
     with pytest.raises(ValueError, match="No model"):
         plans.Plans(store, "http://model", "").start(ids, "plan")
+
+
+def test_a_page_is_cleaned_where_it_stands(made):
+    store, ids, asked, build = made
+    with store.connection() as db:
+        pid = archive.create(db, '<h2>My own day notes</h2><p>so um make it make it green &amp; big</p><p><br></p><p>see <b>this</b> bold thing here</p><p>one two three four five six seven eight nine</p>', "Notes")["id"]
+    p = build({"paragraphs": [{"number": 2, "text": "Make it green & big."}, {"number": 3, "text": "Short."}, {"number": 9, "text": "x"}]})
+    job = run(p, [pid], "clean")
+    assert job["state"] == "done" and job["changed"] == 1 and job["page"] == pid, job
+    with store.connection() as db:
+        page = archive.get(db, pid)
+        old = db.execute("SELECT page FROM prompt_revisions WHERE prompt_id=? ORDER BY id DESC", (pid,)).fetchone()[0]
+    assert "<p>Make it green &amp; big.</p><p><br></p><p>see <b>this</b> bold" in page["page"] and "eight nine" in page["page"]  # half the words gone is no clean-up
+    assert "um make it" in old and "bold" not in asked[0]["messages"][1]["content"]

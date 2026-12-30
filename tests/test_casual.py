@@ -40,6 +40,16 @@ def test_words_grow_one_document(tmp_path):
     assert speech.take(said(store, "d", "a new subject starts here"), "a new subject starts here")["id"] != one["id"]
 
 
+def test_only_the_chosen_device(tmp_path):
+    store = Store(tmp_path / "c.db")
+    speech = Casual(store)
+    assert speech.switch(devices=["nabu"])["devices"] == ["nabu"]
+    assert speech.take("recording:r1", "typed as usual please") is None
+    assert speech.take(said(store, "a", "kept in the document"), "kept in the document")["words"] == 4
+    assert speech.switch(False)["devices"] == [] and speech.switch()["devices"] == ["nabu"]  # the choice is remembered
+    assert speech.switch(devices=["nabu", "pendant"])["devices"] == ["pendant", "nabu"] and speech.switch(devices=[])["on"] is False
+
+
 def test_a_new_day_and_a_deleted_document_start_a_new_one(tmp_path, monkeypatch):
     store = Store(tmp_path / "c.db")
     speech = Casual(store)

@@ -211,3 +211,7 @@ Select entries, right-click, **Make a Plan or Document** (or "Make a plan from t
 These are kept under Commands and left out of the prompt lists. What PineSpeak hands to Pine Box, and what it does until Pine Box has its side of it, is in RADIO_COMMANDS.md.
 
 While dictating into a page, the note follows the pendant and goes away by itself when the pendant stops.
+
+**Clean Up the Wording** (right-click an entry, or "Clean it up" in the Pendant tab for the casual speak document) corrects grammar, words heard wrong and slips in the logic right on the page. Paragraphs, spacing, pictures and formatted text stay as they are, and the earlier wording is kept under Versions.
+
+Casual speak can be on for every device, only for Nabu, or only for the pendant: the two buttons beside it in the Pendant tab, or the widget's right-click menu. A device it is off for types as usual.

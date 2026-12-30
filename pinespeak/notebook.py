@@ -42,7 +42,7 @@ class PlanAnswer(BaseModel):
 class MakePlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ids: list[Annotated[str, Field(pattern=archive.ID)]] = Field(min_length=1, max_length=2000)
-    kind: Literal["document", "plan", "questions"]
+    kind: Literal["document", "plan", "questions", "clean"]
     answers: list[PlanAnswer] = Field(default=[], max_length=20)
 
 
@@ -215,8 +215,9 @@ class Press(BaseModel):
 
 class CasualDo(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    do: Literal["on", "off", "casual", "new", "show", "watch", "command", "dictation", "sync"]
+    do: Literal["on", "off", "casual", "devices", "new", "show", "watch", "command", "dictation", "sync"]
     text: str = Field("", max_length=600)
+    devices: list[Literal["pendant", "nabu"]] = Field(default=[], max_length=2)
 
 
 class Watch(BaseModel):
@@ -788,6 +789,8 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         speech = buttons.casual
         if req.do in ("on", "off"):
             return speech.switch(req.do == "on")
+        if req.do == "devices":
+            return speech.switch(devices=req.devices)
         if req.do == "new":
             return speech.fresh()
         if req.do == "show":

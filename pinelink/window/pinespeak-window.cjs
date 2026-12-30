@@ -134,8 +134,9 @@ async function perform(task) {
     await ask('/local/open', {id: now.page});
     return openNotebook();
   }
-  now = {...now, ...await ask('/notebook/casual', {do: task.do, text: task.text || ''})};
-  note({casual: now.on ? 'Casual speak is on' : 'Casual speak is off', new: 'What you say next starts a new document', watch: 'Watch mode switched', dictation: 'Nabu dictation switched',
+  now = {...now, ...await ask('/notebook/casual', {do: task.do, text: task.text || '', ...(task.devices ? {devices: task.devices} : {})})};
+  const speaking = 'Casual speak: ' + (!now.on ? 'off' : now.devices?.length === 1 ? 'only ' + (now.devices[0] === 'nabu' ? 'Nabu' : 'the pendant') : 'every device');
+  note({casual: speaking, devices: speaking, new: 'What you say next starts a new document', watch: 'Watch mode switched', dictation: 'Nabu dictation switched',
     sync: 'Fetching new recordings', command: 'Sent: ' + task.text}[task.do]);
   void watch();
 }
@@ -151,8 +152,8 @@ function widgetMenu() {
   const go = (label, task) => ({label, click: () => void perform(task).catch(e => note(e.message))});
   return Menu.buildFromTemplate([
     {label: 'What I say', enabled: false},
-    {label: 'Is typed into the window I am in', type: 'radio', checked: !now.on, click: () => { if (now.on) void perform({do: 'casual'}).catch(e => note(e.message)); }},
-    {label: 'Goes into one document (casual speak)', type: 'radio', checked: !!now.on, click: () => { if (!now.on) void perform({do: 'casual'}).catch(e => note(e.message)); }},
+    ...[['Is typed into the window I am in', []], ['Goes into one document: every device', ['pendant', 'nabu']], ['Goes into one document: only Nabu', ['nabu']], ['Goes into one document: only the pendant', ['pendant']]].map(([label, devices]) =>
+      ({label, type: 'radio', checked: String(now.on ? now.devices || ['pendant', 'nabu'] : []) === String(devices), click: () => void perform({do: 'devices', devices}).catch(e => note(e.message))})),
     {type: 'separator'},
     {...go('Open the document' + (now.words ? ' (' + now.words.toLocaleString('en-US') + (now.words === 1 ? ' word)' : ' words)') : ''), {do: 'document'}), enabled: !!now.page}, go('Start a new document', {do: 'new'}), go('Open the Notebook', {do: 'notebook'}),
     {type: 'separator'},

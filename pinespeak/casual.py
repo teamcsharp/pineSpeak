@@ -14,6 +14,7 @@ from .adapters import format_dialogue
 
 log = logging.getLogger("pinespeak.devices")
 _KEY, KEEP = "casual_speak", 300
+DEVICES = ("pendant", "nabu")
 ENTRY = {"name": "Casual speak", "target": "document"}  # older clients leave words alone when they come with a command
 
 
@@ -23,7 +24,13 @@ def _read(db):
         state = json.loads(row["value"]) if row else {}
     except ValueError:
         state = {}
-    return {"on": False, "page": None, "last": 0, "added": [], "show": 0, **state}
+    state = {"on": False, "page": None, "last": 0, "added": [], "show": 0, "devices": list(DEVICES), **state}
+    state["devices"] = [d for d in DEVICES if d in state["devices"]] or list(DEVICES)  # which ones, whenever it is on
+    return state
+
+
+def _device(prompt_id):
+    return "pendant" if prompt_id.startswith("recording:") else "nabu"
 
 
 def _write(db, state):
@@ -44,7 +51,7 @@ class Casual:
 
     def _view(self, db, state):
         page = _page(db, state)
-        return {"on": state["on"], "page": page["id"] if page else None, "title": page["title"] if page else None,
+        return {"on": state["on"], "devices": state["devices"] if state["on"] else [], "chosen": state["devices"], "page": page["id"] if page else None, "title": page["title"] if page else None,
                 "words": len((page["text"] or "").split()) if page else 0, "last": state["last"], "show": state["show"]}
 
     def view(self):
@@ -59,10 +66,15 @@ class Casual:
             _write(db, state)
             return self._view(db, state)
 
-    def switch(self, on=None):
-        """Turn it on or off. Turned on again the same day, it goes on in the same document."""
+    def switch(self, on=None, devices=None):
+        """Turn it on or off. Turned on again the same day, it goes on in the same document.
+        With `devices` it is on for just these; the others type as usual."""
         def change(db, state):
-            state["on"] = (not state["on"]) if on is None else bool(on)
+            if devices is not None:
+                state["on"] = bool(devices)
+                state["devices"] = [d for d in DEVICES if d in devices] or state["devices"]
+            else:
+                state["on"] = (not state["on"]) if on is None else bool(on)
             page = _page(db, state)
             if state["on"] and page and datetime.fromtimestamp(max(state["last"], page["spoken_at"])).date() != datetime.now().date():
                 state["page"] = None
@@ -79,14 +91,14 @@ class Casual:
     def take(self, prompt_id, text):
         """Add words to the document while casual speak is on. None when it is off, so they are delivered as usual."""
         try:
-            if not self.view()["on"]:
+            if _device(prompt_id) not in self.view()["devices"]:
                 return None
             words = format_dialogue(self.store.apply_saved_vocabulary(str(text or "").strip()))
             if not words:
                 return None
 
             def change(db, state):
-                if not state["on"] or any(a["id"] == prompt_id for a in state["added"]):
+                if not state["on"] or _device(prompt_id) not in state["devices"] or any(a["id"] == prompt_id for a in state["added"]):
                     return
                 part, page = _paragraph(words), _page(db, state)
                 if page:

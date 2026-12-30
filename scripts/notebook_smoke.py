@@ -1245,6 +1245,17 @@ def timeline(page, app, shots):
     until(lambda: page.locator("#doc .title").count() == 1 and page.locator("#doc .title").input_value() == "DocBox plan", "the plan opens")
     assert asked[0]["kind"] == "questions" and asked[1] == {"ids": asked[0]["ids"], "kind": "plan", "answers": [{"question": "Which clock?", "answer": "Digital; with seconds"}]}
     assert page.locator(".planning").count() == 0 and box.is_hidden() and not page.locator("#page").evaluate("n => n.inert")
+    # Casual speak can be on for one device only.
+    page.click('#tabs >> text="Pendant"')
+    until(lambda: page.locator("#casual_nabu").count() == 1 and page.locator("#casualClean").is_disabled(), "the switches")
+    page.click("#casual_nabu")
+    until(lambda: page.locator("#casual_nabu").get_attribute("aria-pressed") == "true", "Nabu only")
+    assert page.locator("#casual_pendant").get_attribute("aria-pressed") == "false" and page.locator("#casual").get_attribute("aria-pressed") == "true"
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-casual.png"))
+    page.click("#casual_nabu")
+    until(lambda: page.locator("#casual").get_attribute("aria-pressed") == "false", "off again")
+    page.click('#tabs >> text="Home"')
     # Escape and any row close the timeline.
     page.locator("#views [data-report]").click()
     until(lambda: box.locator(".tile2").count() == 6, "open again")
