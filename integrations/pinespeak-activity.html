@@ -12,7 +12,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-end;gap:6px;padding:4px;user-select:none;-webkit-user-select:none}
 .activity{--accent:#91e8be;display:flex;align-items:center;gap:9px;width:100%;height:50px;flex:0 0 50px;min-width:0;padding:7px 8px 7px 11px;border:1px solid rgba(174,213,192,.3);border-radius:26px;background:rgba(13,24,20,.95);color:#edf7f1;box-shadow:0 2px 8px #0006;overflow:hidden;-webkit-app-region:no-drag}
 .bubble-menu{position:fixed;left:4px;right:4px;bottom:58px;height:40px;z-index:30;display:flex;align-items:center;gap:10px;padding:0 12px 0 14px;border:1px solid rgba(174,213,192,.3);border-radius:13px;background:rgba(13,24,20,.98);color:#edf7f1;font:600 12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:left;cursor:pointer;-webkit-app-region:no-drag}
-.bubble-menu.microphone{bottom:102px}
+.bubble-menu.microphone{bottom:102px}.bubble-menu.sound{bottom:146px}
 .bubble-menu[hidden]{display:none}
 .bubble-menu:hover:not(:disabled){background:rgba(24,44,36,.98)}
 .bubble-menu:disabled{cursor:default;color:#94b5a4}
@@ -68,7 +68,10 @@ body{display:flex;flex-direction:column;align-items:stretch;justify-content:flex
 .activity[data-playing="true"] .playing{display:flex;align-items:center;gap:8px}
 .playing .name{flex:0 1 auto;min-width:0;overflow:hidden}
 .playing canvas{flex:1 1 0;min-width:64px;height:15px;opacity:.7}
-body:has(.activity[data-playing="true"]) .bubble-menu{bottom:74px}body:has(.activity[data-playing="true"]) .bubble-menu.microphone{bottom:118px}
+body:has(.activity[data-playing="true"]) .bubble-menu{bottom:74px}body:has(.activity[data-playing="true"]) .bubble-menu.microphone{bottom:118px}body:has(.activity[data-playing="true"]) .bubble-menu.sound{bottom:162px}
+/* Without its name the sound is only seen: its bars take the place of the small wave, and the bubble stays as low as ever. */
+.activity[data-sound="true"] .words{flex:0 1 auto}.activity[data-sound="true"]>.wave{display:none}
+.activity>canvas{display:none;flex:1 1 17px;min-width:17px;width:17px;height:28px}.activity[data-sound="true"]>canvas{display:block}.activity>.stop{margin-left:auto}
 .playing .runs{-webkit-mask:linear-gradient(90deg,#0000,#000 8px,#000 calc(100% - 8px),#0000)}
 .playing span{display:inline-block;padding-right:36px}
 .wave{display:flex;align-items:center;justify-content:center;gap:2px;width:26px;height:22px;flex:0 0 26px;color:var(--accent)}
@@ -275,6 +278,7 @@ body:has(.activity[data-playing="true"]) .bubble-menu{bottom:74px}body:has(.acti
 </section>
 <button class="bubble-menu" type="button" role="switch" aria-checked="false" tabindex="-1" hidden><span>Mute While Recording</span><i aria-hidden="true"></i></button>
 <button class="bubble-menu microphone" type="button" role="switch" aria-checked="false" tabindex="-1" hidden><span>Mute Microphone While Recording</span><i aria-hidden="true"></i></button>
+<button class="bubble-menu sound" type="button" role="switch" aria-checked="false" tabindex="-1" hidden><span>Show the Name of the Sound</span><i aria-hidden="true"></i></button>
 <section class="activity" data-state="starting" aria-label="PineSpeak voice activity">
  <button class="icon history-toggle" type="button" title="Capture history" aria-label="Capture history" aria-controls="capture-history" aria-expanded="false" tabindex="-1">
   <svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle class="track" cx="18" cy="18" r="16"/><circle class="left" cx="18" cy="18" r="16" pathLength="100"/></svg>
@@ -1296,10 +1300,10 @@ body:has(.activity[data-playing="true"]) .bubble-menu{bottom:74px}body:has(.acti
    if(typeof api.onState==='function')unsubscribe=api.onState(update);
    if(typeof api.getStatus==='function')Promise.resolve(api.getStatus()).then(update).catch(()=>{status.textContent='Connection unavailable';});
  }else{status.textContent='Desktop connection required';host.dataset.state='unavailable';stop.disabled=true;}
- const bubbleMic=document.querySelector('.bubble-menu.microphone'),bubbleMenu=document.querySelector('.bubble-menu:not(.microphone)'),bubbleLabel=bubbleMenu.querySelector('span');
+ const bubbleMic=document.querySelector('.bubble-menu.microphone'),bubbleSound=document.querySelector('.bubble-menu.sound'),bubbleMenu=document.querySelector('.bubble-menu:not(.microphone)'),bubbleLabel=bubbleMenu.querySelector('span');
  let muteTurn=0;
  async function muteSetting(value){
-   const turn=++muteTurn;bubbleMenu.disabled=bubbleMic.disabled=true;
+   const turn=++muteTurn;bubbleMenu.disabled=bubbleMic.disabled=bubbleSound.disabled=true;
    try{
      const result=await api.captureMute(value);if(turn!==muteTurn)return;
      bubbleMenu.setAttribute('aria-checked',String(result.enabled));
@@ -1307,13 +1311,15 @@ body:has(.activity[data-playing="true"]) .bubble-menu{bottom:74px}body:has(.acti
      bubbleMenu.disabled=!result.supported;
      // An older PineLink has no switch for the microphone.
      bubbleMic.hidden=bubbleMenu.hidden||!result.supported||typeof result.microphone!=='boolean';bubbleMic.disabled=bubbleMic.hidden;bubbleMic.setAttribute('aria-checked',String(result.microphone===true));
+     bubbleSound.hidden=bubbleMenu.hidden||!result.supported||typeof result.sound_name!=='boolean';bubbleSound.disabled=bubbleSound.hidden;bubbleSound.setAttribute('aria-checked',String(result.sound_name===true));
    }catch(_){if(turn===muteTurn)bubbleLabel.textContent=value===undefined?'Mute needs PineLink running':'Could not save; right-click again';}
  }
  if(api&&typeof api.setMenu==='function'&&typeof api.captureMute==='function'){
-   api.onMenu(open=>{bubbleMenu.hidden=!open;bubbleMic.hidden=true;if(open)muteSetting();else muteTurn++;});
+   api.onMenu(open=>{bubbleMenu.hidden=!open;bubbleMic.hidden=bubbleSound.hidden=true;if(open)muteSetting();else muteTurn++;});
    host.addEventListener('contextmenu',event=>{event.preventDefault();api.setMenu(bubbleMenu.hidden).catch(()=>{});});
-   for(const item of [bubbleMenu,bubbleMic])item.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();api.setMenu(false).catch(()=>{});});
+   for(const item of [bubbleMenu,bubbleMic,bubbleSound])item.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();api.setMenu(false).catch(()=>{});});
    bubbleMic.addEventListener('click',event=>{event.stopPropagation();api.setMenu(true).catch(()=>{});muteSetting({microphone:bubbleMic.getAttribute('aria-checked')!=='true'});});
+   bubbleSound.addEventListener('click',event=>{event.stopPropagation();api.setMenu(true).catch(()=>{});muteSetting({sound_name:bubbleSound.getAttribute('aria-checked')!=='true'});});
    bubbleMenu.addEventListener('click',event=>{event.stopPropagation();api.setMenu(true).catch(()=>{});muteSetting(bubbleMenu.getAttribute('aria-checked')!=='true');});
  }
  window.addEventListener('unload',()=>{stopHistoryAudio();historyOpen=false;historySequence++;historyActionSequence++;clearTimeout(timer);clearTimeout(copyTimer);clearCopyReceipt();clearTimeout(historyRefreshTimer);if(typeof unsubscribe==='function')unsubscribe();if(typeof historyUnsubscribe==='function')historyUnsubscribe();});
@@ -1328,7 +1334,13 @@ function drawLevel(t){
  if(cv.width!==Math.round(w*k)||cv.height!==Math.round(h*k)){cv.width=Math.round(w*k);cv.height=Math.round(h*k);}
  const fresh=t-levelAt<400,n=Math.max(drawn.length,levels.length),g=cv.getContext('2d'),step=Math.min(7,w/Math.max(1,n));let moving=false;
  g.setTransform(k,0,0,k,0,0);g.clearRect(0,0,w,h);g.fillStyle='#91e8be';
- for(let i=0;i<n;i++){const to=fresh?(levels[i]||0)/100:0,was=drawn[i]||0,now=to>was?was+(to-was)*Math.min(1,dt*26):Math.max(to,was-dt*2.6);drawn[i]=now;if(now>.004)moving=true;const tall=Math.max(1,now*h);g.globalAlpha=.4+.6*now;g.fillRect(i*step,h-tall,Math.max(1.5,step-2.5),tall);}
+ const middle=cv.parentNode.id!=='playing';if(middle){
+  // Low sounds in the middle, high ones towards both ends, each bar as far up as down.
+  const each=3.6,side=Math.max(2,Math.min(Math.floor((w/each-1)/2),14)),x0=w/2-.95;
+  for(let i=0;i<n;i++)drawn[i]=louder(i);
+  for(let i=-side;i<=side;i++){const at=Math.abs(i)/side*(n-1),a=Math.floor(at),v=n?(drawn[a]||0)*(1-at+a)+(drawn[a+1]||0)*(at-a):0,tall=Math.max(2,v*h);g.globalAlpha=.45+.55*v;g.beginPath();g.roundRect(x0+i*each,(h-tall)/2,1.9,tall,.95);g.fill();}
+ }else for(let i=0;i<n;i++){const now=louder(i),tall=Math.max(1,now*h);g.globalAlpha=.4+.6*now;g.fillRect(i*step,h-tall,Math.max(1.5,step-2.5),tall);}
+ function louder(i){const to=fresh?(levels[i]||0)/100:0,was=drawn[i]||0,now=to>was?was+(to-was)*Math.min(1,dt*26):Math.max(to,was-dt*2.6);drawn[i]=now;if(now>.004)moving=true;return now;}
  levelRun=fresh||moving?requestAnimationFrame(drawLevel):0;
 }
 let playingTurn=0,playingFace=null,playingRun=null;
@@ -1338,7 +1350,9 @@ async function setPlaying(p){
  if(p&&p.font)try{face=await new FontFace('Playing'+turn,Uint8Array.from(atob(p.font),c=>c.charCodeAt(0))).load();}catch(_){}
  if(turn!==playingTurn)return;
  playingRun?.cancel();playingRun=null;if(playingFace)document.fonts.delete(playingFace);playingFace=face;if(face)document.fonts.add(face);
- host.dataset.playing=String(!!p);line.classList.remove('runs');line.replaceChildren();if(!p){levels=[];return;}
+ const named=!!p&&p.named!==false,cv=document.getElementById('level');host.dataset.playing=String(named);host.dataset.sound=String(!!p&&!named);
+ if(named&&cv.parentNode===host)document.getElementById('playing').append(cv);else if(p&&!named&&cv.parentNode!==host)host.insertBefore(cv,host.querySelector('.stop'));
+line.classList.remove('runs');line.replaceChildren();if(!p){levels=[];return;}if(!named){setLevel([]);return;}
  const words='Playing: "'+p.title+'"',one=document.createElement('span');one.textContent=words;one.style.paddingRight='0';line.style.fontFamily=face?'"'+face.family+'",system-ui':'';line.title=words;line.append(one);
  if(one.offsetWidth<=line.clientWidth)return;one.style.paddingRight='';const wide=one.offsetWidth;
  const run=document.createElement('div');run.style.width='max-content';run.append(one,one.cloneNode(true));line.replaceChildren(run);line.classList.add('runs');

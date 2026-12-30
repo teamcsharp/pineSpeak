@@ -305,6 +305,7 @@ def load_config() -> dict[str, Any]:
                     "screenshot",
                     "screenshot_then",
                     "speak_into_document",
+                    "sound_name",
                     "screenshot_area",
                 ):
                     if key in saved and saved[key] not in (None, ""):
@@ -3005,7 +3006,8 @@ class PineLinkService:
 
     def _show_playing(self, name: str) -> None:
         """The bubble names what others hear, every time in another font of the library."""
-        self.events.publish("voice.playing", {"title": name, "font": self._next_font if name else None})
+        self._sounding = {"title": name, "font": self._next_font if name else None}
+        self.events.publish("voice.playing", {**self._sounding, "named": self.config.get("sound_name") is True})
         if name or not self._next_font:
             threading.Thread(target=self._pick_font, daemon=True).start()
 
@@ -3137,6 +3139,11 @@ class PineLinkService:
         if isinstance(body.get("document"), bool):  # PineNote itself puts the words into the page the cursor is in
             save_config_values({"speak_into_document": body["document"]})
             self.config["speak_into_document"] = body["document"]
+        if isinstance(body.get("sound_name"), bool):  # the bubble names the sound, or only shows how loud it is
+            save_config_values({"sound_name": body["sound_name"]})
+            self.config["sound_name"] = body["sound_name"]
+            if (getattr(self, "_sounding", None) or {}).get("title"):
+                self.events.publish("voice.playing", {**self._sounding, "named": body["sound_name"]})
         if isinstance(body.get("talkback"), bool):
             self.stand_in.change({"talkback": body["talkback"]})
             save_config_values({"stand_in": self.stand_in.settings})
@@ -3146,7 +3153,8 @@ class PineLinkService:
             self.capture_mute.release("pinebox")
         return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled,
                 "screenshot": self.snapshots.on, "screenshot_then": self.snapshots.then, "area": self.snapshots.locked() if self.win32.is_win else None,
-                "talkback": self.stand_in.settings["talkback"], "document": self.config.get("speak_into_document") is True, "supported": self.win32.is_win}
+                "talkback": self.stand_in.settings["talkback"], "document": self.config.get("speak_into_document") is True,
+                "sound_name": self.config.get("sound_name") is True, "supported": self.win32.is_win}
 
     def _spoken(self, asked: dict[str, Any]) -> dict[str, Any]:
         """When a recording began and which page its words are on: by its name, or by how long ago it began."""
@@ -4296,7 +4304,7 @@ def make_handler(service: PineLinkService):
                 if sub == "/local/mute":  # what goes quiet on this PC while the pendant or Nabu records; the same switches as in the bubble
                     asked = self._read_json() if method == "POST" else {}
                     try:
-                        answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "talkback", "document", "area") if k in asked})
+                        answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "talkback", "document", "sound_name", "area") if k in asked})
                     except ValueError as exc:
                         self._send_raw(409, json.dumps({"detail": str(exc)}).encode("utf-8"))
                         return

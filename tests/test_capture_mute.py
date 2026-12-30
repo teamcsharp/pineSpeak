@@ -90,11 +90,17 @@ def test_the_microphone_choice_is_saved(tmp_path, monkeypatch):
     shots, heard = types.SimpleNamespace(on=False, then="paste", area=None, locked=lambda: shots.area), service.StandIn({}, None)
     me = types.SimpleNamespace(mic_mute=mic, capture_mute=sound, snapshots=shots, stand_in=heard, config={}, win32=types.SimpleNamespace(is_win=True))
     ask = lambda body: service.PineLinkService.capture_mute_request(me, body)
-    rest = {"screenshot": False, "screenshot_then": "paste", "area": None, "talkback": False, "document": False, "supported": True}
+    rest = {"screenshot": False, "screenshot_then": "paste", "area": None, "talkback": False, "document": False, "sound_name": False, "supported": True}
     assert ask({}) == {"ok": True, "enabled": False, "microphone": True, **rest}
     assert ask({"microphone": False})["microphone"] is False and ask({"enabled": True}) == {"ok": True, "enabled": True, "microphone": False, **rest}
     assert json.loads((tmp_path / "config.json").read_text())["mute_microphone"] is False and service.load_config()["mute_microphone"] is False
     assert ask({"talkback": True})["talkback"] is True and service.load_config()["stand_in"]["talkback"] is True
+    told = []
+    me.events = types.SimpleNamespace(publish=lambda name, data: told.append((name, data)))
+    me._sounding = {"title": "Lo-fi beat", "font": None}  # the bubble follows at once, in the middle of a recording
+    assert ask({"sound_name": True})["sound_name"] is True and service.load_config()["sound_name"] is True
+    assert told[-1] == ("voice.playing", {"title": "Lo-fi beat", "font": None, "named": True})
+    assert ask({"sound_name": False})["sound_name"] is False and told[-1][1]["named"] is False
     assert ask({"document": True})["document"] is True and service.load_config()["speak_into_document"] is True
     region = {"kind": "region", "left": -1200, "top": 40, "width": 640, "height": 480}
     assert ask({"area": region})["area"] == region and service.load_config()["screenshot_area"] == region

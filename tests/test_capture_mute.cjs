@@ -18,7 +18,7 @@ function setup(captureMute){
 }
 test('right-click keeps the bubble up with room for the toggle, then lets it go',()=>{
   const f=setup(async()=>({}));f.widget.showNabu('inserted');assert.equal(f.heights.at(-1),58);
-  assert.deepEqual(f.call('menu',true),{open:true});assert.equal(f.heights.at(-1),148);
+  assert.deepEqual(f.call('menu',true),{open:true});assert.equal(f.heights.at(-1),192);
   f.fire(2500);assert.equal(f.shown(),true);
   f.fire(8000);assert.equal(f.shown(),false);assert.deepEqual(f.menus,[true,false]);f.widget.destroy();
 });

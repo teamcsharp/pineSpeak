@@ -1,5 +1,9 @@
 # Changelog
 
+## December 30, 2026
+
+The notification stays small while others hear a sound in place of your voice: moving bars in the middle show it. A switch brings the line with the sound's name back.
+
 ## December 29, 2026 - notebook and voice commands
 
 Added a permanent, editable notebook of everything said, an idea board, and voice commands that Spark sends to connected systems. See docs/NOTEBOOK.md.

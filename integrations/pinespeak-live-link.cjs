@@ -1318,11 +1318,11 @@ function createWidget(options){
   ipcMain.handle('pinespeak:activity-menu',(event,open)=>{own(event);setMenu(open===true);return {open:menuOpen};});
   ipcMain.handle('pinespeak:activity-capture-mute',async(event,value)=>{
     own(event);
-    const microphone=value&&typeof value==='object'&&Object.keys(value).length===1&&typeof value.microphone==='boolean';
+    const microphone=value&&typeof value==='object'&&Object.keys(value).length===1&&(typeof value.microphone==='boolean'||typeof value.sound_name==='boolean');
     if(value!==undefined&&typeof value!=='boolean'&&!microphone)throw Error('Choose on or off.');
     if(typeof captureMute!=='function')throw Error('Needs PineLink on this computer.');
     const result=await captureMute(value);
-    return {enabled:result?.enabled===true,supported:result?.supported===true,...(typeof result?.microphone==='boolean'?{microphone:result.microphone}:{})};
+    return {enabled:result?.enabled===true,supported:result?.supported===true,...(typeof result?.microphone==='boolean'?{microphone:result.microphone}:{}),...(typeof result?.sound_name==='boolean'?{sound_name:result.sound_name}:{})};
   });
   ipcMain.handle('pinespeak:activity-history-open',event=>{own(event);return setHistory(true);});
   ipcMain.handle('pinespeak:activity-history-close',event=>{own(event);return setHistory(false);});
@@ -1524,7 +1524,7 @@ function createWidget(options){
     const marginX=Math.min(12,Math.max(0,Math.floor(area.width/10)));
     const marginY=Math.min(20,Math.max(0,Math.floor(area.height/10)));
     const width=Math.max(1,Math.min(historyOpen?380:300,area.width-marginX*2));
-    const height=Math.max(1,Math.min(historyOpen?430:(menuOpen?148:58)+(playing?16:0),area.height-marginY*2));
+    const height=Math.max(1,Math.min(historyOpen?430:(menuOpen?192:58)+(playing?.named?16:0),area.height-marginY*2));
     const desiredX=(historyOpen&&historyPoint&&Number.isFinite(historyPoint.x)&&typeof win.getNativeWindowHandle==='function')
       ?Math.max(area.x+marginX,Math.min(area.x+area.width-width-marginX,Math.round(historyPoint.x-width/2)))
       :Math.round(area.x+(area.width-width)/2);
@@ -1590,7 +1590,7 @@ function createWidget(options){
     const font=title&&typeof data.font?.data==='string'&&/^[A-Za-z0-9+/=]+$/.test(data.font.data)?data.font.data:'';
     cancel(playingTimer);playingTimer=null;
     if(!title&&!playing)return;
-    playing=title?{title,font}:null;
+    playing=title?{title,font,named:data.named!==false}:null;  // an older PineLink always names it
     // PineLink may go away in the middle of a recording.
     if(playing){playingTimer=schedule(()=>showPlaying(null),900000);playingTimer?.unref?.();}
     tellPlaying(win);tellPlaying(spare);position();
