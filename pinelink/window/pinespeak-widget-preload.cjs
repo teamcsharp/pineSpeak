@@ -13,10 +13,12 @@ else if (location.pathname.endsWith('/pinespeak-menu.html')) contextBridge.expos
 });
 else contextBridge.exposeInMainWorld('orb', {
   over: on => ipcRenderer.send('orb:over', on === true),
-  press: kind => ipcRenderer.send('orb:press', String(kind)),
+  press: kind => ipcRenderer.send('orb:press', String(kind)), undo: () => ipcRenderer.send('orb:undo'), fire: kind => ipcRenderer.send('orb:fire', String(kind)),
+  down: on => ipcRenderer.send('orb:look', {down: on === true}), glow: on => ipcRenderer.send('orb:look', {drop: on === true}), unread: () => ipcRenderer.send('orb:unread'),
+  size: (corner, x, y) => ipcRenderer.send('orb:size', corner, x, y),
   place: file => webUtils.getPathForFile(file),
   drop: got => ipcRenderer.invoke('orb:drop', got),
   menu: () => ipcRenderer.send('orb:menu'),
-  drag: on => ipcRenderer.send('orb:drag', on === true),
-  on: (what, told) => { if (['setup', 'now', 'note', 'fire'].includes(what)) ipcRenderer.on(what, (e, data) => told(data)); }
+  drag: (on, x, y) => ipcRenderer.send('orb:drag', on === true, x, y),
+  on: (what, told) => { if (['setup', 'now', 'note', 'fire', 'look'].includes(what)) ipcRenderer.on(what, (e, data) => told(data)); }
 });

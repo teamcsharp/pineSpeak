@@ -180,3 +180,9 @@ def test_the_level_of_what_others_hear_goes_to_the_bubble():
     ask = lambda bars: service.PineLinkService.voice_request(me, "/local/voice/level", "POST", "", {"bars": bars})[0]  # noqa: E731
     assert ask([0, 41.6, 100]) == 200 and said == [("voice.level", {"bars": [0, 42, 100]})]
     assert [ask(bad) for bad in (None, "9", [101], [True], [float("nan")], [1] * 33)] == [400] * 6 and len(said) == 1
+
+
+def test_other_small_windows_are_listed_for_the_widgets_size():
+    for found in service.small_windows():
+        assert set(found) == {"name", "x", "y", "width", "height"} and found["name"].lower() != "pinespeak"
+        assert 32 <= found["width"] <= 640 and .75 <= found["width"] / found["height"] <= 1.34

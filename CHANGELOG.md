@@ -10,6 +10,8 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 The widget's list goes back to the very first entry as it is scrolled, and icons at its top show only one category, program, product or project.
 
+The desktop widget answers every click at once, follows Windows' double-click speed, and is resized by dragging a corner, also to the size of other widgets on the desktop.
+
 The icons under a page's clock start with the program the words were spoken into.
 
 Page titles are twice as large, and a long one goes on in the next line.

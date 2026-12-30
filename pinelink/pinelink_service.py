@@ -145,6 +145,60 @@ def window_name(info: dict[str, Any], limit: int = 300) -> str:
 _WEB_WINDOWS = {"msedge.exe": "Edge", "chrome.exe": "Chrome", "brave.exe": "Brave"}
 
 
+def small_windows() -> list[dict[str, Any]]:
+    """Widgets of other programs: small, nearly square windows that stay on top or have no button in the taskbar."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    from ctypes import wintypes
+    u32, dwm, k32 = ctypes.WinDLL("user32"), ctypes.WinDLL("dwmapi"), ctypes.WinDLL("kernel32")
+    handle = ctypes.c_void_p
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, handle, wintypes.LPARAM)
+    u32.EnumWindows.argtypes, u32.IsWindowVisible.argtypes = [proc, wintypes.LPARAM], [handle]
+    u32.GetWindowRect.argtypes, u32.GetWindowLongW.argtypes = [handle, handle], [handle, ctypes.c_int]
+    u32.GetWindowThreadProcessId.argtypes = [handle, handle]
+    dwm.DwmGetWindowAttribute.argtypes = [handle, wintypes.DWORD, handle, wintypes.DWORD]
+    k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], handle
+    k32.QueryFullProcessImageNameW.argtypes, k32.CloseHandle.argtypes = [handle, wintypes.DWORD, wintypes.LPWSTR, handle], [handle]
+    found: list[dict[str, Any]] = []
+
+    def program(hwnd: Any) -> str:
+        pid, size, path = wintypes.DWORD(), wintypes.DWORD(500), ctypes.create_unicode_buffer(500)
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        opened = k32.OpenProcess(0x1000, False, pid.value)
+        if not opened:
+            return ""
+        try:
+            return os.path.splitext(os.path.basename(path.value))[0] if k32.QueryFullProcessImageNameW(opened, 0, path, ctypes.byref(size)) else ""
+        finally:
+            k32.CloseHandle(opened)
+
+    def each(hwnd: Any, _more: int) -> bool:
+        hidden, r = ctypes.c_int(), wintypes.RECT()
+        if not u32.IsWindowVisible(hwnd) or not u32.GetWindowLongW(hwnd, -20) & 0x88:
+            return True
+        dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(hidden), 4)
+        u32.GetWindowRect(hwnd, ctypes.byref(r))
+        w, h = r.right - r.left, r.bottom - r.top
+        if hidden.value or not (32 <= w <= 640 and 32 <= h <= 640 and .75 <= w / h <= 1.34):
+            return True
+        name = program(hwnd)
+        if name and name.lower() != "pinespeak":
+            found.append({"name": name, "x": r.left, "y": r.top, "width": w, "height": h})
+        return True
+    try:  # real pixels, whatever this program was told about scaling
+        u32.SetThreadDpiAwarenessContext.argtypes, u32.SetThreadDpiAwarenessContext.restype = [handle], handle
+        before = u32.SetThreadDpiAwarenessContext(handle(-4))
+    except AttributeError:
+        before = None
+    try:
+        u32.EnumWindows(proc(each), 0)
+    finally:
+        if before:
+            u32.SetThreadDpiAwarenessContext(before)
+    return found[:40]
+
+
 def shows_itself(exe: str, name: str) -> bool:
     """False when a window belongs to something else than the program that draws it, such as a site opened as an app."""
     exe, last = exe.lower(), re.split(r" [-\u2013\u2014] ", name)[-1]
@@ -3586,6 +3640,9 @@ def make_handler(service: PineLinkService):
                     asked = self._read_json() if method == "POST" else {}
                     answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone") if k in asked})
                     self._send_raw(200, json.dumps(answer).encode("utf-8"))
+                    return
+                if sub == "/local/widgets" and method == "GET":  # other small windows on the desktop, for making PineSpeak's as large
+                    self._send_raw(200, json.dumps({"items": small_windows()}).encode("utf-8"))
                     return
                 if sub == "/local/rebuild":  # F5: this program is replaced as well, so a helper does it
                     status, answer = service.rebuild_request(method)

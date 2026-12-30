@@ -2,43 +2,62 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline' file:">
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:transparent;user-select:none;cursor:default}
-#box{position:absolute;left:50%;top:50%;width:var(--s,104px);height:var(--s,104px);transform:translate(-50%,-50%);border-radius:24%;background:radial-gradient(circle at 50% 38%,#1d2f26f2,#0b120ef7 74%);border:1px solid #3d5a4a;box-shadow:0 5px 18px #0008,inset 0 1px 0 #ffffff14;transition:border-color .4s,box-shadow .4s,transform .18s}
-#box:hover{border-color:#6fae8c}#box.down{transform:translate(-50%,-50%) scale(.95)}
+#box{position:absolute;left:var(--x,50%);top:var(--y,50%);width:var(--s,104px);height:var(--s,104px);box-sizing:border-box;transform:translate(-50%,-50%);border-radius:24%;background:radial-gradient(circle at 50% 38%,#1d2f26f2,#0b120ef7 74%);border:1px solid #3d5a4a;box-shadow:0 5px 18px #0008,inset 0 1px 0 #ffffff14;transition:border-color .4s,box-shadow .4s,transform .18s}
+body.hover #box{border-color:#6fae8c}#box.down{transform:translate(-50%,-50%) scale(.95)}
 body[data-mood=casual] #box{border-color:#79b8e8;box-shadow:0 5px 18px #0008,0 0 20px #5aa9e680}
 body[data-mood=listening] #box{border-color:#7cf2ae;box-shadow:0 5px 18px #0008,0 0 24px #46d98a99}
 body[data-mood=pause] #box,body[data-mood=transcribing] #box{border-color:#e4ce9a;box-shadow:0 5px 18px #0008,0 0 20px #e4ce9a77}
 body[data-mood=away] #box{border-color:#6b4a45}
 body.drop #box{border-color:#d9ffe9;box-shadow:0 5px 18px #0008,0 0 30px #7cf2aecc;transform:translate(-50%,-50%) scale(1.07)}
-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-#say{position:absolute;left:50%;bottom:calc(50% - var(--s,104px)/2 - 34px);transform:translateX(-50%);width:calc(100% - 4px);text-align:center;font:600 11px/14px "Segoe UI",sans-serif;color:#e9f1eb;text-shadow:0 1px 3px #000,0 0 6px #000,0 0 2px #000;pointer-events:none;opacity:0;transition:opacity .3s}#say.on{opacity:1}
-</style></head><body><div id="box" role="button" aria-label="PineSpeak"></div><canvas id="c"></canvas><div id="say"></div>
+canvas{position:absolute;left:var(--x,50%);top:var(--y,50%);width:var(--w,198px);height:var(--w,198px);transform:translate(-50%,-50%);pointer-events:none}
+#grips{position:absolute;left:var(--x,50%);top:var(--y,50%);width:calc(var(--s,104px) + 6px);height:calc(var(--s,104px) + 6px);transform:translate(-50%,-50%);pointer-events:none;opacity:0;transition:opacity .15s}body:is(.hover,.sizing) #grips{opacity:1}
+#grips i{position:absolute;width:13px;height:13px;border:2px solid #7cf2ae}#grips i:nth-child(1){left:0;top:0;border-width:2px 0 0 2px;border-top-left-radius:7px}#grips i:nth-child(2){right:0;top:0;border-width:2px 2px 0 0;border-top-right-radius:7px}#grips i:nth-child(3){right:0;bottom:0;border-width:0 2px 2px 0;border-bottom-right-radius:7px}#grips i:nth-child(4){left:0;bottom:0;border-width:0 0 2px 2px;border-bottom-left-radius:7px}
+body.sizing #box,body.sizing canvas{transition:none}
+/* The window that takes the mouse shows nothing itself; one step above invisible, so that every point of it counts. */
+body.hand{background:#00000003}body.hand>*{display:none}
+#say{position:absolute;left:var(--x,50%);top:calc(var(--y,50%) + var(--s,104px)/2 + 18px);transform:translateX(-50%);width:186px;text-align:center;font:600 11px/14px "Segoe UI",sans-serif;color:#e9f1eb;text-shadow:0 1px 3px #000,0 0 6px #000,0 0 2px #000;pointer-events:none;opacity:0;transition:opacity .3s}#say.on{opacity:1}
+</style></head><body><div id="box" role="button" aria-label="PineSpeak"></div><canvas id="c"></canvas><div id="grips"><i></i><i></i><i></i><i></i></div><div id="say"></div>
 <script>
-const said=(()=>{const src=new URLSearchParams(location.search).get('three');return new Promise((ok,no)=>{if(!src||!src.startsWith('file:'))return no(Error('three.js is missing'));const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(Error('three.js did not load'));document.head.append(s);});})();
-const box=document.getElementById('box'),line=document.getElementById('say'),$=s=>document.querySelector(s);
+// Two windows show this page. The hand is exactly as large as the box, takes the mouse and what is dropped, and draws
+// nothing, so a click is taken at once whatever the picture is doing. The picture lets every click through.
+const asked=new URLSearchParams(location.search),HAND=asked.has('hand');
 let size=104,now={},mood='idle',noted=0,world=null;
-// ---- the mouse: only the box takes clicks, what is around it goes to the window below
-let over=false,down=null;
-const inside=e=>{const r=box.getBoundingClientRect();return e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom;};
-addEventListener('mousemove',e=>{const on=inside(e)||!!down;if(on!==over)orb.over(over=on);});
-document.documentElement.addEventListener('mouseleave',()=>{if(over&&!down)orb.over(over=false);});
-box.addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,moved:false};box.setPointerCapture(e.pointerId);box.classList.add('down');});
-box.addEventListener('pointermove',e=>{if(down&&!down.moved&&Math.hypot(e.screenX-down.x,e.screenY-down.y)>5){down.moved=true;box.classList.remove('down');orb.drag(true);}});
-const drop=e=>{if(!down)return;const moved=down.moved;down=null;box.classList.remove('down');if(moved)return orb.drag(false);if(e.type!=='pointerup')return;const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){world?.fire(kind);return orb.press(kind);}clicked();};
-// Every click shows at once, each one stronger. What it does waits only when a further click could mean something else.
-let clicks=0,most=1,pending=0,last=0;
-function clicked(){const t=Date.now();clearTimeout(pending);clicks=t-last<320&&clicks<3?clicks+1:1;last=t;const kind=['click','double','triple'][clicks-1];world?.fire(kind);if(most===1)return orb.press('click');if(clicks>=most){clicks=0;return orb.press(kind);}pending=setTimeout(()=>{clicks=0;orb.press(kind);},320);}
-box.addEventListener('pointerup',drop);box.addEventListener('pointercancel',drop);
-addEventListener('contextmenu',e=>{e.preventDefault();if(inside(e))orb.menu();});
-// ---- dropped here: files, folders, links, text and pictures from any program go to PineShare
-let above=0;const dropping=on=>{if(document.body.classList.toggle('drop',on)&&on){noted=Date.now()+600000;line.textContent='Drop to share';line.classList.add('on');}else if(!on){noted=0;line.classList.remove('on');speak();}};
-addEventListener('dragenter',e=>{e.preventDefault();if(!above++)dropping(true);});
-addEventListener('dragleave',()=>{if(above&&!--above)dropping(false);});
-addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy';});
-addEventListener('drop',async e=>{e.preventDefault();above=0;dropping(false);const d=e.dataTransfer,all=[...d.files],link=(d.getData('text/uri-list')||'').split(/\r?\n/).find(l=>/^https?:/i.test(l))||'',text=d.getData('text/plain'),html=d.getData('text/html');
- // A dragged link brings a small .url file along; a dragged picture brings its address.
- const kept=link&&all.every(f=>/\.url$/i.test(f.name))?[]:all,paths=[],loose=[];for(const f of kept){const p=orb.place(f);p?paths.push(p):loose.push(f);}
- world?.fire('drop');const words=!!text.trim()&&text.trim()!==link&&!/^https?:\/\/\S+$/.test(text.trim()),title=link&&!words?new DOMParser().parseFromString(html,'text/html').body.textContent.trim().slice(0,200):'';
- try{await orb.drop({paths,files:await Promise.all(loose.map(async f=>({name:f.name,data:new Uint8Array(await f.arrayBuffer())}))),link:words?'':link,text,title});}catch{line.textContent='That could not be read';line.classList.add('on');noted=Date.now()+3500;}});
+if(HAND){document.body.className='hand';
+ const root=document.documentElement;let most=1,quick={},wait=500,down=null,clicks=0,last=0,did=false,pending=0,at=null,told=0,rest=0;
+ orb.on('setup',s=>{size=s.size;most=s.most||1;quick=s.quick||{};wait=s.wait||500;});
+ const corner=e=>{const n=Math.max(12,Math.min(24,innerWidth*.17)),x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';return x&&y?y+x:null;};
+ const over=on=>{clearTimeout(rest);if(on!==at||on&&Date.now()-told>1000){told=Date.now();orb.over(at=on);}if(on)rest=setTimeout(()=>{if(!down)orb.over(at=false);},15000);};  // F5 belongs to the widget only while the mouse is really used here
+ addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);root.style.cursor=c?(c==='nw'||c==='se'?'nwse-resize':'nesw-resize'):'default';}});
+ root.addEventListener('mouseleave',()=>{if(!down)over(false);});
+ addEventListener('pointerdown',e=>{if(e.button)return;down={x:e.screenX,y:e.screenY,at:Date.now(),corner:corner(e),far:0,moving:false};root.setPointerCapture(e.pointerId);orb.down(true);});
+ addEventListener('pointermove',e=>{if(!down)return;down.far=Math.max(down.far,Math.hypot(e.screenX-down.x,e.screenY-down.y));if(!down.moving&&down.far>(down.corner?3:7)){down.moving=true;orb.down(false);const by=[e.screenX-down.x,e.screenY-down.y];down.corner?orb.size(down.corner,...by):orb.drag(true,...by);}});
+ const up=e=>{if(!down)return;const d=down;down=null;orb.down(false);if(d.moving){d.corner?orb.size(null):orb.drag(false);if(d.corner||d.far>14||Date.now()-d.at>250)return;}  // a quick click with an unsteady hand is still a click
+  if(e.type!=='pointerup')return;const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){orb.fire(kind);return orb.press(kind);}clicked();};
+ addEventListener('pointerup',up);addEventListener('pointercancel',up);
+ // Every click shows and acts at once when it can be taken back or does no harm. Windows says how slow a double-click may be.
+ function clicked(){const t=Date.now(),gap=t-last;clearTimeout(pending);last=t;
+  if(gap<wait&&clicks>0&&clicks<most)clicks++;else if(gap<Math.min(wait,400)&&clicks>=most){orb.fire('click');return;}  // clicked on after the last one that counts
+  else{clicks=1;did=false;}
+  const kind=['click','double','triple'][clicks-1];orb.fire(kind);
+  if(clicks>1&&did)orb.undo();did=false;
+  if(clicks>=most||quick[kind]){did=clicks<most;return orb.press(kind);}
+  pending=setTimeout(()=>orb.press(kind),wait);}
+ addEventListener('contextmenu',e=>{e.preventDefault();orb.menu();});
+ // Dropped here: files, folders, links, text and pictures from any program go to PineShare.
+ let above=0;
+ addEventListener('dragenter',e=>{e.preventDefault();if(!above++)orb.glow(true);});
+ addEventListener('dragleave',()=>{if(above&&!--above)orb.glow(false);});
+ addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='copy';});
+ addEventListener('drop',async e=>{e.preventDefault();above=0;orb.glow(false);orb.fire('drop');const d=e.dataTransfer,all=[...d.files],link=(d.getData('text/uri-list')||'').split(/\r?\n/).find(l=>/^https?:/i.test(l))||'',text=d.getData('text/plain'),html=d.getData('text/html');
+  // A dragged link brings a small .url file along; a dragged picture brings its address.
+  const kept=link&&all.every(f=>/\.url$/i.test(f.name))?[]:all,paths=[],loose=[];for(const f of kept){const p=orb.place(f);p?paths.push(p):loose.push(f);}
+  const words=!!text.trim()&&text.trim()!==link&&!/^https?:\/\/\S+$/.test(text.trim()),title=link&&!words?new DOMParser().parseFromString(html,'text/html').body.textContent.trim().slice(0,200):'';
+  try{await orb.drop({paths,files:await Promise.all(loose.map(async f=>({name:f.name,data:new Uint8Array(await f.arrayBuffer())}))),link:words?'':link,text,title});}catch{orb.unread();}});
+}
+const said=HAND?new Promise(()=>{}):(()=>{const src=asked.get('three');return new Promise((ok,no)=>{if(!src||!src.startsWith('file:'))return no(Error('three.js is missing'));const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(Error('three.js did not load'));document.head.append(s);});})();
+const box=document.getElementById('box'),line=document.getElementById('say');
+const dropping=on=>{if(document.body.classList.toggle('drop',on)&&on){noted=Date.now()+600000;line.textContent='Drop to share';line.classList.add('on');}else if(!on){noted=0;line.classList.remove('on');speak();}};
+orb.on('look',l=>{if('hover'in l)document.body.classList.toggle('hover',l.hover);if('down'in l)box.classList.toggle('down',l.down);if('drop'in l)dropping(l.drop);});
 orb.on('fire',kind=>world?.fire(kind));
 // ---- what is going on
 const words=n=>n.toLocaleString('en-US')+(n===1?' word':' words');
@@ -47,12 +66,13 @@ function told(n){now=n;const p=n.doing?.pendant||{},b=n.doing?.nabu||{},nabu=b.a
  const next=n.reached===false?'away':p.step==='pause'?'pause':p.step==='listening'||nabu==='listening'?'listening':p.step==='transcribing'&&p.age<60||nabu==='transcribing'?'transcribing':n.on?'casual':'idle';
  if((mood==='transcribing')&&next!=='transcribing'&&next!=='away')world?.fire('done');mood=next;document.body.dataset.mood=mood;speak();}
 orb.on('now',told);orb.on('note',t=>{noted=Date.now()+3500;line.textContent=t;line.classList.add('on');setTimeout(()=>{line.classList.remove('on');speak();},3550);});
-orb.on('setup',s=>{size=s.size;most=s.most||1;document.documentElement.style.setProperty('--s',size+'px');world?.fit();});
+if(!HAND)orb.on('setup',s=>{size=s.size;const st=document.documentElement.style;st.setProperty('--s',size+'px');st.setProperty('--w',Math.round(size*1.9)+'px');for(const k of ['x','y'])s.at?st.setProperty('--'+k,s.at[k]+'px'):st.removeProperty('--'+k);
+ document.body.classList.toggle('sizing',!!s.at);if(s.at){noted=Date.now()+600000;line.textContent=s.say;line.classList.add('on');}else if(noted>Date.now()+300000){noted=Date.now()+900;setTimeout(speak,950);}world?.fit();});
 // ---- the picture
 const TREE=['M12,30H9V28h3V15.5664L8.4854,13.4575l1.0292-1.7148,3.5147,2.1084A2.0115,2.0115,0,0,1,14,15.5664V28A2.0023,2.0023,0,0,1,12,30Z','M22,30H19a2.0024,2.0024,0,0,1-2-2V17h6a4.0008,4.0008,0,0,0,3.981-4.396A4.1489,4.1489,0,0,0,22.7853,9H21.2016L21.025,8.221C20.452,5.6961,18.0308,4,15,4A6.02,6.02,0,0,0,9.5585,7.4859L9.25,8.1531l-.863-.1143A2.771,2.771,0,0,0,8,8a4,4,0,1,0,0,8v2A6,6,0,1,1,8,6c.0264,0,.0525,0,.0786.001A8.0271,8.0271,0,0,1,15,2c3.6788,0,6.6923,1.9776,7.7516,5h.0337a6.1641,6.1641,0,0,1,6.1872,5.4141A6.0011,6.0011,0,0,1,23,19l-4,0v9h3Z'];
 const LOOK={idle:{c:0x8fdcb0,spin:.35,heat:.5,reach:1,link:.5},casual:{c:0x86c5f5,spin:.6,heat:.75,reach:1.08,link:.7},listening:{c:0x7cf2ae,spin:1.3,heat:1.9,reach:1.22,link:.95},pause:{c:0xe4ce9a,spin:.7,heat:.35,reach:.62,link:.9},transcribing:{c:0xffc766,spin:3.2,heat:.9,reach:.82,link:.8},away:{c:0x8d7a75,spin:.12,heat:.2,reach:.9,link:.25}};
 function build(T){
- const cv=document.getElementById('c'),r=new T.WebGLRenderer({canvas:cv,alpha:true,antialias:true,powerPreference:'low-power'}),scene=new T.Scene(),cam=new T.PerspectiveCamera(34,1,.1,60);r.setClearColor(0,0);
+ const cv=document.getElementById('c'),r=new T.WebGLRenderer({canvas:cv,alpha:true,antialias:true,powerPreference:'high-performance'}),scene=new T.Scene(),cam=new T.PerspectiveCamera(34,1,.1,60);r.setClearColor(0,0);
  // One unit is half the box.
  const draw=(n,f)=>{const c=document.createElement('canvas');c.width=c.height=n;f(c.getContext('2d'),n);return new T.CanvasTexture(c);};
  const dot=draw(64,(g,n)=>{const q=g.createRadialGradient(n/2,n/2,0,n/2,n/2,n/2);q.addColorStop(0,'#fff');q.addColorStop(.28,'#fffd');q.addColorStop(.5,'#fff4');q.addColorStop(1,'#fff0');g.fillStyle=q;g.fillRect(0,0,n,n);});
@@ -83,7 +103,7 @@ function build(T){
    else if(kind==='alt'){hop=1;jolt=.6;for(let i=0;i<N;i++){const k=i*3;go[k]+=rnd()*1.7;go[k+1]+=4+Math.random()*4.4;go[k+2]+=rnd()*1.7;}wave(1,0,1.35);}
    else{jolt=.5;wave(1);push((x,y,z)=>[x*1.6,y*1.6,z*1.6]);}
    wake=Date.now()+3200;},
-  fit(){const s=innerWidth;r.setPixelRatio(Math.min(2,devicePixelRatio||1));r.setSize(s,s,false);const half=s/size;cam.position.z=half/Math.tan(17*Math.PI/180);cam.updateProjectionMatrix();}};
+  fit(){const s=Math.round(size*1.9);r.setPixelRatio(Math.min(2,devicePixelRatio||1));r.setSize(s,s,false);const half=s/size;cam.position.z=half/Math.tan(17*Math.PI/180);cam.updateProjectionMatrix();}};
  function step(dt){
    time+=dt;const L=document.body.classList.contains('drop')?LOOK.listening:LOOK[mood]||LOOK.idle,ease=1-Math.exp(-dt*3.2);for(const k of ['spin','heat','reach','link'])look[k]+=(L[k]-look[k])*ease;
    let reach=look.reach;if(mood==='pause'&&now.doing?.pendant?.left!=null)reach=.45+.5*Math.min(1,now.doing.pendant.left/1.5);
@@ -103,7 +123,7 @@ function build(T){
    for(const [k,m]of leaves.entries())m.material.color.copy(look.c).lerp(flash,k===6?.45+.5*jolt:jolt*.4);
    for(const m of rings){m.age+=dt;const t=m.age/.85;m.visible=t>=0&&t<1;if(!m.visible)continue;const e=1-Math.pow(1-t,3),q=m.way>0?.25+e*1.6:1.75-e*1.55;m.scale.setScalar(q);m.material.color.copy(look.c);m.material.opacity=(1-t)*.85;}
    r.render(scene,cam);}
- let last=performance.now(),wake=0;(function loop(t){requestAnimationFrame(loop);const busy=Date.now()<wake||mood==='listening'||mood==='pause'||mood==='transcribing',gap=t-last;if(!(gap>=(busy?14:32)))return;last=t;step(Math.min(.05,gap/1000));})(last);
- api.fit();addEventListener('resize',api.fit);api.step=step;return api;}
+ let last=performance.now(),wake=0;(function loop(t){requestAnimationFrame(loop);const busy=Date.now()<wake||document.body.matches('.hover,.sizing,.drop')||mood==='listening'||mood==='pause'||mood==='transcribing',gap=t-last;if(!busy&&gap<30)return;last=t;step(Math.min(.05,gap/1000));})(last);
+ api.fit();addEventListener('resize',api.fit);cv.addEventListener('webglcontextrestored',api.fit);api.step=step;return api;}
 said.then(()=>{world=build(THREE);}).catch(e=>{line.textContent=e.message;line.classList.add('on');box.innerHTML='<svg viewBox="0 0 32 32" style="position:absolute;inset:22%" fill="#8fdcb0">'+TREE.map(d=>'<path d="'+d+'"/>').join('')+'</svg>';});
 </script></body></html>

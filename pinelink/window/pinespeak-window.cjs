@@ -17,16 +17,18 @@ const PRESS = {click: 'Click', double: 'Double-click', triple: 'Triple-click', s
 const TASKS = [['casual', 'Casual speak on or off'], ['notebook', 'Open PineNote'], ['document', 'Open the casual speak document'], ['new', 'Start a new document'],
   ['watch', 'Watch mode on or off'], ['dictation', 'Nabu dictation on or off'], ['sync', 'Fetch new recordings'], ['none', 'Nothing']];
 const SIZES = [[72, 'Small'], [104, 'Medium'], [144, 'Large'], [196, 'Extra large']];
+const LEAST = 40, MOST = 420;  // a corner can be dragged to any size between
 const NEW = {on: false, startup: true, size: 104, top: true, x: null, y: null, seen: 0,
   tasks: {click: {do: 'casual'}, double: {do: 'none'}, triple: {do: 'none'}, shift: {do: 'notebook'}, ctrl: {do: 'document'}, alt: {do: 'new'}}};
 function read() {
   let kept = {};
   try { kept = JSON.parse(fs.readFileSync(STORE, 'utf8')) || {}; } catch {}
   const s = {...NEW, ...kept, tasks: {...NEW.tasks, ...kept.tasks}};
-  if (!SIZES.some(x => x[0] === s.size)) s.size = NEW.size;
+  if (!Number.isFinite(s.size)) s.size = NEW.size;
+  s.size = Math.round(Math.min(MOST, Math.max(LEAST, s.size)));
   return s;
 }
-let state = read(), widget = null, notebook = null, now = {}, commands = [], timer = null, reached = true;
+let state = read(), widget = null, hand = null, notebook = null, now = {}, commands = [], timer = null, reached = true;
 function keep(change) {
   state = {...state, ...change};
   try { fs.mkdirSync(HOME, {recursive: true}); fs.writeFileSync(STORE + '.new', JSON.stringify(state)); fs.renameSync(STORE + '.new', STORE); } catch (e) { console.warn(e.message); }
@@ -83,7 +85,7 @@ function openNotebook() {
 
 // ---- the widget
 const ROOM = 1.9;  // the window is larger than the box, for what flies out of it
-const full = () => Math.round(state.size * ROOM);
+const full = () => state.size + 2 * Math.round((Math.max(state.size * ROOM, 190) - state.size) / 2);  // and wide enough for the words below the box
 function corner() {
   const s = full(), all = screen.getAllDisplays();
   let {x, y} = state;
@@ -98,43 +100,61 @@ function showWidget() {
     webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false}});
   const w = widget;
   if (state.top) w.setAlwaysOnTop(true, 'floating');
-  solid = false; w.setIgnoreMouseEvents(true, {forward: true});
-  clearInterval(watchCursor); watchCursor = setInterval(cursor, 80);
+  w.setIgnoreMouseEvents(true);
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
   w.webContents.on('did-finish-load', () => { setup(); tell(); });
-  w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive(); });
-  w.on('closed', () => { if (widget === w) { widget = null; clearInterval(watchCursor); listen(false); panel?.destroy(); panel = null; } clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
+  w.once('ready-to-show', () => { if (!w.isDestroyed()) { w.showInactive(); hand?.showInactive(); } });
+  w.on('closed', () => { if (widget === w) { widget = null; if (hand && !hand.isDestroyed()) hand.destroy(); hand = null; clearInterval(drag); drag = null; listen(false); panel?.destroy(); panel = null; } clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
   const three = [path.join(__dirname, 'vendor', 'three.min.js'), path.join(HOME, 'vendor', 'three.min.js')].find(f => fs.existsSync(f));
+  // The hand lies on the picture: as large as the box, and never lets a click through. A process of its own takes them.
+  const h = hand = new BrowserWindow({...grip(), show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, minWidth: 1, minHeight: 1,
+    skipTaskbar: true, focusable: false, alwaysOnTop: state.top, parent: w, title: 'PineSpeak widget, mouse', icon: icon(), backgroundColor: '#00000000',
+    webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false}});
+  if (state.top) h.setAlwaysOnTop(true, 'floating');
+  h.webContents.on('will-navigate', e => e.preventDefault());
+  h.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+  h.on('page-title-updated', e => e.preventDefault());
+  h.webContents.on('did-finish-load', setup);
+  h.webContents.on('render-process-gone', () => { if (!h.isDestroyed()) h.reload(); });
+  void h.loadFile(path.join(__dirname, 'pinespeak-widget.html'), {query: {hand: '1'}});
   void w.loadFile(path.join(__dirname, 'pinespeak-widget.html'), {query: {three: three ? require('node:url').pathToFileURL(three).href : ''}});
   void watch();
   void ask('/commands').then(r => { commands = (r.items || []).filter(c => c.enabled); }).catch(() => {});
 }
-// A click waits for a second and third one only when those do something.
-const setup = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('setup', {size: state.size, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1}); };
-// The window is larger than the box, and lets clicks through around it. Something dragged from another program
-// moves no mouse in here, so the place of the cursor is looked at as well.
-let solid = false, watchCursor = null, fetched = 0, moved = {x: 0, y: 0, at: 0}, keyed = false;
+// Where the hand lies: the box in the middle of the picture's window.
+function grip(b = widget.getBounds()) { return {x: Math.round(b.x + (b.width - state.size) / 2), y: Math.round(b.y + (b.height - state.size) / 2), width: state.size, height: state.size}; }
+function put(b) { if (!widget || widget.isDestroyed()) return; widget.setBounds(b); if (hand && !hand.isDestroyed()) hand.setBounds(grip(b)); }
+// These act on the first click even when a second one could follow: they can be taken back, or do no harm.
+const QUICK = new Set(['casual', 'none', 'notebook', 'document', 'sync']);
+let doubleClick = 500;  // as set in Windows; some people need more time than others
+if (process.platform === 'win32') require('node:child_process').execFile('reg', ['query', 'HKCU\\Control Panel\\Mouse', '/v', 'DoubleClickSpeed'], {windowsHide: true}, (e, out) => { const n = Number(/REG_SZ\s+(\d+)/.exec(out || '')?.[1]); if (n) { doubleClick = Math.min(1500, Math.max(200, n)); setup(); } });
+const setup = () => {
+  const s = {size: state.size, wait: doubleClick, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
+  for (const w of [widget, hand]) if (w && !w.isDestroyed()) w.webContents.send('setup', s);
+};
+let fetched = 0, keyed = false, onIt = null;
 // The widget never takes the keyboard from the window you work in, so F5 is listened for only while the mouse is
 // moving over it, or was a moment ago.
 function listen(on) {
   if (on === keyed) return;
   keyed = on ? globalShortcut.register('F5', () => void rebuildAll()) : (globalShortcut.unregister('F5'), false);
+  clearInterval(onIt); onIt = null;
+  if (keyed) onIt = setInterval(() => {  // should the mouse have left unseen
+    const p = screen.getCursorScreenPoint(), b = hand && !hand.isDestroyed() ? hand.getBounds() : null;
+    if (!b || p.x < b.x || p.y < b.y || p.x > b.x + b.width || p.y > b.y + b.height) over(false);
+  }, 1000);
 }
-function hit(on) { if (on === solid || !widget || widget.isDestroyed()) return; solid = on; if (on) { makePanel(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } } widget.setIgnoreMouseEvents(!on, {forward: true}); }
-function cursor() {
-  if (!widget || widget.isDestroyed()) return listen(false);
-  if (drag) return;
-  const b = widget.getBounds(), p = screen.getCursorScreenPoint(), edge = (b.width - state.size) / 2;
-  const inside = p.x >= b.x + edge && p.x < b.x + b.width - edge && p.y >= b.y + edge && p.y < b.y + b.height - edge;
-  if (p.x !== moved.x || p.y !== moved.y) moved = {x: p.x, y: p.y, at: Date.now()};
-  hit(inside); listen(inside && Date.now() - moved.at < 15000);
+const look = l => { if (widget && !widget.isDestroyed()) widget.webContents.send('look', l); };
+function over(on) {
+  look({hover: on}); listen(on);
+  if (on) { makePanel(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } }
 }
 const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('now', {...now, reached}); };
 async function watch() {
   clearTimeout(timer);
   if (!widget) return;
-  try { now = await ask('/notebook/casual'); reached = true; } catch { reached = false; }
+  try { const got = await ask('/notebook/casual'); now = wanted === null ? got : {...got, on: wanted, devices: now.devices}; reached = true; } catch { reached = false; }
   if (!widget) return;
   tell();
   const busy = ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
@@ -177,9 +197,24 @@ function switchWidget(want) {
   keep({on});
 }
 const note = text => widget?.webContents.send('note', String(text).slice(0, 160));
+// Casual speak shows its new state at once. Spark hears about it right after, and the last click counts.
+let wanted = null, switching = false, before = null;
+async function casual(on) {
+  wanted = on; now = {...now, on}; tell(); note('Casual speak: ' + (on ? 'on' : 'off'));
+  if (switching) return;
+  switching = true;
+  try {
+    while (wanted !== null) { const w = wanted, got = await ask('/notebook/casual', {do: w ? 'on' : 'off'}); if (wanted === w) { wanted = null; now = {...now, ...got}; } }
+    tell();
+    if (now.on && now.devices?.length === 1) note('Casual speak: only ' + (now.devices[0] === 'nabu' ? 'Nabu' : 'the pendant'));
+  } catch (x) { wanted = null; void watch(); throw x; } finally { switching = false; }
+}
 async function perform(task) {
+  before = null;
   if (task.do === 'none') return;
-  if (task.do === 'notebook') return openNotebook();
+  if (task.do === 'notebook') { if (!notebook) note('Opening PineNote'); return openNotebook(); }
+  if (task.do === 'casual') { before = !!now.on; return casual(!now.on); }
+  note({new: 'Starting a new document', watch: 'Switching watch mode', dictation: 'Switching Nabu dictation', sync: 'Fetching new recordings', command: 'Sending: ' + task.text}[task.do] || 'Working');
   if (task.do === 'document') {
     if (!now.page) return note('Nothing has been collected yet');
     await ask('/local/open', {id: now.page});
@@ -295,18 +330,22 @@ function optionsMenu(mutes, standing) {
     {type: 'separator'},
     ...Object.entries(PRESS).map(([k, label]) => ({label: label + ':  ' + plain(taskName(state.tasks[k])), submenu: chooser(k)})),
     {type: 'separator'},
-    {label: 'Size', submenu: SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)}))},
-    {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); }},
+    {label: 'Size', submenu: [...SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)})), {type: 'separator'}, {label: 'Now ' + state.size + ' × ' + state.size + '. Drag a corner for any size', enabled: false}]},
+    {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); hand?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
     ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(standing?.supported ? [{label: 'Others hear instead', submenu: STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))}] : [])] : []),
     {type: 'separator'}, {label: 'Rebuild everything', accelerator: 'F5', registerAccelerator: false, click: () => void rebuildAll()},
     {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}];
 }
 function resize(size) {
-  const old = widget?.getBounds(); keep({size});
-  if (!old) return;
-  const s = full(); state.x = Math.round(old.x + (old.width - s) / 2); state.y = Math.round(old.y + (old.height - s) / 2);
-  widget.setBounds(corner()); keep({x: state.x, y: state.y}); setup();
+  if (!widget || widget.isDestroyed()) return keep({size});
+  const g = grip(), mid = {x: g.x + g.width / 2, y: g.y + g.height / 2};
+  settle({x: Math.round(mid.x - size / 2), y: Math.round(mid.y - size / 2), size});
+}
+// The box is to be here, this large. Kept on its screen, and kept for the next time.
+function settle(b) {
+  state.size = b.size; const s = full(), edge = (s - b.size) / 2; state.x = Math.round(b.x - edge); state.y = Math.round(b.y - edge);
+  put(corner()); const at = widget.getBounds(); keep({size: b.size, x: at.x, y: at.y}); setup();
 }
 
 const from = (e, w) => w && !w.isDestroyed() && e.sender === w.webContents && e.senderFrame === e.sender.mainFrame;
@@ -327,7 +366,11 @@ async function capture(request, done) {
 ipcMain.handle('widget:state', e => from(e, notebook) ? shown() : null);
 ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', 'off', 'toggle'].includes(want)) switchWidget(want); return shown(); });
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });
-ipcMain.on('orb:over', (e, over) => { if (from(e, widget)) hit(over === true); });
+ipcMain.on('orb:over', (e, on) => { if (from(e, hand)) over(on === true); });
+ipcMain.on('orb:look', (e, l) => { if (from(e, hand)) look(typeof l?.down === 'boolean' ? {down: l.down} : {drop: l?.drop === true}); });
+ipcMain.on('orb:fire', (e, kind) => { if (from(e, hand)) widget?.webContents.send('fire', kind); });
+ipcMain.on('orb:unread', e => { if (from(e, hand)) note('That could not be read'); });
+ipcMain.on('orb:undo', e => { if (from(e, hand) && before !== null) { const b = before; before = null; void casual(b).catch(x => note(x.message)); } });
 ipcMain.on('stand:ready', e => { if (from(e, voice)) void followRecording(voice); });
 ipcMain.on('stand:status', (e, s) => { if (from(e, voice)) { heard = s || {}; void ask('/local/voice/status', heard).catch(() => {}); } });
 let levelling = false;  // one at a time: a late picture of the sound is worth nothing
@@ -341,13 +384,13 @@ ipcMain.handle('stand:song', async e => {
   const s = await ask('/local/voice/song');
   return {name: s.name, data: await fs.promises.readFile(s.path)};
 });
-ipcMain.on('orb:press', (e, press) => { if (from(e, widget) && Object.hasOwn(PRESS, press)) void perform(state.tasks[press]).catch(x => note(x.message)); });
+ipcMain.on('orb:press', (e, press) => { if (from(e, hand) && Object.hasOwn(PRESS, press)) void perform(state.tasks[press]).catch(x => note(x.message)); });
 ipcMain.on('orb:menu', async e => {
-  if (!from(e, widget)) return;
+  if (!from(e, hand)) return;
   if (fs.existsSync(LIST)) return openPanel();
   // An older Pine Box did not bring the list along. A rebuild (in Options) does.
   const [mutes, standing] = await Promise.all([soon('/local/mute'), soon('/local/voice')]);
-  if (widget && !widget.isDestroyed()) Menu.buildFromTemplate(optionsMenu(mutes, standing)).popup({window: widget});
+  if (widget && !widget.isDestroyed()) Menu.buildFromTemplate(optionsMenu(mutes, standing)).popup({window: hand || widget});
 });
 ipcMain.on('list:size', (e, w, h) => {
   if (!from(e, panel) || ![w, h].every(Number.isFinite)) return;
@@ -390,7 +433,7 @@ async function share(route, body, type) {
   if (!r.ok) throw Error((await r.json().catch(() => null))?.detail || 'PineLink answered ' + r.status);
 }
 ipcMain.handle('orb:drop', async (e, got) => {
-  if (!from(e, widget)) return;
+  if (!from(e, hand)) return;
   const text = v => typeof v === 'string' ? v : '', paths = (Array.isArray(got?.paths) ? got.paths : []).filter(p => text(p)), files = Array.isArray(got?.files) ? got.files : [];
   const many = paths.length + files.length, name = many > 1 ? many + ' items' : paths[0] ? path.basename(paths[0]) : files[0] ? text(files[0].name) : text(got?.link) ? 'the link' : 'the text';
   try {
@@ -402,21 +445,54 @@ ipcMain.handle('orb:drop', async (e, got) => {
   } catch (x) { note(/fetch failed/.test(x.message) ? 'PineLink is not answering' : x.message); }
 });
 let drag = null;
-ipcMain.on('orb:drag', (e, on) => {
-  if (!from(e, widget)) return;
+const follow = (each, done) => {  // the cursor, until the button is let go
+  const began = Date.now(); clearInterval(drag);
+  drag = setInterval(() => {
+    if (!widget || widget.isDestroyed() || Date.now() - began > 60000) { clearInterval(drag); drag = null; if (widget && !widget.isDestroyed()) done?.(); return; }
+    each(screen.getCursorScreenPoint());
+  }, 7);
+};
+// Where the button went down: the mouse has moved on a little before it counts as dragging.
+const pressed = (x, y) => { const p = screen.getCursorScreenPoint(), off = n => Number.isFinite(n) && Math.abs(n) < 200 ? n : 0; return {x: p.x - off(x), y: p.y - off(y)}; };
+ipcMain.on('orb:drag', (e, on, x, y) => {
+  if (!from(e, hand)) return;
   clearInterval(drag); drag = null;
   if (!on) { const b = widget.getBounds(); return keep({x: b.x, y: b.y}); }
-  const a = screen.getCursorScreenPoint(), b = widget.getBounds(), began = Date.now();
-  drag = setInterval(() => {
-    if (!widget || widget.isDestroyed() || Date.now() - began > 60000) { clearInterval(drag); drag = null; return; }
-    const p = screen.getCursorScreenPoint(), s = full();
-    widget.setBounds({x: b.x + p.x - a.x, y: b.y + p.y - a.y, width: s, height: s});
-  }, 12);
+  const a = pressed(x, y), b = widget.getBounds(), s = full();
+  follow(p => put({x: b.x + p.x - a.x, y: b.y + p.y - a.y, width: s, height: s}));
+});
+// A corner is dragged: the one across from it stays where it is. Close to the size of another small widget on the
+// desktop it takes exactly that size. Meanwhile the picture's window is large enough for any size, so nothing jumps.
+let sizing = null;
+function sized() {
+  if (!sizing) return;
+  clearInterval(drag); drag = null;
+  const {box} = sizing; sizing = null; settle(box);
+}
+ipcMain.on('orb:size', (e, corner, x, y) => {
+  if (!from(e, hand)) return;
+  if (corner === null) return sized();
+  if (!['nw', 'ne', 'sw', 'se'].includes(corner) || sizing) return;
+  const g = grip(), east = corner[1] === 'e', south = corner[0] === 's', a = pressed(x, y);
+  const fixed = {x: east ? g.x : g.x + g.width, y: south ? g.y : g.y + g.height}, reach = Math.round(MOST * 1.5), stage = {x: fixed.x - reach, y: fixed.y - reach, width: reach * 2, height: reach * 2};
+  const mine = sizing = {box: {x: g.x, y: g.y, size: g.width}, near: []};
+  ask('/local/widgets').then(r => { mine.near = (r.items || []).map(n => { const d = screen.screenToDipRect(null, n); return {name: n.name, sizes: [...new Set([d.width, d.height])]}; }); }).catch(() => {});
+  let first = true, told = '';
+  follow(p => {
+    const dx = (p.x - a.x) * (east ? 1 : -1), dy = (p.y - a.y) * (south ? 1 : -1); let size = Math.round(Math.min(MOST, Math.max(LEAST, g.width + (Math.abs(dx) > Math.abs(dy) ? dx : dy)))), as = null;
+    for (const n of mine.near) for (const s of n.sizes) if (Math.abs(s - size) <= 5 && s >= LEAST && s <= MOST && (!as || Math.abs(s - size) < Math.abs(as.size - size))) as = {name: n.name, size: s};
+    if (as) size = as.size;
+    const now = size + (as?.name || ''); if (now === told) return;
+    told = now; state.size = size;
+    mine.box = {x: east ? fixed.x : fixed.x - size, y: south ? fixed.y : fixed.y - size, size};
+    widget.webContents.send('setup', {size, at: {x: mine.box.x + size / 2 - stage.x, y: mine.box.y + size / 2 - stage.y}, say: size + ' × ' + size + (as ? ', the same as ' + as.name : '')});
+    if (first) { first = false; widget.setBounds(stage); }
+  }, sized);
 });
 
 function leave() { if (!widget && !notebook && !voice && !process.env.PINESPEAK_STAY) app.quit(); }
 function told(argv) {
-  if (argv.includes('--quit')) { panel?.destroy(); panel = null; listen(false); widget?.destroy(); widget = null; voice?.destroy(); voice = null; voiceTurn++; return notebook ? undefined : app.quit(); }
+  if (argv.includes('--quit')) { panel?.destroy(); panel = null; listen(false); hand?.destroy(); hand = null; widget?.destroy(); widget = null; voice?.destroy(); voice = null; voiceTurn++; return notebook ? undefined : app.quit(); }
   const want = argv.find(a => /^--widget=(on|off|toggle|start)$/.test(a))?.split('=')[1];
   if (argv.includes('--voice')) openVoice();
   if (argv.includes('--notebook')) openNotebook();
@@ -435,7 +511,7 @@ else {
     const speaks = (page, what) => !!voice && page === voice.webContents && ['media', 'speaker-selection'].includes(what);
     session.defaultSession.setPermissionRequestHandler((page, what, done, about) => done(speaks(page, what) || what === 'fullscreen' || allowed.has(what) && page === notebook?.webContents && ours(about.requestingUrl || page.getURL())));
     session.defaultSession.setPermissionCheckHandler((page, what, origin) => speaks(page, what) || allowed.has(what) && ours(origin));
-    for (const change of ['display-removed', 'display-metrics-changed']) screen.on(change, () => { if (widget && !drag) widget.setBounds(corner()); });
+    for (const change of ['display-removed', 'display-metrics-changed']) screen.on(change, () => { if (widget && !drag) put(corner()); });
     try { const b = JSON.parse(fs.readFileSync(BACK, 'utf8')); fs.rmSync(BACK); if (process.argv.includes('--notebook') && Date.now() - b.at < 60000) back = b.kept; } catch {}
     told(process.argv);
     // A new version was installed: start it, once nothing is open that would be lost.
