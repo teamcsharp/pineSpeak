@@ -18,7 +18,7 @@ const TASKS = [['capture', 'Repeat capture'], ['casual', 'Casual speak on or off
   ['watch', 'Watch mode on or off'], ['dictation', 'Nabu dictation on or off'], ['sync', 'Fetch new recordings'], ['none', 'Nothing']];
 const SIZES = [[72, 'Small'], [104, 'Medium'], [144, 'Large'], [196, 'Extra large']];
 const LEAST = 40, MOST = 420;  // a corner can be dragged to any size between
-const NEW = {on: false, startup: true, size: 104, top: true, x: null, y: null, seen: 0,
+const NEW = {on: false, startup: true, size: 104, top: true, clock: true, x: null, y: null, seen: 0,
   tasks: {click: {do: 'casual'}, double: {do: 'none'}, triple: {do: 'none'}, shift: {do: 'capture'}, ctrl: {do: 'document'}, alt: {do: 'new'}}};
 function read() {
   let kept = {};
@@ -107,7 +107,7 @@ function showWidget() {
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
   w.webContents.on('did-finish-load', () => { setup(); tell(); });
   w.once('ready-to-show', () => { if (!w.isDestroyed()) { w.showInactive(); hand?.showInactive(); } });
-  w.on('closed', () => { if (widget === w) { widget = null; if (hand && !hand.isDestroyed()) hand.destroy(); hand = null; clearInterval(drag); drag = null; listen(false); panel?.destroy(); panel = null; } clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
+  w.on('closed', () => { if (widget === w) { widget = null; if (hand && !hand.isDestroyed()) hand.destroy(); hand = null; clearInterval(drag); drag = null; listen(false); panel?.destroy(); panel = null; hideCard(); card?.destroy(); card = null; } clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
   const three = [path.join(__dirname, 'vendor', 'three.min.js'), path.join(HOME, 'vendor', 'three.min.js')].find(f => fs.existsSync(f));
   // The hand lies on the picture: as large as the box, and never lets a click through. A process of its own takes them.
   const h = hand = new BrowserWindow({...palm(), show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, minWidth: 1, minHeight: 1,
@@ -137,7 +137,7 @@ const QUICK = new Set(['casual', 'none', 'notebook', 'document', 'sync']);
 let doubleClick = 500;  // as set in Windows; some people need more time than others
 if (process.platform === 'win32') require('node:child_process').execFile('reg', ['query', 'HKCU\\Control Panel\\Mouse', '/v', 'DoubleClickSpeed'], {windowsHide: true}, (e, out) => { const n = Number(/REG_SZ\s+(\d+)/.exec(out || '')?.[1]); if (n) { doubleClick = Math.min(1500, Math.max(200, n)); setup(); } });
 const setup = () => {
-  const s = {size: state.size, past: past(), ring: due && !renewing && hovered, ...ringOf(state.size), wait: doubleClick, most: state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
+  const s = {size: state.size, past: past(), ring: due && !renewing && hovered, ...ringOf(state.size), wait: doubleClick, most: cardUp ? 1 : state.tasks.triple.do !== 'none' ? 3 : state.tasks.double.do !== 'none' ? 2 : 1, quick: {click: cardUp || QUICK.has(state.tasks.click.do), double: QUICK.has(state.tasks.double.do)}};
   for (const w of [widget, hand]) if (w && !w.isDestroyed()) w.webContents.send('setup', s);
 };
 let fetched = 0, keyed = false, onIt = null;
@@ -175,7 +175,7 @@ function over(on) {
   if (on !== hovered) ring({hovered: on});
   if (came) void reach(); else if (!on) { seek++; look({link: ''}); }
   look({hover: on}); listen(on);
-  if (on) { makePanel(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } }
+  if (on) { makePanel(); makeCard(); if (Date.now() - fetched > 15000) { fetched = Date.now(); void refresh(); } }
 }
 const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.send('now', {...now, reached, locked: lockText(), due, renewing, soon: queued}); };
 // What screenshots are locked on to, for the line below the widget.
@@ -395,6 +395,71 @@ function openPanel() {
   void refresh();
 }
 
+// ---- rolling the wheel over the widget: one entry of PineNote at a time beside it, with its clock, and a click copies it.
+// PineNote itself draws the entry (its address ends in #card), so it looks there as it does here.
+let card = null, cardReady = false, cardUp = false, cardAt = null, cardSize = null, cardWatch = null, cardSince = 0, waiting = 0;
+function makeCard() {
+  if (card) return;
+  const w = card = new BrowserWindow({...cardPlace([480, 300]).box, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true,
+    title: 'PineNote entry', icon: icon(), backgroundColor: '#00000000', webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false}});
+  cardReady = false; cardAt = null; cardSince = Date.now();
+  w.setAlwaysOnTop(true, 'pop-up-menu');
+  w.webContents.on('will-navigate', e => e.preventDefault());
+  w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+  const failed = () => { if (card === w) { hideCard(); card = null; if (!w.isDestroyed()) w.destroy(); } };  // the next time the mouse comes it is tried again
+  w.webContents.on('did-fail-load', (e, code, text, url, main) => { if (main && code !== -3) failed(); });
+  w.webContents.on('render-process-gone', failed);
+  w.on('closed', () => { if (card === w) { card = null; hideCard(); } });
+  void w.loadURL(SITE + '/notebook#card').catch(() => {});
+}
+const cardSend = data => { if (card && !card.isDestroyed() && cardReady) card.webContents.send('card', data); };
+function cardPlace([w, h] = cardSize) {  // to the right of the box, or to the left where there is no room
+  const g = grip(), a = screen.getDisplayMatching(g).workArea, gap = Math.max(12, past() + 4), right = g.x + g.width + gap;
+  const left = right + w > a.x + a.width && g.x - gap - w >= a.x;
+  return {left, high: a.height - 12, box: {x: Math.round(left ? g.x - gap - w : Math.min(right, a.x + a.width - w)), y: Math.round(Math.max(a.y + 6, Math.min(g.y, a.y + a.height - 6 - h))), width: w, height: h}};
+}
+function turnCard(by) {
+  if (!widget || sizing || drag || panel?.isVisible()) return;
+  makeCard();
+  if (!cardUp) {
+    cardUp = true; setup(); let away = 0;
+    clearInterval(cardWatch);
+    cardWatch = setInterval(() => {  // it stays while the mouse is on the widget or on the entry
+      const p = screen.getCursorScreenPoint(), on = (w, m) => { if (!w || w.isDestroyed() || !w.isVisible()) return false; const b = w.getBounds(); return p.x >= b.x - m && p.y >= b.y - m && p.x < b.x + b.width + m && p.y < b.y + b.height + m; };
+      away = on(hand, 2) || on(card, 14) ? 0 : away + 1;
+      if (away > 2) hideCard();
+    }, 120);
+  }
+  if (!cardReady) { waiting += by; note('Opening your entries'); return; }
+  const {left, high} = cardPlace([480, 100]);
+  cardSend({by, clock: state.clock, left, high});
+}
+function hideCard() {
+  clearInterval(cardWatch); cardWatch = null; waiting = 0;
+  if (!cardUp) return;
+  cardUp = false; cardAt = null; cardSize = null; setup();
+  if (!card || card.isDestroyed()) return;
+  card.hide(); cardSend({closed: true});
+  if (Date.now() - cardSince > 600000) { cardReady = false; cardSince = Date.now(); card.webContents.reload(); }  // PineNote may be newer by now
+}
+async function copyCard() {
+  if (!cardUp || !cardAt) return;
+  const id = cardAt.id;
+  await copyEntry(cardAt);
+  cardSend({copied: id});
+}
+ipcMain.on('orb:turn', (e, by) => { if (from(e, hand) && Number.isInteger(by) && Math.abs(by) <= 5) turnCard(by); });
+ipcMain.on('card:turn', (e, by) => { if (from(e, card) && cardUp && Number.isInteger(by) && Math.abs(by) <= 5) turnCard(by); });
+ipcMain.on('card:ready', e => { if (!from(e, card)) return; cardReady = true; if (cardUp) turnCard(waiting); waiting = 0; });
+ipcMain.on('card:now', (e, id, text) => { if (from(e, card)) cardAt = {id, text}; });
+ipcMain.on('card:copy', e => { if (from(e, card)) void copyCard().catch(x => note(x.message)); });
+ipcMain.on('card:size', (e, w, h) => {
+  if (!from(e, card) || !cardUp || !widget || ![w, h].every(Number.isFinite)) return;
+  cardSize = [Math.min(900, Math.max(100, Math.round(w))), Math.min(4000, Math.max(40, Math.round(h)))];
+  card.setBounds(cardPlace().box);
+  if (!card.isVisible()) { card.showInactive(); card.setBounds(cardPlace().box); }  // a window that was never shown may forget its place
+});
+
 // ---- the red ring: something newer is there than what runs. Clicked, it does what F5 does.
 let due = false, renewing = false, hovered = false, queued = false, lookedAt = 0;
 // This program may have been replaced on the disk while it goes on running.
@@ -481,6 +546,7 @@ function optionsMenu(mutes, standing) {
     ...Object.entries(PRESS).map(([k, label]) => ({label: label + ':  ' + plain(taskName(state.tasks[k])), submenu: chooser(k)})),
     {type: 'separator'},
     {label: 'Size', submenu: [...SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)})), {type: 'separator'}, {label: 'Now ' + state.size + ' × ' + state.size + '. Drag a corner for any size', enabled: false}]},
+    {label: 'Rolling the wheel shows', submenu: [[true, 'The clock, the title and the text'], [false, 'Only the title and the text']].map(([on, label]) => ({label, type: 'radio', checked: state.clock === on, click: () => keep({clock: on})}))},
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); hand?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
     ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, ...(mutes.screenshot_when ? [...[['start', 'As I begin to speak'], ['press', "Only when I press the pendant's button while I speak"]].map(([k, label]) =>
@@ -537,9 +603,10 @@ ipcMain.handle('stand:song', async e => {
   const s = await ask('/local/voice/song');
   return {name: s.name, data: await fs.promises.readFile(s.path)};
 });
-ipcMain.on('orb:press', (e, press) => { if (!from(e, hand) || !Object.hasOwn(PRESS, press)) return; const task = state.tasks[press]; jot(press + ': ' + task.do); void perform(task).then(() => jot('  done, casual speak ' + (now.on ? 'on' : 'off')), x => { jot('  ' + x.message); note(x.message); }); });
+ipcMain.on('orb:press', (e, press) => { if (!from(e, hand) || !Object.hasOwn(PRESS, press)) return; if (cardUp) { jot('copy the entry shown'); return void copyCard().catch(x => note(x.message)); } const task = state.tasks[press]; jot(press + ': ' + task.do); void perform(task).then(() => jot('  done, casual speak ' + (now.on ? 'on' : 'off')), x => { jot('  ' + x.message); note(x.message); }); });
 ipcMain.on('orb:menu', async e => {
   if (!from(e, hand)) return;
+  hideCard();
   if (fs.existsSync(LIST)) return openPanel();
   // An older Pine Box did not bring the list along. A rebuild (in Options) does.
   const [mutes, standing] = await Promise.all([soon('/local/mute'), soon('/local/voice')]);
@@ -609,7 +676,7 @@ const follow = (each, done) => {  // the cursor, until the button is let go
 const pressed = (x, y) => { const p = screen.getCursorScreenPoint(), off = n => Number.isFinite(n) && Math.abs(n) < 200 ? n : 0; return {x: p.x - off(x), y: p.y - off(y)}; };
 ipcMain.on('orb:drag', (e, on, x, y) => {
   if (!from(e, hand)) return;
-  sized(); clearInterval(drag); drag = null;
+  hideCard(); sized(); clearInterval(drag); drag = null;
   if (!on) { const b = widget.getBounds(); return keep({x: b.x, y: b.y}); }
   const a = pressed(x, y), b = widget.getBounds(), s = full();
   follow(p => put({x: b.x + p.x - a.x, y: b.y + p.y - a.y, width: s, height: s}));
@@ -626,7 +693,7 @@ ipcMain.on('orb:size', (e, corner, x, y) => {
   if (!from(e, hand)) return;
   if (corner === null) return sized();
   if (!['nw', 'ne', 'sw', 'se'].includes(corner)) return;
-  sized();  // one whose end was never heard of
+  hideCard(); sized();  // one whose end was never heard of
   const g = grip(), east = corner[1] === 'e', south = corner[0] === 's', a = pressed(x, y);
   const fixed = {x: east ? g.x : g.x + g.width, y: south ? g.y : g.y + g.height}, reach = Math.round(MOST * 1.5), stage = {x: fixed.x - reach, y: fixed.y - reach, width: reach * 2, height: reach * 2};
   const mine = sizing = {box: {x: g.x, y: g.y, size: g.width}, near: []};

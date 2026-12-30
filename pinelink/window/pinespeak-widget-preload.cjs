@@ -13,6 +13,11 @@ else if (location.pathname.endsWith('/pinespeak-menu.html')) contextBridge.expos
   size: (w, h) => ipcRenderer.send('list:size', w, h), copy: id => ipcRenderer.send('list:copy', String(id)), more: (by, offset) => ipcRenderer.invoke('list:more', by, offset), options: (x, y) => ipcRenderer.send('list:options', x, y),
   close: () => ipcRenderer.send('list:close'), rebuild: () => ipcRenderer.send('list:rebuild')
 });
+// PineNote itself, showing one entry beside the widget as the wheel is turned.
+else if (location.hash === '#card') contextBridge.exposeInMainWorld('pineCard', {
+  on: told => ipcRenderer.on('card', (e, data) => told(data)), ready: () => ipcRenderer.send('card:ready'), size: (w, h) => ipcRenderer.send('card:size', w, h),
+  now: (id, text) => ipcRenderer.send('card:now', String(id), String(text)), copy: () => ipcRenderer.send('card:copy'), turn: by => ipcRenderer.send('card:turn', by)
+});
 else contextBridge.exposeInMainWorld('orb', {
   over: on => ipcRenderer.send('orb:over', on === true), at: (x, y) => ipcRenderer.send('orb:at', x, y),
   press: kind => ipcRenderer.send('orb:press', String(kind)), undo: () => ipcRenderer.send('orb:undo'), fire: kind => ipcRenderer.send('orb:fire', String(kind)),
@@ -21,7 +26,7 @@ else contextBridge.exposeInMainWorld('orb', {
   size: (corner, x, y) => ipcRenderer.send('orb:size', corner, x, y),
   place: file => webUtils.getPathForFile(file),
   drop: got => ipcRenderer.invoke('orb:drop', got),
-  menu: () => ipcRenderer.send('orb:menu'),
+  menu: () => ipcRenderer.send('orb:menu'), turn: by => ipcRenderer.send('orb:turn', by),
   drag: (on, x, y) => ipcRenderer.send('orb:drag', on === true, x, y),
   on: (what, told) => { if (['setup', 'now', 'note', 'fire', 'look'].includes(what)) ipcRenderer.on(what, (e, data) => told(data)); }
 });

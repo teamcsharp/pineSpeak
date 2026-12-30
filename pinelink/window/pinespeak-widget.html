@@ -46,6 +46,8 @@ if(HAND){document.body.className='hand';
   if(!down.moving&&!down.key&&down.far>(Date.now()-down.at<200?14:6)){down.moving=true;orb.down(false);const by=[e.screenX-down.x,e.screenY-down.y];down.corner?orb.size(down.corner,...by):orb.drag(true,...by);}});
  const up=e=>{if(!down)return;const d=down;down=null;orb.down(false);if(d.moving){d.corner?orb.size(null):orb.drag(false);return;}
   if(e.type!=='pointerup'&&(e.type!=='pointermove'||Date.now()-d.at>1200))return;if(d.ring){if(atRing(e))orb.renew();return;}const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){orb.fire(kind);return orb.press(kind);}clicked();};
+ // One notch of the wheel is one entry further back, or forward again. A click then copies the entry that is shown.
+ let rolled=0;addEventListener('wheel',e=>{e.preventDefault();if(down||e.ctrlKey)return;const d=e.deltaY*(e.deltaMode?34:1);rolled=Math.sign(rolled)===Math.sign(d)?rolled+d:d;if(Math.abs(rolled)<50)return;const by=Math.sign(rolled)*Math.min(5,Math.max(1,Math.round(Math.abs(rolled)/100)));rolled=0;clicks=0;over(true);orb.turn(by);},{passive:false});
  addEventListener('pointerup',up);addEventListener('pointercancel',up);root.addEventListener('lostpointercapture',up);
  // Every click shows and acts at once when it can be taken back or does no harm. Windows says how slow a double-click may be.
  function clicked(){const t=Date.now(),gap=t-last;clearTimeout(pending);last=t;
@@ -114,7 +116,7 @@ function build(T){
    if(kind==='click'){jolt=1;wave(1);wave(1,.12,.9);push((x,y,z)=>{const p=4.6+Math.random()*3.2;return [x*p+rnd()*.7,y*p+rnd()*.7,z*p*.8];});}
    else if(kind==='double'){jolt=1.25;for(const [k,late]of [0,.13].entries()){wave(1,late);wave(1,late+.05,k?-1:1);shock(7,late);}}
    else if(kind==='triple'){jolt=1.6;twist=.8;for(const [k,late]of [0,.12,.24].entries()){wave(1,late);wave(1,late+.05,[1,-1,.5][k]);shock(9,late);}}
-   else if(kind==='copy'){jolt=.9;wave(-1);wave(1,.2);push((x,y,z,l)=>[-x*l*3,-y*l*3,-z*l*3]);shock(6,.22);}
+   else if(kind==='copy'){jolt=1.2;twist=1.15;wave(1);wave(1,.1,.9);wave(1,.2,-.9);push((x,y,z)=>[x*3.4,y*3.4,z*2]);shock(9);shock(8,.14);}
    else if(kind==='drop'){pull=.2;fuse=.2;wave(-1);push((x,y,z,l)=>[-x*l*7,-y*l*7,-z*l*7]);}
    else if(kind==='shift'){pull=.55;wave(-1);push((x,y,z,l)=>[-x*l*5,-y*l*5,-z*l*5]);setTimeout(()=>{jolt=.8;wave(1);push(()=>[rnd()*4.6,rnd()*4.6,rnd()*3]);},430);}
    else if(kind==='ctrl'){twist=1.7;wave(1,0,1.15);wave(1,.18,-1.15);push((x,y,z)=>[-y*4.5,x*4.5,rnd()]);}
