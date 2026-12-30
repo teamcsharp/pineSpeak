@@ -65,34 +65,38 @@ function build(T){
  const MAX=420,seg=new Float32Array(MAX*6),shade=new Float32Array(MAX*8),web=new T.BufferGeometry();web.setAttribute('position',new T.BufferAttribute(seg,3));web.setAttribute('color',new T.BufferAttribute(shade,4));const lines=new T.LineSegments(web,new T.LineBasicMaterial(add));scene.add(lines);points.frustumCulled=lines.frustumCulled=false;
  const rings=[0,1,2,3,4,5].map(()=>{const m=new T.Mesh(new T.RingGeometry(.94,1,72),new T.MeshBasicMaterial({transparent:true,depthWrite:false,side:T.DoubleSide,opacity:0}));m.visible=false;m.age=9;scene.add(m);return m;});
  let ring=0;const wave=(way,late=0,tilt=0)=>{const m=rings[ring++%6];m.age=-late;m.way=way;m.rotation.set(tilt,tilt*.6,0);};
- const look={...LOOK.idle,c:new T.Color(LOOK.idle.c)},want=new T.Color(),flash=new T.Color(0xffffff);let jolt=0,twist=0,pull=0,turn=0,hop=0,time=0;
+ const look={...LOOK.idle,c:new T.Color(LOOK.idle.c)},want=new T.Color(),flash=new T.Color(0xffffff);let burst=0,fuse=0,jolt=0,twist=0,pull=0,turn=0,hop=0,time=0;
  // A shockwave runs outwards and throws what it passes, so the ripple is seen going through the particles.
  const shocks=[],shock=(power,late=0)=>shocks.push({r:-late*4.2,power});
  function push(f){for(let i=0;i<N;i++){const k=i*3,x=at[k],y=at[k+1],z=at[k+2],l=Math.hypot(x,y,z)||1,v=f(x/l,y/l,z/l,l);go[k]+=v[0];go[k+1]+=v[1];go[k+2]+=v[2];}}
+ // What was dropped is taken in with a short gulp, then everything flies out to the edge, hangs there, and gathers again.
+ function boom(){jolt=1.7;burst=.62;wave(1);wave(1,.07);wave(1,.15,.9);wave(1,.24,-.9);
+  for(let i=0;i<N;i++){const k=i*3,flat=Math.hypot(at[k],at[k+1])||.01,a=i*2.399963,to=1.28+Math.random()*.4,v=Math.max(1.2,(to-flat)*4.1);go[k]=Math.cos(a)*v;go[k+1]=Math.sin(a)*v;go[k+2]=rnd()*1.1-at[k+2]*2;}}
  const api={fire(kind){
    if(kind==='click'){jolt=1;wave(1);wave(1,.12,.9);push((x,y,z)=>{const p=4.6+Math.random()*3.2;return [x*p+rnd()*.7,y*p+rnd()*.7,z*p*.8];});}
    else if(kind==='double'){jolt=1.25;for(const [k,late]of [0,.13].entries()){wave(1,late);wave(1,late+.05,k?-1:1);shock(7,late);}}
    else if(kind==='triple'){jolt=1.6;twist=.8;for(const [k,late]of [0,.12,.24].entries()){wave(1,late);wave(1,late+.05,[1,-1,.5][k]);shock(9,late);}}
    else if(kind==='copy'){jolt=.9;wave(-1);wave(1,.2);push((x,y,z,l)=>[-x*l*3,-y*l*3,-z*l*3]);shock(6,.22);}
-   else if(kind==='drop'){pull=.4;wave(-1);wave(-1,.1,1);push((x,y,z,l)=>[-x*l*6,-y*l*6,-z*l*6]);shock(7,.45);setTimeout(()=>{jolt=1;wave(1);},440);}
+   else if(kind==='drop'){pull=.2;fuse=.2;wave(-1);push((x,y,z,l)=>[-x*l*7,-y*l*7,-z*l*7]);}
    else if(kind==='shift'){pull=.55;wave(-1);push((x,y,z,l)=>[-x*l*5,-y*l*5,-z*l*5]);setTimeout(()=>{jolt=.8;wave(1);push(()=>[rnd()*4.6,rnd()*4.6,rnd()*3]);},430);}
    else if(kind==='ctrl'){twist=1.7;wave(1,0,1.15);wave(1,.18,-1.15);push((x,y,z)=>[-y*4.5,x*4.5,rnd()]);}
    else if(kind==='alt'){hop=1;jolt=.6;for(let i=0;i<N;i++){const k=i*3;go[k]+=rnd()*1.7;go[k+1]+=4+Math.random()*4.4;go[k+2]+=rnd()*1.7;}wave(1,0,1.35);}
    else{jolt=.5;wave(1);push((x,y,z)=>[x*1.6,y*1.6,z*1.6]);}
-   wake=Date.now()+2600;},
+   wake=Date.now()+3200;},
   fit(){const s=innerWidth;r.setPixelRatio(Math.min(2,devicePixelRatio||1));r.setSize(s,s,false);const half=s/size;cam.position.z=half/Math.tan(17*Math.PI/180);cam.updateProjectionMatrix();}};
  function step(dt){
    time+=dt;const L=document.body.classList.contains('drop')?LOOK.listening:LOOK[mood]||LOOK.idle,ease=1-Math.exp(-dt*3.2);for(const k of ['spin','heat','reach','link'])look[k]+=(L[k]-look[k])*ease;
    let reach=look.reach;if(mood==='pause'&&now.doing?.pendant?.left!=null)reach=.45+.5*Math.min(1,now.doing.pendant.left/1.5);
-   look.c.lerp(want.setHex(L.c),ease);jolt=Math.max(0,jolt-dt*1.6);twist=Math.max(0,twist-dt*1.1);pull=Math.max(0,pull-dt);hop=Math.max(0,hop-dt*1.3);
+   look.c.lerp(want.setHex(L.c),ease);jolt=Math.max(0,jolt-dt*1.6);twist=Math.max(0,twist-dt*1.1);pull=Math.max(0,pull-dt);hop=Math.max(0,hop-dt*1.3);burst=Math.max(0,burst-dt);if(fuse>0&&(fuse-=dt)<=0)boom();
    for(const s of shocks)s.r+=dt*4.2;while(shocks.length&&shocks[0].r>2.4)shocks.shift();
-   const drag=Math.exp(-dt*(jolt>.2||hop>.2?1.5:2.6)),shake=Math.sqrt(dt)*look.heat*.62,spin=look.spin+twist*5;
-   for(let i=0;i<N;i++){const k=i*3,x=at[k],y=at[k+1],z=at[k+2],l=Math.hypot(x,y,z)||.01,to=home[i]*reach*(1+.1*Math.sin(time*1.7+i)),g=(l-to)*(l>to?7:11)+(pull?9*l:0);
+   const glare=Math.min(1,burst*2.4),loose=burst>0?.04:1,drag=Math.exp(-dt*(burst>0?3.6:jolt>.2||hop>.2?1.5:2.6)),shake=Math.sqrt(dt)*look.heat*.62*(burst>0?.4:1),spin=look.spin+twist*5;
+   for(let i=0;i<N;i++){const k=i*3,x=at[k],y=at[k+1],z=at[k+2],l=Math.hypot(x,y,z)||.01,to=home[i]*reach*(1+.1*Math.sin(time*1.7+i)),g=(l-to)*(l>to?7:11)*loose+(pull?9*l:0);
      // Gravity towards the logo, an orbit round it, and the unrest of small things in a warm fluid.
      go[k]+=(-x/l*g-y*spin*1.1+z*spin*.5)*dt+gauss()*shake*.5;go[k+1]+=(-y/l*g+x*spin*1.1-(hop?6*hop:0))*dt+gauss()*shake*.5;go[k+2]+=(-z/l*g-x*spin*.5)*dt+gauss()*shake*.5;
      for(const s of shocks){const near=1-Math.abs(l-s.r)/.32;if(s.r>0&&near>0){const p=s.power*near*dt*9;go[k]+=x/l*p;go[k+1]+=y/l*p;go[k+2]+=z/l*p*.6;}}
      go[k]*=drag;go[k+1]*=drag;go[k+2]*=drag;at[k]+=go[k]*dt;at[k+1]+=go[k+1]*dt;at[k+2]+=go[k+2]*dt;
-     const far=Math.min(1,Math.max(0,(1.86-Math.hypot(at[k],at[k+1]))/.3)),lit=(.5+.5*Math.min(1,.6+at[k+2]*.6))*far;const c=i*4;tint[c]=look.c.r;tint[c+1]=look.c.g;tint[c+2]=look.c.b;tint[c+3]=lit;}
+     const far=Math.min(1,Math.max(0,(1.86-Math.hypot(at[k],at[k+1]))/.3)),lit=(.5+.5*Math.min(1,.6+at[k+2]*.6))*far;const c=i*4;tint[c]=look.c.r+(1-look.c.r)*glare;tint[c+1]=look.c.g+(1-look.c.g)*glare;tint[c+2]=look.c.b+(1-look.c.b)*glare;tint[c+3]=lit+(far-lit)*glare;}
+   points.material.size=.085*(1+glare*1.9);
    let n=0;const near=.44;for(let i=0;i<N&&n<MAX;i++)for(let j=i+1;j<N&&n<MAX;j++){const a=i*3,b=j*3,dx=at[a]-at[b],dy=at[a+1]-at[b+1],dz=at[a+2]-at[b+2],d=dx*dx+dy*dy+dz*dz;if(d>near*near)continue;const s=(1-Math.sqrt(d)/near)*look.link*.75,o=n*6,u=n++*8;for(let q=0;q<3;q++){seg[o+q]=at[a+q];seg[o+3+q]=at[b+q];shade[u+q]=shade[u+4+q]=tint[q];}shade[u+3]=tint[i*4+3]*s*1.25;shade[u+7]=tint[j*4+3]*s*1.25;}
    web.setDrawRange(0,n*2);for(const a of [dots.attributes.position,dots.attributes.color,web.attributes.position,web.attributes.color])a.needsUpdate=true;
    turn+=dt*(.5+twist*9+(mood==='transcribing'?1.6:0));logo.rotation.y=twist>.02||mood==='transcribing'?turn:Math.sin(turn)*.62;if(!(twist>.02||mood==='transcribing')&&turn>1e3)turn=0;logo.rotation.x=Math.sin(time*.6)*.12;logo.position.y=Math.sin(time*.9)*.025+Math.sin(Math.min(1,1-hop)*Math.PI)*.35*(hop>0?1:0);logo.scale.setScalar(1+.05*Math.sin(time*(mood==='listening'?7:1.4))+jolt*.32-(pull?.35*pull:0));

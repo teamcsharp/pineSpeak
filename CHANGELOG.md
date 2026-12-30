@@ -10,6 +10,8 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 The widget's list goes back to the very first entry as it is scrolled, and icons at its top show only one category, program, product or project.
 
+Dropping something on the widget sends its particles out in a shockwave, and they gather round the tree again.
+
 F5 in PineNote or over the desktop widget rebuilds everything: Spark fetches the newest version and restarts, then PineLink, its icon, the window and the widget are built and started again. The widget's list of entries shows seven at a time and scrolls, and the words of the one under the mouse run by with the icons of their program and project.
 
 The bubble names the song or sound that others hear while you dictate, in a random font. Small bars beside it show how it sounds. All large buttons in the ribbon stand on one level.
