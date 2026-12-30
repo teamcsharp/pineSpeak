@@ -25,7 +25,8 @@ let size=104,now={},mood='idle',noted=0,world=null;
 if(HAND){document.body.className='hand';
  const root=document.documentElement;let most=1,quick={},wait=500,down=null,clicks=0,last=0,did=false,pending=0,at=null,told=0,rest=0;
  orb.on('setup',s=>{size=s.size;most=s.most||1;quick=s.quick||{};wait=s.wait||500;});
- const corner=e=>{const n=Math.max(12,Math.min(24,innerWidth*.17)),x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';return x&&y?y+x:null;};
+ // The corners of the box are round: all of each curve counts, not only the empty tip beside it.
+ const corner=e=>{const n=8+(innerWidth-16)*.3,x=e.clientX<n?'w':e.clientX>innerWidth-n?'e':'',y=e.clientY<n?'n':e.clientY>innerHeight-n?'s':'';return x&&y?y+x:null;};
  const over=on=>{clearTimeout(rest);if(on!==at||on&&Date.now()-told>1000){told=Date.now();orb.over(at=on);}if(on)rest=setTimeout(()=>{if(!down)orb.over(at=false);},15000);};  // F5 belongs to the widget only while the mouse is really used here
  addEventListener('mousemove',e=>{over(true);if(!down){const c=corner(e);root.style.cursor=c?(c==='nw'||c==='se'?'nwse-resize':'nesw-resize'):'default';}});
  root.addEventListener('mouseleave',()=>{if(!down)over(false);});
@@ -33,7 +34,7 @@ if(HAND){document.body.className='hand';
  addEventListener('pointermove',e=>{if(!down)return;down.far=Math.max(down.far,Math.hypot(e.screenX-down.x,e.screenY-down.y));if(!down.moving&&down.far>(down.corner?3:7)){down.moving=true;orb.down(false);const by=[e.screenX-down.x,e.screenY-down.y];down.corner?orb.size(down.corner,...by):orb.drag(true,...by);}});
  const up=e=>{if(!down)return;const d=down;down=null;orb.down(false);if(d.moving){d.corner?orb.size(null):orb.drag(false);if(d.corner||d.far>14||Date.now()-d.at>250)return;}  // a quick click with an unsteady hand is still a click
   if(e.type!=='pointerup')return;const kind=e.altKey?'alt':e.ctrlKey?'ctrl':e.shiftKey?'shift':'click';if(kind!=='click'){orb.fire(kind);return orb.press(kind);}clicked();};
- addEventListener('pointerup',up);addEventListener('pointercancel',up);
+ addEventListener('pointerup',up);addEventListener('pointercancel',up);root.addEventListener('lostpointercapture',up);
  // Every click shows and acts at once when it can be taken back or does no harm. Windows says how slow a double-click may be.
  function clicked(){const t=Date.now(),gap=t-last;clearTimeout(pending);last=t;
   if(gap<wait&&clicks>0&&clicks<most)clicks++;else if(gap<Math.min(wait,400)&&clicks>=most){orb.fire('click');return;}  // clicked on after the last one that counts

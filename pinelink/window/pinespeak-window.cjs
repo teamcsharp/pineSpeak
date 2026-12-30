@@ -108,14 +108,14 @@ function showWidget() {
   w.on('closed', () => { if (widget === w) { widget = null; if (hand && !hand.isDestroyed()) hand.destroy(); hand = null; clearInterval(drag); drag = null; listen(false); panel?.destroy(); panel = null; } clearTimeout(timer); notebook?.webContents.send('widget', shown()); leave(); });
   const three = [path.join(__dirname, 'vendor', 'three.min.js'), path.join(HOME, 'vendor', 'three.min.js')].find(f => fs.existsSync(f));
   // The hand lies on the picture: as large as the box, and never lets a click through. A process of its own takes them.
-  const h = hand = new BrowserWindow({...grip(), show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, minWidth: 1, minHeight: 1,
+  const h = hand = new BrowserWindow({...palm(), show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, minWidth: 1, minHeight: 1,
     skipTaskbar: true, focusable: false, alwaysOnTop: state.top, parent: w, title: 'PineSpeak widget, mouse', icon: icon(), backgroundColor: '#00000000',
     webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false}});
   if (state.top) h.setAlwaysOnTop(true, 'floating');
   h.webContents.on('will-navigate', e => e.preventDefault());
   h.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
   h.on('page-title-updated', e => e.preventDefault());
-  h.webContents.on('did-finish-load', setup);
+  h.webContents.on('did-finish-load', () => { sized(); setup(); });
   h.webContents.on('render-process-gone', () => { if (!h.isDestroyed()) h.reload(); });
   void h.loadFile(path.join(__dirname, 'pinespeak-widget.html'), {query: {hand: '1'}});
   void w.loadFile(path.join(__dirname, 'pinespeak-widget.html'), {query: {three: three ? require('node:url').pathToFileURL(three).href : ''}});
@@ -124,7 +124,10 @@ function showWidget() {
 }
 // Where the hand lies: the box in the middle of the picture's window.
 function grip(b = widget.getBounds()) { return {x: Math.round(b.x + (b.width - state.size) / 2), y: Math.round(b.y + (b.height - state.size) / 2), width: state.size, height: state.size}; }
-function put(b) { if (!widget || widget.isDestroyed()) return; widget.setBounds(b); if (hand && !hand.isDestroyed()) hand.setBounds(grip(b)); }
+// The hand reaches a little past the box, so the marks at its corners can be taken hold of as well.
+const PAST = 8;
+function palm(b) { const g = grip(b); return {x: g.x - PAST, y: g.y - PAST, width: g.width + 2 * PAST, height: g.height + 2 * PAST}; }
+function put(b) { if (!widget || widget.isDestroyed()) return; widget.setBounds(b); if (hand && !hand.isDestroyed()) hand.setBounds(palm(b)); }
 // These act on the first click even when a second one could follow: they can be taken back, or do no harm.
 const QUICK = new Set(['casual', 'none', 'notebook', 'document', 'sync']);
 let doubleClick = 500;  // as set in Windows; some people need more time than others
@@ -456,7 +459,7 @@ const follow = (each, done) => {  // the cursor, until the button is let go
 const pressed = (x, y) => { const p = screen.getCursorScreenPoint(), off = n => Number.isFinite(n) && Math.abs(n) < 200 ? n : 0; return {x: p.x - off(x), y: p.y - off(y)}; };
 ipcMain.on('orb:drag', (e, on, x, y) => {
   if (!from(e, hand)) return;
-  clearInterval(drag); drag = null;
+  sized(); clearInterval(drag); drag = null;
   if (!on) { const b = widget.getBounds(); return keep({x: b.x, y: b.y}); }
   const a = pressed(x, y), b = widget.getBounds(), s = full();
   follow(p => put({x: b.x + p.x - a.x, y: b.y + p.y - a.y, width: s, height: s}));
@@ -472,7 +475,8 @@ function sized() {
 ipcMain.on('orb:size', (e, corner, x, y) => {
   if (!from(e, hand)) return;
   if (corner === null) return sized();
-  if (!['nw', 'ne', 'sw', 'se'].includes(corner) || sizing) return;
+  if (!['nw', 'ne', 'sw', 'se'].includes(corner)) return;
+  sized();  // one whose end was never heard of
   const g = grip(), east = corner[1] === 'e', south = corner[0] === 's', a = pressed(x, y);
   const fixed = {x: east ? g.x : g.x + g.width, y: south ? g.y : g.y + g.height}, reach = Math.round(MOST * 1.5), stage = {x: fixed.x - reach, y: fixed.y - reach, width: reach * 2, height: reach * 2};
   const mine = sizing = {box: {x: g.x, y: g.y, size: g.width}, near: []};
