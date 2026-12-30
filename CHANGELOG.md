@@ -26,6 +26,8 @@ Links to videos in the Notebook have a player under them. Corrections typed on a
 
 The Notebook's Draw tab draws on the pages themselves, with pens, highlighter, eraser, lasso, ruler, shapes, rule lines, replay, and handwriting turned into text or math on Spark.
 
+Every page says under its heading where its words went: the program, the project and the tab, and on which PC. Antigravity's shortened window names are written out in full. The Select arrow also picks up ink on a page, to move or delete it.
+
 Pine Box's install button for Live Link now also adds a Windows service, PineLink, that starts with the computer. It starts PineLink on the user's desktop at sign-in, and again if it stops.
 
 F5 takes the Notebook window apart into cubes, shows the rebuild in a terminal, and puts the new window together again.

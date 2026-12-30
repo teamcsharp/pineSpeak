@@ -868,7 +868,16 @@ def test_entries_say_which_pc_and_program_they_went_to(store):
     store.trace_upsert("one", client_name="PineBox@DESK", target_app="main.py - pineSpeak - Visual Studio Code")
     assert (page(store, "capture:one")["pc"], page(store, "capture:one")["app"]) == ("DESK", "Visual Studio Code")
     assert page(store, "capture:two")["pc"] is None and page(store, "capture:two")["app"] is None
-    for window, name in (("docbox - docBox - Antigra...", "Antigravity"), ("Pinespeak - pineSpeak - A...", "Antigravity"), ("Analyzing Gbox Spark Task...", "Other windows"),
+    for window, name in (("docbox - docBox - Antigra...", "Antigravity"), ("Pinespeak - pineSpeak - A...", "Antigravity"), ("Analyzing Gbox Spark Task...", "Antigravity"), ("Something else that was cut o...", "Other windows"),
                          ("pink", "Other windows"), ("Antigravity", "Antigravity"), ("(Unsaved) - Blender 4.5.18 LTS", "Blender"), ("ChatGPT \u2014 Mozilla Firefox", "Mozilla Firefox"),
                          ("Alex & x - YouTube - Brave", "Brave"), ("New folder - File Explorer", "File Explorer"), ("", None)):
         assert archive.app_name(window) == name, window
+    assert page(store, "capture:one")["where"] == {"app": "Visual Studio Code", "project": "pineSpeak", "tab": "main.py", "pc": "DESK", "how": None}
+    assert page(store, "capture:two")["where"] is None
+    for window, app, project, tab in (("Pinebox App Performance Optimization - pinevoice-stack - Antigravity", "Antigravity", "pinevoice-stack", "Pinebox App Performance Optimization"),
+                                      ("docbox - docBox - Antigra...", "Antigravity", "docBox", "docbox"), ("Analyzing Gbox Spark Task...", "Antigravity", None, "Analyzing Gbox Spark Task..."),
+                                      ("Antigravity", "Antigravity", None, None), ("a - b.py - my-app - Visual Studio Code", "Visual Studio Code", "my-app", "a - b.py"),
+                                      ("Song \u2014 live - YouTube - Brave", "Brave", None, "Song \u2014 live - YouTube"), ("gboxAvatar", None, None, "gboxAvatar")):
+        got = archive.where({"app": window, "pc": "PineLink-Nabu@DESK", "delivered": "nabu_inserted"})
+        assert got == {"app": app, "project": project, "tab": tab, "pc": "DESK", "how": "typed"}, window
+    assert archive.where({"app": None, "pc": "PineBox@DESK", "delivered": "clipboard_fallback"}) == {"app": None, "project": None, "tab": None, "pc": "DESK", "how": "copied"}

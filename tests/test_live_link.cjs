@@ -2219,15 +2219,15 @@ test('active-PC presence watcher claims desktop and takes over Live Link on user
 });
 
 test('universal button paste delivers Live Link dictation into non-UIA text boxes while blocking password fields',async()=>{
-  let now=10000,uiaResult={ok:false,code:'unsupported_text_control'},pasteResult={ok:true,editable:true,target:'hwnd:4242',point:{x:100,y:200}};
-  const pastes=[],inserts=[],clipboard=[];
+  let now=10000,uiaResult={ok:false,code:'unsupported_text_control'},pasteResult={ok:true,editable:true,target:'hwnd:4242',app:'main.py - pineSpeak - Visual Studio Code',point:{x:100,y:200}};
+  const pastes=[],inserts=[],clipboard=[],reports=[];
   const pages=[
     {state:'recording',server_time:10,next_cursor:1,items:[{id:1,event:'recording.started',payload:{segment_id:'20261226080001',started_at:10}}]},
     {state:'armed',server_time:12,next_cursor:2,items:[{id:2,event:'transcript.final',payload:{segment_id:'20261226080001',session_id:'20261226080001',text:'hello any text box'}}]},
   ];
   const link=new LiveLink({
     get:async()=>pages.shift()||{state:'armed',server_time:now/1000,next_cursor:2,items:[]},
-    post:async(route)=>route===BUTTON_BASE+'/start'?{id:'btn-1',state:'armed'}:{},
+    post:async(route,body)=>route.endsWith('/profiler/delivery')?(reports.push(body),{}):route===BUTTON_BASE+'/start'?{id:'btn-1',state:'armed'}:{},
     native:{
       capability:()=>({supported:true}),prepare:async()=>{},universalButtonPaste:true,
       probe:async(opts)=>opts?.paste?pasteResult:uiaResult,
@@ -2243,6 +2243,7 @@ test('universal button paste delivers Live Link dictation into non-UIA text boxe
   now+=500;
   await link.tickButton(link.epoch);
   assert.equal(pastes.length,1);assert.equal(pastes[0].target,'hwnd:4242');assert.equal(pastes[0].text,'Hello any text box. ');
+  assert.equal(reports.at(-1)?.target_app,'main.py - pineSpeak - Visual Studio Code');
   assert.deepEqual(inserts,[]);
   // Modifier held / unavailable paste focus must still block cleanly
   pasteResult={ok:false,code:'modifier_held'};

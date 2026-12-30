@@ -761,6 +761,45 @@ def draw_tab(page, app, shots):
     until(lambda: abs(page.evaluate("items.get(document.querySelector('#doc .sec').dataset.id).ink.strokes.at(-2).p[1]") - 160) < 3, "moved")
     page.keyboard.press("Delete")
     until(lambda: count() == 5, "deleted")
+    # The Select arrow: click a stroke to move or delete it; the words around it stay as they were.
+    page.get_by_label("Select, type, and move or delete ink").click()
+    words = page.locator("#doc .body").inner_text()
+    first = lambda: page.evaluate("items.get(document.querySelector('#doc .sec').dataset.id).ink.strokes[0].p.slice(0, 2)")
+    before = first()
+    stroke((20, 160), (60, 460), steps=12)
+    until(lambda: count() == 5 and abs(first()[0] - before[0] - 40) < 3 and abs(first()[1] - before[1] - 300) < 3, "moved with the arrow")
+    assert page.locator(".ink rect.picked").count() == 1 and page.evaluate("getSelection().toString()") == ""
+    page.keyboard.press("Control+z")
+    until(lambda: first() == before, "the move undone")
+    page.mouse.click(*at(20, 160))
+    until(lambda: page.locator(".ink rect.picked").count() == 1, "one chosen")
+    page.keyboard.press("Delete")
+    until(lambda: count() == 4, "deleted with the arrow")
+    page.keyboard.press("Control+z")
+    until(lambda: count() == 5, "and brought back")
+    page.mouse.click(*at(20, 160))
+    page.keyboard.down("Shift")
+    page.mouse.click(*at(40, 204))
+    page.keyboard.up("Shift")
+    assert page.evaluate("lasso?.keys.size") == 2, page.evaluate("[lasso && [...lasso.keys], document.querySelector('#page').className]")
+    page.mouse.click(*at(700, 330))
+    until(lambda: page.locator(".ink rect.picked").count() == 0, "let go")
+    pen("pen").click()
+    stroke((420, 300), (520, 300))
+    stroke((505, 285), (522, 300), (505, 315))
+    until(lambda: count() == 7, "an arrow in two strokes")
+    page.get_by_label("Select, type, and move or delete ink").click()
+    page.wait_for_timeout(500)
+    page.mouse.dblclick(*at(450, 300))
+    assert page.evaluate("lasso?.keys.size") == 2, page.evaluate("[lasso && [...lasso.keys], document.querySelector('#page').className]")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-pick.png"))
+    page.keyboard.press("Delete")
+    until(lambda: count() == 5, "the whole arrow deleted")
+    assert page.locator("#doc .body").inner_text() == words
+    page.locator("#doc .body p").first.click()
+    assert page.evaluate("document.activeElement.classList.contains('body')")
+    page.evaluate("document.activeElement.blur()")
     # The ruler makes a straight line along its edge.
     page.click("#ribbon >> text=Ruler")
     r = page.locator(".ruler").bounding_box()
@@ -797,7 +836,7 @@ def draw_tab(page, app, shots):
     stroke((30, 300), (60, 330))
     until(lambda: "Buy milk" in page.locator("#doc .body").inner_text() and count() == before, "written as text")
     page.keyboard.press("Escape")
-    assert page.get_by_label("Select and type").get_attribute("aria-pressed") == "true"
+    assert page.get_by_label("Select, type, and move or delete ink").get_attribute("aria-pressed") == "true"
     page.click("#ribbon >> text=Ink to Math")
     page.locator("#dialog input").first.wait_for()
     assert "= 180" in page.locator("#dialog").inner_text(), page.locator("#dialog").inner_text()
@@ -846,6 +885,17 @@ def reminders_and_clipboard(page, app, shots):
     assert "3:00" in page.locator("#rows .row", has_text="filament").locator(".n").inner_text()
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-remind.png"))
+    # Under the heading: the program, project and tab the words went to, also when the report comes later.
+    page.locator("#rows .row", has_text="oven").click()
+    until(lambda: page.locator("#doc .sec").count() == 1 and "oven" in page.locator("#doc .body").inner_text(), "the oven page")
+    assert page.locator("#doc .whereto").count() == 0
+    store.trace_upsert("nabu_m1", client_name="PineLink-Nabu@DESK", target_app="Pinebox App Performance Optimization - pinevoice-stack - Antigravity",
+                       delivery_mode="nabu_inserted", delivered_at=time.time())
+    until(lambda: page.locator("#doc .whereto").count() == 1, "where it was spoken into")
+    assert " ".join(page.locator("#doc .whereto").inner_text().split()) == "Typed into Antigravity \u203a pinevoice-stack \u203a Pinebox App Performance Optimization \u00b7 DESK"
+    assert page.locator("#doc .whereto").bounding_box()["y"] > page.locator("#doc .meta").bounding_box()["y"]
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-where.png"))
     # A title that is cut short scrolls after two seconds, and goes on with the rest.
     row = page.locator("#rows .row", has_text="filament")
     row.hover()

@@ -282,7 +282,8 @@ _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "coalesce((SELECT seconds FROM watch_clips w WHERE prompts.id='capture:'||w.id),(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL)) AS audio_seconds,"
             "(EXISTS(SELECT 1 FROM watch_clips w WHERE prompts.source!='note' AND prompts.id='capture:'||w.id) OR EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL)) AS has_audio,run.id AS command_run,run.command_name,run.target AS command_target,run.state AS command_state,"
             "run.reply AS command_reply,(SELECT t.client_name FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS pc,"
-            "(SELECT t.target_app FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS app")
+            "(SELECT t.target_app FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS app,"
+            "(SELECT t.delivery_mode FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS delivered")
 
 
 _APPS = ("Antigravity", "Visual Studio Code", "PineSpeak Notebook", "Pine Box", "File Explorer", "Discord", "Notepad", "Mozilla Firefox", "Google Chrome",
@@ -294,6 +295,8 @@ def app_name(window):
     window = (window or "").strip()
     if not window:
         return None
+    if len(window) == 28 and window.endswith("..."):  # only Antigravity cuts its own title, always here
+        return "Antigravity"
     parts = re.split(r" [-\u2013\u2014] ", window)
     last = parts[-1].strip()
     cut = re.sub(r"\s*(?:\.\.\.|\u2026)$", "", last)
@@ -303,6 +306,31 @@ def app_name(window):
     if len(parts) == 1 and last not in _APPS:
         return "Other windows"
     return re.sub(r"\s+v?\d+(?:\.\d+)+.*$", "", last).replace("\u200b", "") or last
+
+
+def where(item):
+    """Where the words went: the program, its project when it works in one, the tab or window, and how they got there."""
+    window, app = (item["app"] or "").strip(), app_name(item["app"])
+    pc = (item["pc"] or "").rsplit("@", 1)[-1].strip() or None
+    if not app and not pc:
+        return None
+    tab, project = window, None
+    split = re.split(r"( [-\u2013\u2014] )", window)
+    if app == "Other windows":
+        app = None
+    elif window == app:
+        tab = None
+    elif len(split) > 1:
+        cut = re.sub(r"\s*(?:\.\.\.|\u2026)$", "", split[-1])
+        if app != "Antigravity" or "Antigravity".startswith(cut):
+            split = split[:-2]
+        if app in ("Antigravity", "Cursor") or (app or "").startswith("Visual Studio Code"):
+            if len(split) > 1:
+                project, split = split[-1], split[:-2]
+        tab = "".join(split)
+    how = item["delivered"] or ""
+    return {"app": app, "project": project, "tab": tab or None, "pc": pc,
+            "how": "typed" if how.endswith("inserted") else "copied" if "clipboard" in how else None}
 
 
 def _view(row):
@@ -318,7 +346,7 @@ def _view(row):
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
             "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]),
-            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]),
+            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]), "where": where(item),
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
 
@@ -340,7 +368,8 @@ def days(db, **where):
     counts = {view: db.execute("SELECT count(*)" + _where(view)[0]).fetchone()[0] for view in VIEWS}
     counts["reminders"] = db.execute("SELECT count(*)" + _where("reminders")[0] + " AND done_at IS NULL").fetchone()[0]
     changed = db.execute("SELECT max(coalesce((SELECT max(updated_at) FROM prompts),0),coalesce((SELECT max(updated_at) FROM command_runs),0),"
-                         "coalesce((SELECT max(updated_at) FROM prompt_books),0),coalesce((SELECT max(updated_at) FROM prompt_products),0))").fetchone()[0]
+                         "coalesce((SELECT max(updated_at) FROM prompt_books),0),coalesce((SELECT max(updated_at) FROM prompt_products),0),"
+                         "coalesce((SELECT max(updated_at) FROM dictation_traces WHERE delivered_at IS NOT NULL),0))").fetchone()[0]
     return {"items": items, "counts": counts, "changed": changed, "books": books(db), "products": products_changed(db)}
 
 

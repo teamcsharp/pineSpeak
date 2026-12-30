@@ -23,6 +23,7 @@ import queue
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -55,6 +56,58 @@ def _appdata_dir() -> Path:
 def _localappdata_dir() -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base)
+
+
+def _antigravity_window(title: str) -> str | None:
+    """Antigravity cuts "conversation - project - Antigravity" to 28 characters. Its own list of
+    conversations has the whole name; only names and project folders are read from it, never what was said."""
+    stem = re.sub(r"(?:\.\.\.|\u2026)$", "", title)
+    index = Path.home() / ".gemini" / "antigravity" / "conversation_summaries.db"
+    if not index.is_file():
+        return None
+    try:
+        db = sqlite3.connect(index.as_uri() + "?mode=ro", uri=True, timeout=0.2)
+        try:
+            rows = db.execute("SELECT title, workspace_uris FROM conversation_summaries WHERE title != '' "
+                              "ORDER BY last_modified_time DESC LIMIT 500").fetchall()
+        finally:
+            db.close()
+        for name, folders in rows:
+            folder = next(iter(json.loads(folders or "[]") or []), "")
+            project = urllib.parse.unquote(str(folder)).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            full = " - ".join(x for x in (" ".join(name.split()), project, "Antigravity") if x)
+            if full == title or (stem != title and full.startswith(stem)) or name == title:
+                return full
+    except (sqlite3.Error, ValueError, TypeError, OSError):
+        pass
+    return None
+
+
+def window_name(info: dict[str, Any], limit: int = 120) -> str:
+    """The window words went to, as "tab - project - program", with the program's name kept when it is long."""
+    title = " ".join(str(info.get("title") or "").split())
+    exe = str(info.get("exe") or "").lower()
+    cut = re.search(r"(?:\.\.\.|\u2026)$", title)
+    if title and title != "Antigravity" and (exe == "antigravity.exe" or (not exe and cut and len(title) == 28)):
+        full = _antigravity_window(title)
+        if full:
+            title = full
+        elif exe:
+            parts = title[:cut.start()].split(" - ") if cut else title.split(" - ")
+            if len(parts) > 1 and parts[-1] and "Antigravity".startswith(parts[-1]):
+                parts.pop()
+            elif cut:
+                parts[-1] += "\u2026"
+            title = " - ".join([*parts, "Antigravity"])
+    if not title:
+        return {"antigravity.exe": "Antigravity", "code.exe": "Visual Studio Code"}.get(exe, "")
+    if len(title) > limit:
+        parts = title.split(" - ")
+        tail = " - " + " - ".join(parts[-2:]) if len(parts) > 2 else " - " + parts[-1] if len(parts) > 1 else ""
+        if len(tail) > limit - 20:
+            tail = ""
+        title = title[:limit - len(tail) - 1].rstrip() + "\u2026" + tail
+    return title
 
 
 def pinelink_data_dir() -> Path:
@@ -229,6 +282,23 @@ class Win32Bridge:
         except Exception:
             return False
 
+    @staticmethod
+    def _program(pid: int) -> str:
+        k32 = ctypes.WinDLL("kernel32")
+        k32.OpenProcess.restype = ctypes.wintypes.HANDLE
+        k32.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
+        k32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        k32.QueryFullProcessImageNameW.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD, ctypes.wintypes.LPWSTR,
+                                                   ctypes.POINTER(ctypes.wintypes.DWORD)]
+        handle = k32.OpenProcess(0x1000, False, pid)  # only enough to ask for its name
+        if not handle:
+            return ""
+        try:
+            buf, size = ctypes.create_unicode_buffer(1024), ctypes.wintypes.DWORD(1024)
+            return buf.value.rsplit("\\", 1)[-1] if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)) else ""
+        finally:
+            k32.CloseHandle(handle)
+
     def foreground_info(self) -> dict[str, Any]:
         if not self.is_win:
             return {"hwnd": 0, "pid": 0, "title": ""}
@@ -243,7 +313,7 @@ class Win32Bridge:
             buf = ctypes.create_unicode_buffer(min(length + 1, 256))
             if length > 0:
                 u32.GetWindowTextW(hwnd, buf, len(buf))
-            return {"hwnd": int(hwnd), "pid": int(pid.value), "title": buf.value}
+            return {"hwnd": int(hwnd), "pid": int(pid.value), "title": buf.value, "exe": self._program(int(pid.value))}
         except Exception:
             return {"hwnd": 0, "pid": 0, "title": ""}
 
@@ -1504,6 +1574,15 @@ class PineLinkService:
             log.debug("LocalBleBridge unavailable: %s", exc)
         return None
 
+    def name_window(self, body: Any) -> None:
+        """Pine Box Desktop reports a delivery right after it pastes: say in full which window that was."""
+        if not isinstance(body, dict) or not body.get("client_name"):
+            return
+        front, said = self.win32.foreground_info(), str(body.get("target_app") or "")
+        name = window_name(front if not said or str(front.get("title") or "").strip().startswith(said) else {"title": said})
+        if name:
+            body["target_app"] = name
+
     def _on_local_ble_phrase(self, phrase: dict[str, Any]) -> None:
         """Handle a speech phrase streamed directly over local Windows PC BLE."""
         wav = phrase.get("wav_bytes")
@@ -1516,7 +1595,7 @@ class PineLinkService:
         text = format_dialogue(str(out.get("text") or ""))
         if not text:
             return
-        fg_title = (self.win32.foreground_info().get("title") or "")[:120]
+        fg_title = window_name(self.win32.foreground_info())
         t0 = time.perf_counter()
         probe = self.win32.probe_paste_target()
         probe_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -2000,7 +2079,7 @@ class PineLinkService:
                     now_local = time.time()
                     offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
                     recv_srv = now_local + offset
-                    fg_title = (self.win32.foreground_info().get("title") or "")[:120]
+                    fg_title = window_name(self.win32.foreground_info())
                     t_probe0 = time.perf_counter()
                     probe = self.win32.probe_paste_target()
                     probe_ms = round((time.perf_counter() - t_probe0) * 1000.0, 1)
@@ -2363,7 +2442,7 @@ class PineLinkService:
                         srv_time = page.get("server_time")
                         offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
                         recv_srv = now_local + offset
-                        fg_title = (self.win32.foreground_info().get("title") or "")[:120]
+                        fg_title = window_name(self.win32.foreground_info())
                         t_probe0 = time.perf_counter()
                         probe_ms = 0.0
                         paste_ms = 0.0
@@ -2603,7 +2682,7 @@ class PineLinkService:
                             srv_time = page.get("server_time")
                             offset = (float(srv_time) - now_local) if isinstance(srv_time, (int, float)) else 0.0
                             recv_srv = now_local + offset
-                            fg_title = (self.win32.foreground_info().get("title") or "")[:120]
+                            fg_title = window_name(self.win32.foreground_info())
                             t_probe0 = time.perf_counter()
                             probe = self.win32.probe_paste_target()
                             probe_ms = round((time.perf_counter() - t_probe0) * 1000.0, 1)
@@ -3194,6 +3273,8 @@ def make_handler(service: PineLinkService):
                     body = self._read_json()
                     target_sub = sub + ("?" + parsed.query if parsed.query else "")
                     timeout = 40.0 if sub.startswith("/live-link/") else 10.0
+                    if sub == "/profiler/delivery":
+                        service.name_window(body)
                     st, data = service.spark.post(target_sub, body, timeout=timeout)
                     self._send_json(data, st)
                     return
@@ -3369,6 +3450,7 @@ def make_handler(service: PineLinkService):
 
                 if path == "/profiler/delivery":
                     body = self._read_json()
+                    service.name_window(body)
                     st, data = service.spark.post("/profiler/delivery", body, timeout=5.0)
                     service.events.publish("profiler.update", {"session_id": body.get("session_id")})
                     self._send_json(data, st)

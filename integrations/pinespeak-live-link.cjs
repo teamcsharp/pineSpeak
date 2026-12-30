@@ -385,7 +385,7 @@ class LiveLink {
     if(probe&&probe.ok&&probe.editable&&typeof probe.target==='string'&&probe.target){
       this.focusCode='';this.focusReason='';
       if(Number.isFinite(probe.point?.x)&&Number.isFinite(probe.point?.y))this.lastFieldPoint={x:probe.point.x,y:probe.point.y};
-      return {target:probe.target,point:probe.point,at:this.clock()};
+      return {target:probe.target,point:probe.point,at:this.clock(),...(typeof probe.app==='string'&&probe.app?{app:probe.app}:{})};
     }
     const failure=focusFailure(probe);this.focusCode=failure.code;this.focusReason=failure.reason;
     return null;
@@ -1086,13 +1086,14 @@ class LiveLink {
             const offsetMs=Number.isFinite(srvTime)?(srvTime*1000-nowMs):0;
             const recvSrv=(nowMs+offsetMs)/1000;
             let probeMs=0,pasteMs=0;
+            let liveApp=typeof target?.app==='string'?target.app:'';
             let liveTarget=target&&target.target&&!this.uiBlocked&&this.clock()-target.at<=30000?target.target:null;
             if(!liveTarget&&this.native?.universalButtonPaste===true&&typeof this.native.paste==='function'&&!this.uiBlocked){
               const tP=this.clock();
               const liveProbe=await this.native.probe({paste:true}).catch(()=>null);
               probeMs=Math.max(0,this.clock()-tP);
               if(turn!==this.epoch)return;
-              if(liveProbe?.ok&&liveProbe.editable&&typeof liveProbe.target==='string'&&liveProbe.target)liveTarget=liveProbe.target;
+              if(liveProbe?.ok&&liveProbe.editable&&typeof liveProbe.target==='string'&&liveProbe.target){liveTarget=liveProbe.target;liveApp=typeof liveProbe.app==='string'?liveProbe.app:'';}
             }
             if(!liveTarget||this.uiBlocked){this.hold(text,'A phrase was held because its original text field is unavailable. Held words expire after 30 seconds.');continue;}
             const usePaste=(liveTarget.startsWith('hwnd:')||this.native?.universalButtonPaste===true)&&typeof this.native.paste==='function';
@@ -1104,7 +1105,7 @@ class LiveLink {
               this.post('/api/pinespeak/profiler/delivery',{
                 session_id:sid,client_received_at:recvSrv,delivered_at:(this.clock()+offsetMs)/1000,
                 probe_ms:Math.round(probeMs*10)/10,paste_ms:Math.round(pasteMs*10)/10,
-                delivery_mode:inserted.ok?'rtc_inserted':'rtc_held',client_name:'PineBox-RTC@'+os.hostname()
+                delivery_mode:inserted.ok?'rtc_inserted':'rtc_held',client_name:'PineBox-RTC@'+os.hostname(),target_app:liveApp.slice(0,120)||undefined
               }).catch(()=>{});
             }
             if(inserted.ok){this.inserted++;this.state='delivered';this.deliveredUntil=this.clock()+1800;this.progress='Words inserted';this.reason='';}
