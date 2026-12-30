@@ -142,3 +142,40 @@ def test_pinecam_is_asked_with_its_key_and_tells_when_it_is_away(config, tmp_pat
         server.server_close()
         away = web.get(CAM + "/frame", headers=READER)
         assert away.status_code == 503 and "secret" not in away.text and "PineCam" in away.json()["detail"]
+
+
+def test_a_part_of_the_picture_with_a_drawing_over_it(web, tmp_path):
+    film = made(tmp_path / "a.mp4", "-f", "lavfi", "-i", "color=red:s=400x200:r=15:d=2,drawbox=x=200:y=0:w=200:h=200:color=blue:t=fill", "-f", "lavfi", "-i", "sine=d=2", "-pix_fmt", "yuv420p", "-c:a", "aac")
+    # The right half, with its lower half drawn green; the drawing is larger than the part and is fitted.
+    drawing = made(tmp_path / "d.png", "-f", "lavfi", "-i", "color=black@0:s=400x400,format=rgba,drawbox=x=0:y=200:w=400:h=200:color=lime:t=fill:replace=1", "-frames:v", "1")
+    ask = lambda body=film + drawing, **more: web.post(CAM + "/cut", params={"film": len(film), **more}, content=body, headers=WRITER)
+    answer = ask(crop="0.5,0,0.5,1", drawing=len(drawing), start=.5)
+    assert answer.status_code == 200, answer.text
+    seconds, kinds, picture = look(tmp_path / "out.mp4", answer.content)
+    assert (picture["width"], picture["height"]) == (200, 200) and kinds == ["h264", "aac"] and abs(seconds - 1.5) < .2
+    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-sseof", "-0.2", "-i", str(tmp_path / "out.mp4"), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+    at = lambda x, y: raw[(y * 200 + x) * 3:][:3]
+    assert at(100, 40)[2] > 180 > 90 > at(100, 40)[0] and at(100, 160)[1] > 180 > 90 > at(100, 160)[2]
+    assert look(tmp_path / "out.mp4", ask(film, crop="0,0,0.25,0.5").content)[2]["width"] == 100
+    for wrong in ("0.5,0,0.6,1", "1,2", "a,b,c,d", "nan,0,1,1"):
+        assert ask(film, crop=wrong).status_code == 422
+    assert ask(film + b"x" * 50, drawing=50).status_code == 422
+
+
+def test_a_recording_is_found_by_when_it_began(web, config):
+    from pinespeak.store import Store
+    from pinespeak import archive
+    store = web.app.state.store if hasattr(web.app.state, "store") else Store(config)
+    find = lambda **q: web.get(BASE + "/notebook/spoken", params=q, headers=READER).json()
+    now = time.time()
+    store.trace_upsert("nabu_9", recording_started_at=now - 60, client_name="PineLink-Nabu@DESK")
+    assert find(ago=61)["session"] == "nabu_9" and find(ago=61)["page"] is None and find(ago=90)["session"] is None
+    store.save_capture("nabu_9", "nabu", [("nabu_9", "Look at this window")], complete=True, started_at=now)
+    got = find(session="nabu_9")
+    assert got["page"] == "capture:nabu_9" and got["pc"] == "PineLink-Nabu@DESK" and 59 < got["ago"] < 70
+    # Said into a casual speak document: that is the page it stands on.
+    with store.connection() as db:
+        host = archive.create(db, "The document")["id"]
+        db.execute("UPDATE prompts SET inline_in=? WHERE id='capture:nabu_9'", (host,))
+    assert find(session="nabu_9")["page"] == host
+    assert web.get(BASE + "/notebook/spoken", headers=READER).status_code == 422

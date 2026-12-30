@@ -1396,6 +1396,136 @@ def timeline(page, app, shots):
     assert "On the radio: the manager" in page.locator(".aired").inner_text()
 
 
+def said_once(page, app):
+    """Words typed into PineNote by liveSpeak while a row of its list, or PineShare, has the focus do not become a second page."""
+    words = "Only one entry please, said into the pendant."
+    app.state.store.save_capture("nabu_o1", "nabu", [("nabu_o1", words)], complete=True, started_at=time.time())
+    page.evaluate("day = null; load()")
+    rows = page.locator("#rows .row")
+    rows.filter(has_text="Only one entry").click()
+    paste = """(t => { const d = new DataTransfer(); d.setData('text/plain', t); document.activeElement.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); })"""
+    count = lambda: page.evaluate("async () => (await api('/notebook/pages?limit=100&inline=true')).items.length")
+    before = count()
+    page.evaluate("document.querySelector('#rows .row').focus()")
+    page.evaluate(paste, words + " ")
+    until(lambda: "is in the list" in page.locator("#say").inner_text(), "told")
+    assert count() == before
+    page.evaluate("document.querySelector('#rows .row').focus()")
+    page.evaluate(paste, "Something else that was copied somewhere")
+    until(lambda: count() == before + 1, "other words still make a page")
+    page.evaluate("async () => { view = 'board'; book = null; await load(); document.activeElement.blur(); }")
+    page.evaluate(paste, words)
+    page.wait_for_timeout(700)
+    assert count() == before + 1
+    page.evaluate("async () => { view = 'all'; await load(); }")
+
+
+def touch_up(page, app, shots):
+    """A picture and a film of a page: cropped, drawn on, copied and kept beside the original."""
+    import base64
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    app.state.store.save_capture("nabu_t1", "nabu", [("nabu_t1", "Look at the button in this window")], complete=True, started_at=time.time())
+    page.evaluate("day = null; load()")
+    page.locator("#rows .row", has_text="Look at the button").click()
+    page.evaluate("""async () => { const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 800; c.height = 400; g.fillStyle = 'rgb(0,0,200)'; g.fillRect(0, 0, 400, 400); g.fillStyle = 'rgb(200,0,0)'; g.fillRect(400, 0, 400, 400);
+        const b = await new Promise(r => c.toBlob(r)); await toBoard({files: [[new File([b], 'Screenshot 1.png', {type: 'image/png'}), 'Screenshot 1.png']], folders: [], text: '', html: ''}, [...selected][0]); }""")
+    card = page.locator("#doc .file", has_text="Screenshot 1.png")
+    until(lambda: card.count() == 1, "the picture on the page")
+    entries = lambda: page.locator("#menu button .t").all_inner_texts()
+    card.click(button="right")
+    assert entries()[0] == "Crop and Draw..." and "Copy Picture" in entries(), entries()
+    page.locator("#menu button", has_text="Crop and Draw").click()
+    cv = page.locator("canvas.touch")
+    until(lambda: cv.count() == 1 and cv.bounding_box()["width"] > 300, "the editor")
+    b = cv.bounding_box()
+    k = b["width"] / 800
+    def drag(x, y, u, v):
+        page.mouse.move(b["x"] + x * k, b["y"] + y * k)
+        page.mouse.down()
+        page.mouse.move(b["x"] + (x + u) / 2 * k, b["y"] + (y + v) / 2 * k)
+        page.mouse.move(b["x"] + u * k, b["y"] + v * k)
+        page.mouse.up()
+    status = page.locator("#dialog [role=status]")
+    drag(200, 100, 600, 300)
+    assert "400 × 200" in status.inner_text(), status.inner_text()
+    drag(600, 300, 700, 350)  # by its corner
+    assert "500 × 250" in status.inner_text(), status.inner_text()
+    tool = lambda name: page.locator(f'#dialog button[aria-label^="{name}"]').click()
+    for name in ("Crop", "Pen", "Highlighter", "Arrow", "Line", "Rectangle", "Ellipse", "Text"):
+        assert page.locator(f'#dialog .seg button[aria-label^="{name}"] svg').evaluate("n => n.children.length && n.getBBox().width > 4"), name
+    page.locator('#dialog .dot[title="Colour #ffee00"]').click()
+    for name, at in (("Rectangle", (250, 130, 330, 200)), ("Arrow", (600, 300, 420, 180)), ("Ellipse", (500, 150, 650, 250)), ("Pen", (220, 300, 320, 320)), ("Highlighter", (450, 320, 650, 320))):
+        tool(name)
+        drag(*at)
+    tool("Text")
+    page.mouse.click(b["x"] + 230 * k, b["y"] + 220 * k)
+    page.keyboard.type("Move this")
+    page.keyboard.press("Enter")
+    assert page.locator(".touchtext").count() == 0
+    if shots:
+        page.locator("#dialog").screenshot(path=shots[0].replace(".png", "-touch.png"))
+    page.evaluate("""() => { window.copied = null; navigator.clipboard.write = async all => { const m = await createImageBitmap(await all[0].getType('image/png')), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = m.width; c.height = m.height; g.drawImage(m, 0, 0);
+        window.copied = {size: [m.width, m.height], at: (x, y) => [...g.getImageData(x, y, 1, 1).data]}; }; }""")
+    page.locator("#dialog button", has_text="Copy to Clipboard").click()
+    until(lambda: page.evaluate("!!copied && !$('dialog').open"), "copied")
+    assert page.evaluate("copied.size") == [500, 250]
+    got = lambda x, y: page.evaluate("([x, y]) => copied.at(x, y)", [x, y])
+    assert got(5, 5)[2] > 180 and got(495, 5)[0] > 180
+    assert got(50, 60)[0] > 240 and got(50, 60)[1] > 220, "the yellow rectangle"
+    # Undone once, only the text is gone; kept as a new file, the original stays.
+    card.click(button="right")
+    page.locator("#menu button", has_text="Crop and Draw").click()
+    until(lambda: cv.count() == 1 and cv.bounding_box()["width"] > 300, "the editor again")
+    b = cv.bounding_box()
+    tool("Crop")
+    drag(0, 200, 400, 200)
+    assert "400 × 400" in status.inner_text(), status.inner_text()
+    page.keyboard.press("Control+z")
+    assert "800 × 400" in status.inner_text(), status.inner_text()
+    page.keyboard.press("Control+y")
+    page.locator("#dialog button", has_text="Keep It on the Page").click()
+    until(lambda: page.locator("#doc .file", has_text="Screenshot 1, edited.png").count() == 1 and card.count() == 1, "kept beside the original")
+    with tempfile.TemporaryDirectory() as folder:
+        film = Path(folder) / "f.webm"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=15:d=3", "-c:v", "libvpx", "-deadline", "realtime", "-b:v", "1M", str(film)], check=True, stdin=subprocess.DEVNULL)
+        raw = base64.b64encode(film.read_bytes()).decode()
+    page.evaluate("""async b64 => { const b = Uint8Array.from(atob(b64), c => c.charCodeAt(0)); await toBoard({files: [[new File([b], 'Clip.webm', {type: 'video/webm'}), 'Clip.webm']], folders: [], text: '', html: ''}, [...selected][0]); }""", raw)
+    clip = page.locator("#doc .file", has_text="Clip.webm")
+    until(lambda: clip.count() == 1, "the film on the page")
+    clip.locator(".about").click(button="right")
+    assert entries()[0] == "Crop, Cut and Draw...", entries()
+    page.locator("#menu button", has_text="Crop, Cut").click()
+    until(lambda: cv.count() == 1 and cv.bounding_box()["width"] > 300 and page.locator("#dialog .trim").is_visible(), "the film editor")
+    b = cv.bounding_box()
+    k = b["width"] / 640
+    drag(100, 60, 420, 240)
+    assert "320 × 180" in status.inner_text(), status.inner_text()
+    tool("Arrow")
+    drag(150, 200, 350, 100)
+    if shots:
+        page.locator("#dialog").screenshot(path=shots[0].replace(".png", "-touchfilm.png"))
+    page.locator("#dialog button", has_text="Put It on the Page").click()
+    until(lambda: page.locator("#doc .file", has_text="Clip, edited.mp4").count() == 1, "the new film", 60)
+    size = page.locator("#doc .file", has_text="Clip, edited.mp4").locator("video").evaluate("async v => { if (!v.videoWidth) await new Promise(r => v.onloadedmetadata = r); return [v.videoWidth, v.videoHeight, v.duration]; }")
+    assert size[:2] == [320, 180] and 2.5 < size[2] < 3.4, size
+    # PineLink leaves an entry and its screenshot to draw on.
+    fid = page.evaluate("items.get([...selected][0]).files.find(f => f.name === 'Screenshot 1.png').id")
+    page.evaluate("fid => openLeft({id: 'capture:nabu_t1', draw: fid})", fid)
+    until(lambda: cv.count() == 1, "the editor opens by itself")
+    page.keyboard.press("Escape")
+    # The microphone's menu: a switch, and what happens with the picture.
+    page.evaluate("""() => { mutes = {enabled: false, microphone: true, screenshot: true, screenshot_then: 'paste', supported: true}; window.told = []; muteNow = async s => { if (s) told.push(s); }; menu(300, 100, hearMenu()); }""")
+    until(lambda: "Screenshot With Each Prompt" in entries(), "the switch")
+    all_, lines = entries(), page.locator("#menu hr").count()
+    assert all_.index("Screenshot With Each Prompt") == 4 and all_[5:9] == ["Paste It Right After the Words", "Leave It on the Clipboard", "Only Keep It on the Page", "Open It to Crop and Draw"] and lines == 2, all_
+    if shots:
+        page.locator("#menu").screenshot(path=shots[0].replace(".png", "-shotmenu.png"))
+    page.locator("#menu button", has_text="Only Keep It").click()
+    until(lambda: page.evaluate("told") == [{"screenshot_then": "keep"}], "the choice")
+
+
 def films_and_learning(page, app, shots):
     """A player under a video link, out of the way of a selection, and words learned from a correction."""
     from pinespeak import learning
@@ -2107,6 +2237,15 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook reminders passed")
+                return
+            if "--touch" in sys.argv:
+                said_once(page, app)
+                touch_up(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook touch-up passed")
                 return
             if "--film" in sys.argv:
                 record_a_film(page, context, app, shots)

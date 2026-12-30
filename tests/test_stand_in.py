@@ -14,7 +14,7 @@ import pinelink_service as service  # noqa: E402
 
 def test_only_sensible_choices_are_kept():
     s = service.StandIn({"style": "nonsense", "volume": 9, "follow": "yes", "mic": 4, "other": 1})
-    assert s.settings == {"style": "off", "volume": 1.0, "follow": True, "everywhere": True, "mic": "", "folder": s.SONGS, "file": ""}
+    assert s.settings == {"style": "off", "volume": 1.0, "follow": True, "everywhere": True, "talkback": False, "mic": "", "folder": s.SONGS, "file": ""}
     s.change({"style": "wah", "volume": 0.25, "folder": ' "D:\\Songs" '})
     assert (s.settings["style"], s.settings["volume"], s.settings["folder"]) == ("wah", 0.25, "D:\\Songs")
 
@@ -242,3 +242,32 @@ def test_every_program_gets_the_virtual_microphone_only_while_it_works(tmp_path)
     s, e = start("off")
     e.step()
     assert Audio.now[1] == "REAL"
+
+
+def test_talkback_keeps_the_speakers_on_only_while_it_can_be_heard(tmp_path):
+    class Speakers:
+        state = {"desk": False}
+        ids = lambda self: ["desk"]
+        muted = lambda self, d: self.state[d]
+        set_muted = lambda self, d, on: self.state.update({d: on})
+    s, mine = service.StandIn({"style": "chorus"}), Speakers()
+    mute = service.CaptureMute(tmp_path / "s.json", True, mine)
+    mute.unless = lambda: s.talks_back
+    s.told({"live": True})
+    mute.hold("clip", 9)
+    mute.step()
+    assert mine.state["desk"] and s.settings["talkback"] is False
+    s.settings = s.clean({"talkback": True}, s.settings)  # switched on in the middle of a recording
+    assert mute.step() == 0.25 and not mine.state["desk"]
+    for gone in ({"style": "off"}, {"style": "silence"}):
+        s.settings = s.clean(gone, s.settings)
+        mute.step()
+        assert mine.state["desk"]
+        s.settings = s.clean({"style": "chorus"}, s.settings)
+        mute.step()
+        assert not mine.state["desk"]
+    s.told({"live": False})  # nothing plays: the speakers are quiet as asked
+    mute.step()
+    assert mine.state["desk"]
+    mute.release("clip")
+    assert mute.step() is None and not mine.state["desk"]

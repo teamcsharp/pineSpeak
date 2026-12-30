@@ -67,14 +67,18 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
  player.loop=true;ctx.createMediaElementSource(player).connect(node,0,1);if(!preview)node.connect(ctx.destination,0);node.connect(squash,1);node.connect(delay,1);delay.connect(back).connect(delay);delay.connect(tail).connect(squash);squash.connect(ctx.destination);
  // What goes into the virtual microphone, for the small meter in the bubble.
  const ear=new AnalyserNode(ctx,{fftSize:2048,smoothingTimeConstant:.45,minDecibels:-78,maxDecibels:-24});squash.connect(ear);if(!preview)node.connect(ear,0);
+ // Talkback: the same sound on this computer's own speakers or headphones, never your voice.
+ const aside=preview?null:new MediaStreamAudioDestinationNode(ctx),talk=new Audio();let hush=0;if(aside){squash.connect(aside);talk.srcObject=aside.stream;}
  let stream=null;const plain=n=>n.replace(/\(\d+- /,'(').toLowerCase(),{mics}=await devices(),said=await navigator.mediaDevices.enumerateDevices(),usual=said.find(d=>d.kind==='audioinput'&&d.deviceId==='default');
  // The virtual microphone may be the one Windows gives out. It must never be fed with itself.
  const wanted=set.mic&&(mics.find(m=>m.name===set.mic)||mics.find(m=>plain(m.name)===plain(set.mic)))||(usual&&/steam streaming|cable output|voicemeeter/i.test(usual.label)?mics[0]:null);
  try{stream=await navigator.mediaDevices.getUserMedia({audio:{...(wanted?{deviceId:{exact:wanted.id}}:{}),echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});ctx.createMediaStreamSource(stream).connect(node,0,0);}catch(e){trouble='The microphone could not be opened: '+e.message;}
  node.port.onmessage=e=>{level=e.data.level;raw=e.data.raw;};
  const me={ctx,ear,node,player,stream,url:null,mic:stream?.getAudioTracks()[0]?.label||'',
-  apply(){node.port.postMessage({set});const echo=set.style==='robot';back.gain.value=echo?.38:0;tail.gain.value=echo?.45:0;},
-  async on(want){node.port.postMessage({on:want});if(want&&['songs','file'].includes(set.style)){const mine=me.turn=(me.turn||0)+1,section=long=>{if(set.style==='songs'&&Number.isFinite(long)&&long>30)player.currentTime=Math.random()*(long-25);};
+  apply(){node.port.postMessage({set});const echo=set.style==='robot';back.gain.value=echo?.38:0;tail.gain.value=echo?.45:0;me.talk();},
+  talk(){clearTimeout(hush);if(!aside)return;if(set.talkback&&recording&&!['off','silence'].includes(set.style))void talk.play().catch(()=>{});else if(!talk.paused)hush=setTimeout(()=>talk.pause(),recording?0:900);},
+  get talking(){return !talk.paused;},
+  async on(want){node.port.postMessage({on:want});me.talk();if(want&&['songs','file'].includes(set.style)){const mine=me.turn=(me.turn||0)+1,section=long=>{if(set.style==='songs'&&Number.isFinite(long)&&long>30)player.currentTime=Math.random()*(long-25);};
     // the next song is still on its way: another part of the last one, rather than nothing
     if(!song&&me.url){section(player.duration);void fetchSong();await player.play().catch(()=>{});void report().catch(()=>{});return;}
     if(!song)await fetchSong();if(mine!==me.turn)return;if(song){if(me.url)URL.revokeObjectURL(me.url);player.src=me.url=URL.createObjectURL(song.blob);const long=await new Promise(r=>{player.onloadedmetadata=()=>r(player.duration);player.onerror=()=>r(0);setTimeout(r,3000,0);});
@@ -82,7 +86,7 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
     if(mine!==me.turn||!song)return;section(long);me.title=song.name;await player.play().catch(()=>{});void report().catch(()=>{});if(set.style==='songs'){song=null;void fetchSong();}}}
    else if(!want&&(me.turn=(me.turn||0)+1))setTimeout(()=>{if(!(me===live?recording:trial===me))player.pause();},60);},
   heard(){return !player.paused&&!!me.title;},
-  close(){stream?.getTracks().forEach(t=>t.stop());player.pause();if(me.url)URL.revokeObjectURL(me.url);void ctx.close();}};
+  close(){stream?.getTracks().forEach(t=>t.stop());player.pause();clearTimeout(hush);talk.pause();talk.srcObject=null;if(me.url)URL.revokeObjectURL(me.url);void ctx.close();}};
  stream?.getAudioTracks()[0]?.addEventListener('ended',()=>{if(me===live)setTimeout(rebuild,800);});me.apply();return me;}catch(e){void ctx.close();throw e;}}
 let fetching=null;function fetchSong(){return fetching||=(async()=>{try{const s=await stand.song();if(s){const end=s.name.split('.').pop().toLowerCase();song={name:s.name,blob:new Blob([s.data],{type:{mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',opus:'audio/ogg',m4a:'audio/mp4',flac:'audio/flac'}[end]||''})};}}catch(e){trouble='No song could be read: '+e.message;}finally{fetching=null;}})();}
 async function rebuild(){const mine=++turn;live?.close();live=null;trouble='';if(!set||set.style==='off')return;const {out}=await devices();if(mine!==turn)return;if(!out){trouble='';return;}

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import httpx
+import time
 from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -604,21 +605,51 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.post(base + "/notebook/camera/cut")
     async def camera_cut(request: Request, film: int = Query(gt=0, le=camera.INCOMING), start: float = Query(0, ge=0, le=3600), end: float = Query(0, ge=0, le=3600),
-                         volume: float = Query(1, ge=0, le=2), client=write):
-        """A recording cut to length, as an MP4 under 20 MB. The body is the film's `film` bytes, then a separate sound recording if there is one."""
+                         volume: float = Query(1, ge=0, le=2), crop: str | None = Query(None, max_length=60), drawing: int = Query(0, ge=0, le=20_000_000), client=write):
+        """A recording cut to length, as an MP4 under 20 MB. The body is the film's `film` bytes, then the `drawing` bytes of a PNG
+        laid over the picture, then a separate sound recording if there is one. `crop` is left,top,width,height between 0 and 1."""
+        kept = None
+        if crop:
+            try:
+                kept = tuple(float(n) for n in crop.split(","))
+            except ValueError:
+                kept = ()
+            if len(kept) != 4 or not (0 <= kept[0] < 1 and 0 <= kept[1] < 1 and .001 <= kept[2] <= 1.001 - kept[0] and .001 <= kept[3] <= 1.001 - kept[1]):
+                raise HTTPException(422, "That part is not inside the picture")
         body = bytearray()
         async for part in request.stream():
             body += part
             if len(body) > camera.INCOMING:
                 raise HTTPException(413, "That recording is too large")
-        if len(body) < film:
+        if len(body) < film + drawing:
             raise HTTPException(400, "The recording did not arrive whole. Try again")
         try:
             async with filming:
-                made = await camera.cut(bytes(body[:film]), bytes(body[film:]), start, end, volume)
+                made = await camera.cut(bytes(body[:film]), bytes(body[film + drawing:]), start, end, volume, kept, bytes(body[film:film + drawing]))
         except camera.CameraError as exc:
             raise HTTPException(422, str(exc))
         return Response(made, media_type="video/mp4")
+
+    @app.get(base + "/notebook/spoken")
+    def when_it_began(session: str | None = Query(None, max_length=120), ago: float | None = Query(None, ge=-30, le=86400), client=read):
+        """One recording, by its name or by how many seconds ago it began, and the page its words are on.
+
+        Ages, not times: the clocks of the computers and of the pendant differ."""
+        now = time.time()
+        with store.connection() as db:
+            find = "SELECT session_id,recording_started_at AS began,client_name FROM dictation_traces WHERE recording_started_at IS NOT NULL AND "
+            if session is not None:
+                row = db.execute(find + "session_id=?", (session,)).fetchone()
+            elif ago is not None:
+                row = db.execute(find + "recording_started_at BETWEEN ? AND ? ORDER BY abs(recording_started_at-?) LIMIT 1", (now - ago - 8, now - ago + 8, now - ago)).fetchone()
+            else:
+                raise HTTPException(422, "Say which recording")
+            if row is None:
+                return {"session": None, "ago": None, "page": None, "pc": None}
+            page = db.execute("SELECT coalesce((SELECT host.id FROM prompts host WHERE host.id=p.inline_in AND host.removed_at IS NULL),p.id) FROM prompts p "
+                              "WHERE p.removed_at IS NULL AND p.id IN (SELECT 'recording:'||id FROM recordings WHERE session_id=? UNION SELECT ?) LIMIT 1",
+                              (row["session_id"], "capture:" + row["session_id"])).fetchone()
+        return {"session": row["session_id"], "ago": round(now - row["began"], 3), "page": page[0] if page else None, "pc": row["client_name"]}
 
     @app.get(base + "/notebook/board/shared")
     def board_shared(client=read):

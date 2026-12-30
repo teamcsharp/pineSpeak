@@ -8,6 +8,12 @@ The notebook window has a right-click menu for pages (named notebooks, cut/copy/
 
 Pendant firmware 1.0.5: one press opens the Notebook, and what one and three presses do is chosen in the Notebook. The screen's animations can be replaced with your own GIFs and videos, drawn in characters, and an idle animation plays every 15 minutes. Watch mode (three presses) keeps only what follows a watched word, then scrolls its results over the pendant.
 
+Talkback plays the sound that replaces your voice on this computer too. Words dictated while PineNote's list is in front no longer appear twice.
+
+A screenshot can go with every prompt: the screen the mouse is on is captured as a recording starts and is kept with the words, pasted after them, or left on the clipboard. Pictures and films on a page can be cropped, drawn on and copied from their right-click menu.
+
+The widget's list shows icons without names while an entry runs by, and a click on an entry copies it. The widget's corners are easier to take hold of.
+
 The widget's list goes back to the very first entry as it is scrolled, and icons at its top show only one category, program, product or project.
 
 A robot in the corner of a page writes it, or the selected words, again with the local model after a template of yours. The words as spoken stay, and the clock button switches between the results.

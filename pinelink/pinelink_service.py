@@ -302,6 +302,8 @@ def load_config() -> dict[str, Any]:
                     "mute_while_recording",
                     "mute_microphone",
                     "stand_in",
+                    "screenshot",
+                    "screenshot_then",
                 ):
                     if key in saved and saved[key] not in (None, ""):
                         cfg[key] = saved[key]
@@ -1499,7 +1501,7 @@ class StandIn:
     KINDS = {".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac"}
 
     def __init__(self, saved: Any, launch: Any = None) -> None:
-        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "everywhere": True, "mic": "", "folder": self.SONGS, "file": ""})
+        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "everywhere": True, "talkback": False, "mic": "", "folder": self.SONGS, "file": ""})
         self.real = ""  # the microphone Windows had as its default before the virtual one took that place
         self.launch = launch
         self._change = threading.Condition()
@@ -1519,7 +1521,7 @@ class StandIn:
             new["style"] = asked["style"]
         if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
             new["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
-        for key in ("follow", "everywhere"):
+        for key in ("follow", "everywhere", "talkback"):
             if isinstance(asked.get(key), bool):
                 new[key] = asked[key]
         for key in ("mic", "folder", "file"):
@@ -1580,6 +1582,10 @@ class StandIn:
             self._playing = name
             if self.show:
                 self.show(name)
+
+    @property
+    def talks_back(self) -> bool:
+        return self.settings["talkback"] and self.settings["style"] not in ("off", "silence") and self.status.get("live") is True
 
     @property
     def running(self) -> bool:
@@ -1756,6 +1762,302 @@ class EveryProgram:
             log.warning("The microphone for every program could not be put back: %s", exc)
 
 
+def grab_screen() -> tuple[int, int, int, int, bytes]:
+    """The screen the mouse is on, as (left, top, width, height, rows of blue-green-red-unused)."""
+    w = ctypes.wintypes
+    u32, g32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("all", w.RECT), ("work", w.RECT), ("flags", w.DWORD)]
+
+    _whole_pixels(u32)
+    u32.MonitorFromPoint.argtypes, u32.MonitorFromPoint.restype = [w.POINT, w.DWORD], ctypes.c_void_p
+    u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MonitorInfo)]
+    u32.GetDC.argtypes, u32.GetDC.restype, u32.ReleaseDC.argtypes = [w.HWND], w.HDC, [w.HWND, w.HDC]
+    g32.CreateCompatibleDC.argtypes, g32.CreateCompatibleDC.restype = [w.HDC], w.HDC
+    g32.CreateDIBSection.argtypes = [w.HDC, ctypes.c_void_p, w.UINT, ctypes.POINTER(ctypes.c_void_p), w.HANDLE, w.DWORD]
+    g32.CreateDIBSection.restype = w.HBITMAP
+    g32.SelectObject.argtypes, g32.SelectObject.restype = [w.HDC, w.HGDIOBJ], w.HGDIOBJ
+    g32.DeleteObject.argtypes, g32.DeleteDC.argtypes = [w.HGDIOBJ], [w.HDC]
+    g32.BitBlt.argtypes = [w.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.HDC, ctypes.c_int, ctypes.c_int, w.DWORD]
+    at, info = w.POINT(), MonitorInfo(size=ctypes.sizeof(MonitorInfo))
+    u32.GetCursorPos(ctypes.byref(at))
+    if not u32.GetMonitorInfoW(u32.MonitorFromPoint(at, 2), ctypes.byref(info)):
+        raise OSError("no screen")
+    r = info.all
+    wide, high = r.right - r.left, r.bottom - r.top
+    head = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, wide, -high, 1, 32, 0, 0, 0, 0, 0, 0), 40)
+    screen, bits = u32.GetDC(None), ctypes.c_void_p()
+    memory = g32.CreateCompatibleDC(screen)
+    bitmap = g32.CreateDIBSection(screen, head, 0, ctypes.byref(bits), None, 0)
+    try:
+        if not bitmap:
+            raise OSError("no room for the picture")
+        before = g32.SelectObject(memory, bitmap)
+        done = g32.BitBlt(memory, 0, 0, wide, high, screen, r.left, r.top, 0x40CC0020)  # with see-through windows
+        ctypes.WinDLL("gdi32").GdiFlush()
+        raw = ctypes.string_at(bits, wide * high * 4) if done else b""
+        g32.SelectObject(memory, before)
+    finally:
+        if bitmap:
+            g32.DeleteObject(bitmap)
+        g32.DeleteDC(memory)
+        u32.ReleaseDC(None, screen)
+    if not raw:
+        raise OSError("the screen could not be read")
+    return r.left, r.top, wide, high, raw
+
+
+def _whole_pixels(u32: Any) -> None:
+    """This thread counts in real pixels, whatever size Windows draws things at."""
+    try:
+        u32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except AttributeError:
+        pass
+
+
+def screen_png(wide: int, high: int, raw: bytes) -> bytes:
+    rgb = bytearray(wide * high * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = raw[2::4], raw[1::4], raw[0::4]
+    row = wide * 3
+    lines = b"".join(b"\0" + rgb[y * row:(y + 1) * row] for y in range(high))
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0))
+            + part(b"IDAT", zlib.compress(lines, 4)) + part(b"IEND", b""))
+
+
+def png_as_dib(png: bytes) -> bytes:
+    """A picture made by screen_png, the way Windows keeps pictures on the clipboard."""
+    wide, high = struct.unpack(">II", png[16:24])
+    size = struct.unpack(">I", png[33:37])[0]
+    lines, row = zlib.decompress(png[41:41 + size]), wide * 3 + 1
+    pad, out = b"\0" * (-wide * 3 % 4), []
+    for y in range(high - 1, -1, -1):
+        rgb = lines[y * row + 1:(y + 1) * row]
+        bgr = bytearray(rgb)
+        bgr[0::3], bgr[2::3] = rgb[2::3], rgb[0::3]
+        out += (bytes(bgr), pad)
+    body = b"".join(out)
+    return struct.pack("<IiiHHIIiiII", 40, wide, high, 1, 24, 0, len(body), 0, 0, 0, 0) + body
+
+
+def flash_screen(left: int, top: int, wide: int, high: int) -> None:
+    """One short white flash. It takes neither the keyboard nor the mouse."""
+    w, u32 = ctypes.wintypes, ctypes.WinDLL("user32")
+    _whole_pixels(u32)
+    u32.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, *[ctypes.c_int] * 4, w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID]
+    u32.CreateWindowExW.restype = w.HWND
+    u32.SetLayeredWindowAttributes.argtypes = [w.HWND, w.DWORD, w.BYTE, w.DWORD]
+    u32.ShowWindow.argtypes, u32.DestroyWindow.argtypes, u32.UpdateWindow.argtypes = [w.HWND, ctypes.c_int], [w.HWND], [w.HWND]
+    # See-through to the mouse, above the rest, never the active window, a plain white rectangle.
+    window = u32.CreateWindowExW(0x080800A8, "Static", "", 0x80000006, left, top, wide, high, None, None, None, None)
+    if not window:
+        return
+    try:
+        message = w.MSG()
+        for step in range(9):
+            u32.SetLayeredWindowAttributes(window, 0, 150 - step * 18, 2)
+            if not step:
+                u32.ShowWindow(window, 4)
+                u32.UpdateWindow(window)
+            while u32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                u32.DispatchMessageW(ctypes.byref(message))
+            time.sleep(0.018)
+    finally:
+        u32.DestroyWindow(window)
+
+
+def picture_to_clipboard(png: bytes) -> bool:
+    w, u32, k32 = ctypes.wintypes, ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    u32.OpenClipboard.argtypes = [w.HWND]
+    u32.SetClipboardData.argtypes, u32.SetClipboardData.restype = [w.UINT, w.HANDLE], w.HANDLE
+    u32.RegisterClipboardFormatW.argtypes, u32.RegisterClipboardFormatW.restype = [w.LPCWSTR], w.UINT
+    k32.GlobalAlloc.argtypes, k32.GlobalAlloc.restype = [w.UINT, ctypes.c_size_t], w.HGLOBAL
+    k32.GlobalLock.argtypes, k32.GlobalLock.restype = [w.HGLOBAL], ctypes.c_void_p
+    k32.GlobalUnlock.argtypes, k32.GlobalFree.argtypes = [w.HGLOBAL], [w.HGLOBAL]
+    forms = [(8, png_as_dib(png)), (u32.RegisterClipboardFormatW("PNG"), png)]
+    for _ in range(15):
+        if u32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return False
+    try:
+        u32.EmptyClipboard()
+        put = 0
+        for form, data in forms:
+            memory = k32.GlobalAlloc(2, len(data))
+            place = k32.GlobalLock(memory) if memory else None
+            if not place:
+                continue
+            ctypes.memmove(place, data, len(data))
+            k32.GlobalUnlock(memory)
+            if u32.SetClipboardData(form, memory):
+                put += 1
+            else:
+                k32.GlobalFree(memory)
+        return put > 0
+    finally:
+        u32.CloseClipboard()
+
+
+def press_paste(window: int) -> bool:
+    """Ctrl+V once, and only into the window the words went into, with no key held down."""
+    u32 = ctypes.WinDLL("user32")
+    u32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+    u32.GetAsyncKeyState.restype = ctypes.c_short
+    until = time.monotonic() + 2.0
+    while any(u32.GetAsyncKeyState(k) < 0 for k in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.03)
+    if not window or int(u32.GetForegroundWindow() or 0) != window:
+        return False
+    for key, up in ((0x11, 0), (0x56, 0), (0x56, 2), (0x11, 2)):
+        u32.keybd_event(key, 0, up, 0)
+    return True
+
+
+class Shot:
+    def __init__(self, source: str) -> None:
+        self.source, self.at = source, time.time()
+        self.name = "Screenshot " + time.strftime("%Y-%m-%d %H.%M.%S") + ".png"
+        self.png = b""
+        self.ready, self.ended, self.delivered = threading.Event(), threading.Event(), threading.Event()
+
+
+class Snapshots:
+    """A picture of the screen for each thing said: taken as the recording starts, kept with its words.
+
+    A picture finds its words by when the recording began, as Spark counted it.
+    One whose recording had no words is forgotten, and never leaves this PC."""
+
+    THEN = ("keep", "paste", "copy", "draw")
+    NEAR = 8.0  # seconds between Spark's start of a recording and this PC hearing of it
+    PATIENCE = 600.0
+
+    def __init__(self, on: bool, then: Any, ask: Any, upload: Any, show: Any, allowed: Any = lambda source: True) -> None:
+        self.on, self.then = on, then if then in self.THEN else "paste"
+        self.ask, self.upload, self.show, self.allowed = ask, upload, show, allowed
+        self.grab, self.flash, self.clip, self.paste = grab_screen, flash_screen, picture_to_clipboard, press_paste
+        self.pause, self.settle = 1.5, 0.6
+        self._holds: dict[str, float] = {}
+        self._shots: list[Shot] = []
+        self._lock = threading.Lock()
+
+    def hold(self, source: str, seconds: float) -> None:
+        with self._lock:
+            now = time.monotonic()
+            running = any(until > now for until in self._holds.values())  # two programs may tell of the same recording
+            self._holds[source] = now + seconds
+            if running or not self.on or not self.allowed(source):
+                return
+            shot = Shot(source)
+            self._shots = self._shots[-3:] + [shot]
+        threading.Thread(target=self._take, args=(shot,), name="pinelink-screenshot", daemon=True).start()
+
+    def release(self, source: str) -> None:
+        with self._lock:
+            self._holds.pop(source, None)
+
+    def _recording(self) -> bool:
+        with self._lock:
+            return any(until > time.monotonic() for until in self._holds.values())
+
+    def _take(self, shot: Shot) -> None:
+        try:
+            left, top, wide, high, raw = self.grab()
+        except Exception as exc:
+            log.warning("No screenshot: %s", exc)
+            self._forget(shot)
+            shot.ready.set()
+            return
+        threading.Thread(target=self.flash, args=(left, top, wide, high), daemon=True).start()
+        shot.png = screen_png(wide, high, raw)
+        del raw
+        shot.ready.set()
+        try:
+            self._attach(shot)
+        except Exception as exc:
+            log.warning("The screenshot was not kept: %s", exc)
+        finally:
+            self._forget(shot)
+
+    def _forget(self, shot: Shot) -> None:
+        with self._lock:
+            if shot in self._shots:
+                self._shots.remove(shot)
+
+    def _attach(self, shot: Shot) -> None:
+        while self._recording() and shot is self._shots[-1]:
+            time.sleep(self.pause / 5)
+        until, found = time.monotonic() + self.PATIENCE, None
+        while time.monotonic() < until:
+            got = self.ask({"ago": round(time.time() - shot.at, 2)})
+            if got.get("page"):
+                found = found or time.monotonic()
+                pc = str(got.get("pc") or "")
+                if "@" in pc and pc.split("@")[-1].lower() != socket.gethostname().lower():
+                    return  # the words went to another computer, which has its own picture
+                # Where the words went is told a moment after they are kept.
+                if pc or shot.delivered.is_set() or time.monotonic() - found > 5 * self.pause:
+                    made = self.upload(shot.name, got["page"], shot.png)
+                    if made and self.then == "draw":
+                        shot.delivered.wait(3 * self.pause)
+                        time.sleep(self.settle)
+                        self.show(got["page"], made)
+                    return
+            time.sleep(self.pause)
+
+    def delivered(self, session: str, mode: str, window: int) -> str:
+        """The words of a recording are where they belong. Says what was done with its picture."""
+        with self._lock:
+            waiting = [s for s in self._shots if not s.delivered.is_set()]
+        if not waiting or not session:
+            return "none"
+        came, ago = time.monotonic(), self.ask({"session": session}).get("ago")
+        if not isinstance(ago, (int, float)):
+            return "none"
+        shot = min(waiting, key=lambda s: abs(time.time() - s.at - ago))
+        if abs(time.time() - shot.at - ago) > self.NEAR:
+            return "none"
+        done = "kept"
+        try:
+            # Words that found no text field are on the clipboard themselves and stay there.
+            if self.then in ("paste", "copy") and "inserted" in mode and shot.ready.wait(5) and shot.png:
+                # The program reads the words from the clipboard first.
+                time.sleep(max(0.0, self.settle - (time.monotonic() - came)))
+                if self.then == "copy":
+                    done = "copied" if self.clip(shot.png) else "kept"
+                elif window and self.front() == window and self.clip(shot.png):
+                    done = "pasted" if self.paste(window) else "copied"
+        finally:
+            shot.delivered.set()
+        return done
+
+    @staticmethod
+    def front() -> int:
+        u32 = ctypes.WinDLL("user32")
+        u32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+        return int(u32.GetForegroundWindow() or 0)
+
+
+class Together:
+    """Several that follow the same recordings."""
+
+    def __init__(self, *all: Any) -> None:
+        self.all = all
+
+    def hold(self, source: str, seconds: float) -> None:
+        for one in self.all:
+            one.hold(source, seconds)
+
+    def release(self, source: str) -> None:
+        for one in self.all:
+            one.release(source)
+
+
 class CaptureMute:
     """Mutes this PC's speakers, or its microphones, while something is being recorded.
 
@@ -1773,6 +2075,7 @@ class CaptureMute:
         self._wake = threading.Condition()
         self._changed = False  # a signal sent while the worker is busy is not lost
         self._closing = False
+        self.unless: Any = lambda: False  # true while a recording is to leave the sound on
         self._seen: set[str] = set()
         self._ours: set[str] = set()
         try:
@@ -1819,7 +2122,8 @@ class CaptureMute:
         with self._wake:
             now = time.monotonic()
             self._holds = {k: v for k, v in self._holds.items() if v > now}
-            wanted = bool(self.enabled and self._holds and not self._closing)
+            held = bool(self.enabled and self._holds and not self._closing)
+        wanted = held and not self.unless()
         if wanted:
             problem = None
             for device in self._speakers.ids():
@@ -1845,7 +2149,7 @@ class CaptureMute:
                 continue  # unplugged: try again until it is back
             self._ours.discard(device)
         self._remember()
-        return 3.0 if self._ours else None
+        return 0.25 if held else 3.0 if self._ours else None
 
     def run(self) -> None:
         failures = 0
@@ -2189,11 +2493,19 @@ class PineLinkService:
         if self.win32.is_win:
             self.stand_in.opened = natural_sound
         self._next_font: dict[str, str] | None = None
+        self._nabu_here = False
+        self.snapshots = Snapshots(
+            config.get("screenshot") is True and self.win32.is_win, config.get("screenshot_then"),
+            self._spoken, self._keep_screenshot, self._draw_on_screenshot,
+            # A question to Nabu is not a prompt, and a dictation is for one computer.
+            lambda source: source != "nabu" or self.nabu_mode == "dictation" and self._nabu_here)
         self.every_program = EveryProgram(self.stand_in, pinelink_data_dir() / "microphone-before.json")
         self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
-                                    kind=lambda: StandInMicrophones(self.stand_in), partner=self.stand_in)
+                                    kind=lambda: StandInMicrophones(self.stand_in), partner=Together(self.stand_in, self.snapshots))
         self.capture_mute = CaptureMute(
             pinelink_data_dir() / "speakers-muted.json", config.get("mute_while_recording") is True, partner=self.mic_mute)
+        # Talkback is heard on the very speakers that would go quiet.
+        self.capture_mute.unless = lambda: self.stand_in.talks_back
         self._mute_thread: threading.Thread | None = None
         self._every_thread: threading.Thread | None = None
 
@@ -2618,11 +2930,48 @@ class PineLinkService:
         if isinstance(body.get("microphone"), bool):
             save_config_values({"mute_microphone": body["microphone"]})
             self.mic_mute.set_enabled(body["microphone"])
+        if isinstance(body.get("screenshot"), bool):
+            save_config_values({"screenshot": body["screenshot"]})
+            self.snapshots.on = body["screenshot"] and self.win32.is_win
+        if body.get("screenshot_then") in Snapshots.THEN:
+            save_config_values({"screenshot": True, "screenshot_then": body["screenshot_then"]})
+            self.snapshots.then, self.snapshots.on = body["screenshot_then"], self.win32.is_win
+        if isinstance(body.get("talkback"), bool):
+            self.stand_in.change({"talkback": body["talkback"]})
+            save_config_values({"stand_in": self.stand_in.settings})
         if body.get("recording") is True:
             self.capture_mute.hold("pinebox", 6.0)  # Pine Box repeats this every 2 s
         elif body.get("recording") is False:
             self.capture_mute.release("pinebox")
-        return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled, "supported": self.win32.is_win}
+        return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled,
+                "screenshot": self.snapshots.on, "screenshot_then": self.snapshots.then,
+                "talkback": self.stand_in.settings["talkback"], "supported": self.win32.is_win}
+
+    def _spoken(self, asked: dict[str, Any]) -> dict[str, Any]:
+        """When a recording began and which page its words are on: by its name, or by how long ago it began."""
+        st, got = self.spark.get("/notebook/spoken?" + urllib.parse.urlencode(asked), timeout=6.0)
+        return got if st == 200 and isinstance(got, dict) else {}
+
+    def _keep_screenshot(self, name: str, page: str, png: bytes) -> str | None:
+        st, raw, _ = self.spark.fetch("POST", "/notebook/board?" + urllib.parse.urlencode({"name": name, "page": page}), png, timeout=60.0)
+        if st != 200:
+            raise OSError(f"Spark answered {st}")
+        return next((f["id"] for f in json.loads(raw).get("files") or [] if f.get("name") == name), None)
+
+    def _draw_on_screenshot(self, page: str, file: str) -> None:
+        self.notebook_goto, self.notebook_draw = page, file
+        self.events.publish("notebook.open", {"source": "screenshot"})
+
+    def words_delivered(self, session: Any, mode: Any, window: Any) -> None:
+        """Words were just put somewhere on this PC: their screenshot follows."""
+        def follow() -> None:
+            try:
+                done = self.snapshots.delivered(str(session or ""), str(mode or ""), int(window or 0))
+                if done != "none":
+                    log.info("Screenshot %s", done)
+            except Exception as exc:
+                log.warning("The screenshot could not follow the words: %s", exc)
+        threading.Thread(target=follow, name="pinelink-screenshot-after", daemon=True).start()
 
     def start_background_workers(self) -> None:
         if self.win32.is_win:
@@ -2864,6 +3213,7 @@ class PineLinkService:
                     self._stop.wait(1.0)
                     continue
 
+                self._nabu_here = bool(res.get("active_pc"))
                 new_mode = str(res.get("nabu_mode") or "assistant")
                 first_poll = self._nabu_activity_seq is None
                 if new_mode != self.nabu_mode:
@@ -2951,6 +3301,7 @@ class PineLinkService:
                     )
                     delivered_srv = time.time() + offset
                     sid = str(item.get("session_id") or cid)
+                    self.words_delivered(sid, delivery, fg.get("hwnd"))
                     if sid:
                         self.spark.post(
                             "/profiler/delivery",
@@ -3314,6 +3665,7 @@ class PineLinkService:
                         delivered_srv = time.time() + offset
                         sid = str(payload.get("session_id") or "")
                         if sid:
+                            self.words_delivered(sid, delivery, fg.get("hwnd"))
                             self.spark.post("/profiler/delivery", {
                                 "session_id": sid,
                                 "client_received_at": recv_srv,
@@ -3552,6 +3904,7 @@ class PineLinkService:
                                 self.win32.set_clipboard(text)
                             delivered_srv = time.time() + offset
                             if seg_id:
+                                self.words_delivered(seg_id, delivery, fg.get("hwnd"))
                                 self.spark.post("/profiler/delivery", {
                                     "session_id": seg_id,
                                     "client_received_at": recv_srv,
@@ -3703,11 +4056,11 @@ def make_handler(service: PineLinkService):
                     return
                 if sub == "/local/goto":  # an entry to show, left by the tray for the window
                     if method == "POST":
-                        service.notebook_goto = self._read_json().get("id")
-                    going = getattr(service, "notebook_goto", None)
+                        service.notebook_goto, service.notebook_draw = self._read_json().get("id"), None
+                    going = {"id": getattr(service, "notebook_goto", None), "draw": getattr(service, "notebook_draw", None)}
                     if method == "GET":
-                        service.notebook_goto = None
-                    self._send_raw(200, json.dumps({"id": going}).encode("utf-8"))
+                        service.notebook_goto = service.notebook_draw = None
+                    self._send_raw(200, json.dumps(going).encode("utf-8"))
                     return
                 if sub == "/local/settings":  # the window's own settings, for when it gets a browser profile of its own
                     kept = pinelink_data_dir() / "notebook-settings.json"
@@ -3733,13 +4086,13 @@ def make_handler(service: PineLinkService):
                 if sub == "/local/open" and method == "POST":  # clicking the title of Clipboard History
                     page = self._read_json().get("id")
                     if isinstance(page, str) and re.fullmatch(r"[a-z]+:[A-Za-z0-9_-]{1,90}", page):
-                        service.notebook_goto = page
+                        service.notebook_goto, service.notebook_draw = page, None
                     service.events.publish("notebook.open", {"source": "history"})
                     self._send_raw(200, b'{"ok":true}')
                     return
                 if sub == "/local/mute":  # what goes quiet on this PC while the pendant or Nabu records; the same switches as in the bubble
                     asked = self._read_json() if method == "POST" else {}
-                    answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone") if k in asked})
+                    answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "talkback") if k in asked})
                     self._send_raw(200, json.dumps(answer).encode("utf-8"))
                     return
                 if sub == "/local/widgets" and method == "GET":  # other small windows on the desktop, for making PineSpeak's as large
@@ -4164,6 +4517,8 @@ def make_handler(service: PineLinkService):
                     target_sub = sub + ("?" + parsed.query if parsed.query else "")
                     timeout = 40.0 if sub.startswith("/live-link/") else 10.0
                     if sub == "/profiler/delivery":
+                        if body.get("client_name"):
+                            service.words_delivered(body.get("session_id"), body.get("delivery_mode"), service.win32.foreground_info().get("hwnd"))
                         service.name_window(body)
                     st, data = service.spark.post(target_sub, body, timeout=timeout)
                     self._send_json(data, st)

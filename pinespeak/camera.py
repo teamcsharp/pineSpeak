@@ -53,8 +53,9 @@ async def _length(path, reader):
         return max((float(t.strip(",")) for t in times if t.strip(",") not in ("", "N/A")), default=0.0), kinds
 
 
-async def cut(film, sound=b"", start=0.0, end=0.0, volume=1.0):
-    """One MP4 out of a recording. `sound` is a separate recording that ended together with the film. end 0: to its end; volume 0: silent."""
+async def cut(film, sound=b"", start=0.0, end=0.0, volume=1.0, crop=None, drawing=b""):
+    """One MP4 out of a recording. `crop` is the part of the picture to keep, as (left, top, width, height) between 0 and 1,
+    and `drawing` a PNG laid over that part. `sound` is a separate recording that ended together with the film. end 0: to its end; volume 0: silent."""
     with tempfile.TemporaryDirectory() as folder:
         source, voice, out = Path(folder) / "film", Path(folder) / "sound", Path(folder) / "out.mp4"
         source.write_bytes(film)
@@ -76,11 +77,26 @@ async def cut(film, sound=b"", start=0.0, end=0.0, volume=1.0):
             skip = start - ahead
             given += ["-protocol_whitelist", "file", *(["-ss", f"{skip:.3f}"] if skip >= 0 else ["-itsoffset", f"{-skip:.3f}"]), "-f", sounds, "-i", voice]
             heard = "1:a:0"
-        loud = ["-map", heard, "-c:a", "aac", "-b:a", SOUND, "-ar", 48000, "-ac", 2, "-af", f"volume={volume:.2f},aresample=async=1:first_pts=0"] if heard and volume else ["-an"]
+        shape = "scale=w='min(1920,iw)':h=-2:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"
+        if crop:
+            x, y, w, h = crop
+            shape = f"crop=w=max(2\\,trunc(iw*{w:.6f}/2)*2):h=max(2\\,trunc(ih*{h:.6f}/2)*2):x=iw*{x:.6f}:y=ih*{y:.6f}," + shape
+        picture = f"[0:v:0]{shape}[out]"
+        if drawing:
+            if not drawing.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise CameraError("The drawing could not be read")
+            over = Path(folder) / "drawing"
+            over.write_bytes(drawing)
+            place = given.count("-i")
+            given += ["-protocol_whitelist", "file", "-f", "png_pipe", "-i", over]
+            picture = f"[0:v:0]{shape}[film];[{place}:v]loop=-1:1,setpts=N/15/TB[still];[still][film]scale2ref=w=iw:h=ih[over][under];[under][over]overlay=shortest=1,format=yuv420p[out]"
+        loud = ["-map", "[loud]", "-c:a", "aac", "-b:a", SOUND, "-ar", 48000, "-ac", 2] if heard and volume else ["-an"]
+        if heard and volume:
+            picture += f";[{heard}]volume={volume:.2f},aresample=async=1:first_pts=0[loud]"
         most = min(5_000_000, int((LARGEST * .94 * 8 - SOUND * seconds) / seconds))
         for rate in (most, most * .7, most * .45):
-            await _run("ffmpeg", "-nostdin", "-loglevel", "error", "-y", *given, "-t", f"{seconds:.3f}", "-map", "0:v:0", *loud,
-                       "-vf", "scale=w='min(1920,iw)':h=-2:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", "-fpsmax", 60, "-c:v", "libx264", "-preset", "veryfast", "-crf", 22,
+            await _run("ffmpeg", "-nostdin", "-loglevel", "error", "-y", *given, "-t", f"{seconds:.3f}", "-filter_complex", picture, "-map", "[out]", *loud,
+                       "-fpsmax", 60, "-c:v", "libx264", "-preset", "veryfast", "-crf", 22,
                        "-maxrate", int(rate), "-bufsize", int(rate * 1.5), "-threads", 6, "-movflags", "+faststart", "-map_metadata", -1, out)
             if out.stat().st_size < LARGEST:
                 return out.read_bytes()
