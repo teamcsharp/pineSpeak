@@ -1,6 +1,11 @@
 'use strict';
 const {contextBridge, ipcRenderer} = require('electron');
-contextBridge.exposeInMainWorld('orb', {
+// For the hidden page that feeds the virtual microphone.
+if (location.pathname.endsWith('/pinespeak-voice.html')) contextBridge.exposeInMainWorld('stand', {
+  on: (what, told) => { if (what === 'voice') ipcRenderer.on(what, (e, data) => told(data)); },
+  song: () => ipcRenderer.invoke('stand:song'), status: s => ipcRenderer.send('stand:status', s), ready: () => ipcRenderer.send('stand:ready')
+});
+else contextBridge.exposeInMainWorld('orb', {
   over: on => ipcRenderer.send('orb:over', on === true),
   press: kind => ipcRenderer.send('orb:press', String(kind)),
   menu: () => ipcRenderer.send('orb:menu'),

@@ -1674,7 +1674,7 @@ function createWidget(options){
 // PineLink runs from its own folder, so Pine Box carries new versions to it.
 // Paths are relative to Pine Box's desktop folder; the installed copy is flat.
 const PINELINK_FILES=Object.freeze(['pinelink/pinelink_service.py','pinelink/pinelink_cli.py','pinelink/pinelink.cmd','pinelink/local_ble.py',
-  'pinelink/library_backup.py','pinelink/profiler.html','pinelink/PineLinkTray.cs','pinelink/install-pinelink.ps1','pinelink/pinespeak-window.cjs','pinelink/pinespeak-window-preload.cjs','pinelink/pinespeak-widget-preload.cjs','pinelink/pinespeak-widget.html',
+  'pinelink/library_backup.py','pinelink/profiler.html','pinelink/PineLinkTray.cs','pinelink/install-pinelink.ps1','pinelink/pinespeak-window.cjs','pinelink/pinespeak-window-preload.cjs','pinelink/pinespeak-widget-preload.cjs','pinelink/pinespeak-widget.html','pinelink/pinespeak-voice.html',
   'pinespeak-local-asr.py','pinespeak-live-input.cs']);
 const PINELINK_NEEDED=Object.freeze(['pinelink/pinelink_service.py','pinelink/install-pinelink.ps1','pinespeak-local-asr.py','pinespeak-live-input.cs']);
 class PineLinkUpdater{

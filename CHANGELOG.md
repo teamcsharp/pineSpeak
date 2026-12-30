@@ -8,6 +8,8 @@ The notebook window has a right-click menu for pages (named notebooks, cut/copy/
 
 Pendant firmware 1.0.5: one press opens the Notebook, and what one and three presses do is chosen in the Notebook. The screen's animations can be replaced with your own GIFs and videos, drawn in characters, and an idle animation plays every 15 minutes. Watch mode (three presses) keeps only what follows a watched word, then scrolls its results over the pendant.
 
+While the pendant or Nabu records, people in a call can hear something else instead of you: a trombone or purr that follows your voice, a broken robot, a melody, or parts of your songs. It goes through a virtual microphone.
+
 PineCam is shown as a live picture instead of single pictures, PineLink reuses its connections to Spark, and every microphone of a computer can be muted while the pendant or Nabu records.
 
 The camera beside the cursor records PineCam, a webcam or the screen, cuts it to length and puts it in the page as an MP4 under 20 MB. Words dictated into a page, or into the casual speak document, are no longer separate entries in the list.

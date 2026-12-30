@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline' data:;media-src blob:">
+<title>PineSpeak voice</title>
+<script>
+'use strict';
+// What others hear on the virtual microphone: the real one as it is, and while the pendant or Nabu records, something else.
+const DSP=`
+const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;
+class Voice extends AudioWorkletProcessor{
+ constructor(){super();this.set={style:'wah',volume:.5,follow:true};this.on=false;this.mix=0;this.env=0;this.slow=0;this.peak=.05;this.ph=0;this.lp=0;this.bp=0;this.lfo=0;this.wob=0;this.f=150;this.want=150;
+  this.mono=new Float32Array(1024);this.mn=0;this.dec=0;this.dc=0;this.grain=Math.round(sampleRate*.11);this.a=new Float32Array(this.grain);this.b=new Float32Array(this.grain);this.g=0;this.hold=0;this.hn=0;this.ring=0;this.st=0;
+  this.notes=[];this.next=0;this.step=4;this.seen=0;this.count=0;this.port.onmessage=e=>{const d=e.data;if(d.set)this.set=d.set;if('on' in d)this.on=d.on;};}
+ pitch(){const x=this.mono,n=1024,sr=sampleRate/4;let e=0;for(let i=0;i<n;i++)e+=x[i]*x[i];if(e/n<1e-6)return;let best=0,at=0;const lo=Math.floor(sr/340),hi=Math.floor(sr/75);
+  for(let l=lo;l<=hi;l++){let s=0;for(let i=0;i<n-hi;i+=2)s+=x[i]*x[i+l];if(s>best){best=s;at=l;}}
+  if(at&&best>e*.16)this.want=clamp(sr/at,85,320);}
+ melody(){const T=sampleRate;if(this.next--<=0){this.next=Math.round(T*(Math.random()<.25?.84:.42));const scale=[0,2,4,7,9,12,14,16,19];this.step=clamp(this.step+Math.round(Math.random()*4-2),0,8);if(this.notes.length>7)this.notes.shift();this.notes.push({f:261.63*Math.pow(2,scale[this.step]/12),p:0,a:1});}
+  let y=0;for(const n of this.notes){n.p+=n.f/T;y+=(Math.sin(TAU*n.p)+.28*Math.sin(TAU*2*n.p)*n.a+.1*Math.sin(TAU*4.01*n.p)*n.a*n.a)*n.a;n.a*=1-1.9/T;}return y*.2;}
+ process(ins,outs){const m=ins[0]?.[0],song=ins[1],dry=outs[0][0],wet=outs[1][0],n=dry.length,T=sampleRate,s=this.set,fade=1/(T*.012);
+  for(let i=0;i<n;i++){const x=m?m[i]:0;
+   // how loud, against how loud this voice usually is
+   const abs=Math.abs(x);this.env+=(abs-this.env)*(abs>this.env?.02:.0006);this.slow+=(abs-this.slow)*(abs>this.slow?.004:.00012);this.peak=Math.max(.02,this.peak*(1-.02/T),this.env);
+   const quiet=this.env<.0025,lvl=quiet?0:clamp(this.env/this.peak*1.5,0,1);
+   this.dc+=x;if(++this.dec===4){this.mono[this.mn++]=this.dc/4;this.dc=0;this.dec=0;if(this.mn===1024){this.pitch();this.mn=0;}}
+   const goal=this.on?1:0;this.mix+=clamp(goal-this.mix,-fade,fade);
+   dry[i]=x*(1-this.mix);let y=0;
+   if(this.mix>0){
+    if(s.style==='wah'||s.style==='brr'){const semi=Math.round(12*Math.log2(this.want/55)),f=55*Math.pow(2,semi/12);this.f+=(f-this.f)*.0012;this.wob+=5.2/T;const hz=this.f*(1+.012*Math.sin(TAU*this.wob));this.ph+=hz/T;if(this.ph>=1)this.ph-=1;
+     const saw=2*this.ph-1,sq=this.ph<.32?1:-.47,open=s.style==='wah'?Math.pow(lvl,1.4):.35+.25*lvl,cut=clamp(260+1750*open,200,6000),k=2*Math.sin(Math.PI*cut/T);
+     this.lp+=k*this.bp;const hp=saw*.6+sq*.4-this.lp-.22*this.bp;this.bp+=k*hp;y=(this.bp*.8+this.lp*.35)*lvl;
+     if(s.style==='brr'){this.lfo+=23/T;const r=.5+.5*Math.sin(TAU*this.lfo);y*=r*r*1.8;}y=Math.tanh(y*1.3)*.75;}
+    else if(s.style==='robot'){// every tenth of a second backwards: a voice, but no words
+     const G=this.grain;this.a[this.g]=x;const back=this.b[G-1-this.g],win=Math.min(1,this.g/220,(G-1-this.g)/220);if(++this.g===G){[this.a,this.b]=[this.b,this.a];this.g=0;}
+     this.ring+=58/T;this.st+=7.5/T;if(++this.hn>=5){this.hn=0;this.hold=Math.round(back*win*(.35+.65*Math.sin(TAU*this.ring))*40)/40;}const gate=(this.st%1)<.68?1:0;this.lfo+=(gate-this.lfo)*.01;y=Math.tanh(this.hold/Math.max(.04,this.peak)*1.1)*this.lfo;}
+    else if(s.style==='melody')y=this.melody()*(s.follow?.25+.75*lvl:1);
+    else if(s.style==='songs'||s.style==='file'){const c=song?.length?(song[0][i]+(song[1]?song[1][i]:song[0][i]))/2:0,l=quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.2,0,1);this.seen+=((.12+.88*l)-this.seen)*.0009;y=c*(s.follow?this.seen:1);}
+   }
+   wet[i]=y*this.mix*s.volume;}
+  if(++this.count%60===0)this.port.postMessage({level:this.env/this.peak,raw:this.env});
+  return true;}}
+registerProcessor('voice',Voice);`;
+const module_='data:text/javascript;charset=utf-8,'+encodeURIComponent(DSP);
+const VIRTUAL=/steam streaming microphone|cable input|voicemeeter (aux )?input|virtual audio cable|line 1 \(virtual/i;
+let set=null,live=null,trial=null,recording=false,song=null,level=0,raw=0,trouble='',turn=0;
+const devices=async()=>{const all=await navigator.mediaDevices.enumerateDevices();return {mics:all.filter(d=>d.kind==='audioinput'&&!['default','communications'].includes(d.deviceId)&&!/steam streaming|cable output/i.test(d.label)).map(d=>({id:d.deviceId,name:d.label})),
+ out:all.find(d=>d.kind==='audiooutput'&&!['default','communications'].includes(d.deviceId)&&VIRTUAL.test(d.label))};};
+async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'interactive',sampleRate:48000});
+ try{if(sink)await ctx.setSinkId(sink);await ctx.audioWorklet.addModule(module_);
+ const node=new AudioWorkletNode(ctx,'voice',{numberOfInputs:2,numberOfOutputs:2,outputChannelCount:[1,1]}),squash=new DynamicsCompressorNode(ctx,{threshold:-9,ratio:12,attack:.003,release:.15}),delay=new DelayNode(ctx,{delayTime:.19,maxDelayTime:1}),back=new GainNode(ctx,{gain:0}),tail=new GainNode(ctx,{gain:0}),player=new Audio();
+ player.loop=true;ctx.createMediaElementSource(player).connect(node,0,1);if(!preview)node.connect(ctx.destination,0);node.connect(squash,1);node.connect(delay,1);delay.connect(back).connect(delay);delay.connect(tail).connect(squash);squash.connect(ctx.destination);
+ let stream=null;const wanted=set.mic&&(await devices()).mics.find(m=>m.name===set.mic);
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:{...(wanted?{deviceId:{exact:wanted.id}}:{}),echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});ctx.createMediaStreamSource(stream).connect(node,0,0);}catch(e){trouble='The microphone could not be opened: '+e.message;}
+ node.port.onmessage=e=>{level=e.data.level;raw=e.data.raw;};
+ const me={ctx,node,player,stream,url:null,mic:stream?.getAudioTracks()[0]?.label||'',
+  apply(){node.port.postMessage({set});const echo=set.style==='robot';back.gain.value=echo?.38:0;tail.gain.value=echo?.45:0;},
+  async on(want){node.port.postMessage({on:want});if(want&&['songs','file'].includes(set.style)){const mine=me.turn=(me.turn||0)+1,section=long=>{if(set.style==='songs'&&Number.isFinite(long)&&long>30)player.currentTime=Math.random()*(long-25);};
+    // the next song is still on its way: another part of the last one, rather than nothing
+    if(!song&&me.url){section(player.duration);void fetchSong();await player.play().catch(()=>{});return;}
+    if(!song)await fetchSong();if(mine!==me.turn)return;if(song){if(me.url)URL.revokeObjectURL(me.url);player.src=me.url=URL.createObjectURL(song.blob);const long=await new Promise(r=>{player.onloadedmetadata=()=>r(player.duration);player.onerror=()=>r(0);setTimeout(r,3000,0);});
+    // a section from anywhere in it, a new one every time
+    if(mine!==me.turn||!song)return;section(long);me.title=song.name;await player.play().catch(()=>{});if(set.style==='songs'){song=null;void fetchSong();}}}
+   else if(!want&&(me.turn=(me.turn||0)+1))setTimeout(()=>{if(!(me===live?recording:trial===me))player.pause();},60);},
+  close(){stream?.getTracks().forEach(t=>t.stop());player.pause();if(me.url)URL.revokeObjectURL(me.url);void ctx.close();}};
+ stream?.getAudioTracks()[0]?.addEventListener('ended',()=>{if(me===live)setTimeout(rebuild,800);});me.apply();return me;}catch(e){void ctx.close();throw e;}}
+let fetching=null;function fetchSong(){return fetching||=(async()=>{try{const s=await stand.song();if(s){const end=s.name.split('.').pop().toLowerCase();song={name:s.name,blob:new Blob([s.data],{type:{mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',opus:'audio/ogg',m4a:'audio/mp4',flac:'audio/flac'}[end]||''})};}}catch(e){trouble='No song could be read: '+e.message;}finally{fetching=null;}})();}
+async function rebuild(){const mine=++turn;live?.close();live=null;trouble='';if(!set||set.style==='off')return;const {out}=await devices();if(mine!==turn)return;if(!out){trouble='';return;}
+ try{const made=await engine(out.deviceId,false);if(mine!==turn)return made.close();live=made;if(recording)void live.on(true);if(set.style==='songs'||set.style==='file')void fetchSong();}catch(e){trouble='The virtual microphone could not be opened: '+e.message;}}
+async function preview(){trial?.close();trial=null;try{const t=trial=await engine('',true);await t.on(true);setTimeout(()=>{if(trial===t){trial=null;t.close();}},8000);}catch(e){trouble=e.message;}}
+stand.on('voice',m=>{if(m.recording!==undefined&&m.recording!==recording){recording=m.recording;void live?.on(recording);}
+ if(m.settings){const old=set;set=m.settings;if(!old||old.mic!==set.mic||(old.style==='off')!==(set.style==='off')){song=null;void rebuild();}else{if(old.style!==set.style||old.file!==set.file||old.folder!==set.folder)song=null;live?.apply();if(['songs','file'].includes(set.style)&&!song)void fetchSong();}}
+ if(m.preview)void preview();});
+let again=0;navigator.mediaDevices.addEventListener('devicechange',()=>{clearTimeout(again);again=setTimeout(rebuild,1200);});
+const report=async()=>{const d=await devices();stand.status({mics:d.mics.map(m=>m.name),mic:live?.mic||trial?.mic||'',output:d.out?.label||'',live:!!live,trying:!!trial,title:(trial||live)?.title||'',level:Math.round(Math.min(1,level||0)*100)/100,trouble});};
+setInterval(()=>void report().catch(()=>{}),1500);stand.ready();
+</script></html>

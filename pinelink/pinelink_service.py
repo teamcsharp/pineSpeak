@@ -27,6 +27,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import random
 import threading
 import time
 import urllib.error
@@ -246,6 +247,7 @@ def load_config() -> dict[str, Any]:
                     "silence_seconds", "local_asr_enabled", "local_asr_url", "backup_dir",
                     "mute_while_recording",
                     "mute_microphone",
+                    "stand_in",
                 ):
                     if key in saved and saved[key] not in (None, ""):
                         cfg[key] = saved[key]
@@ -1193,6 +1195,10 @@ class WindowsSpeakers:
             self._guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,
             self._guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(self._enum)))
 
+    def close(self) -> None:
+        enum, self._enum = self._enum, ctypes.c_void_p()
+        self._release(enum)
+
     @staticmethod
     def _guid(text: str):
         return ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
@@ -1266,6 +1272,248 @@ class WindowsMicrophones(WindowsSpeakers):
         finally:
             self._release(found)
         return names
+
+
+    def _query(self, obj: ctypes.c_void_p, kind: str) -> ctypes.c_void_p:
+        other = ctypes.c_void_p()
+        self._call(obj, 0, [ctypes.c_void_p, ctypes.c_void_p], self._guid(kind), ctypes.byref(other))
+        return other
+
+    def listeners(self, device_id: str) -> set[int]:
+        """The processes that are listening to this microphone right now."""
+        found: set[int] = set()
+        held: list[ctypes.c_void_p] = []
+
+        def out(call: Any) -> ctypes.c_void_p:
+            value = ctypes.c_void_p()
+            call(ctypes.byref(value))
+            held.append(value)
+            return value
+        try:
+            device = out(lambda v: self._call(self._enum, 5, [ctypes.c_wchar_p, ctypes.c_void_p], device_id, v))
+            manager = out(lambda v: self._call(device, 3, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p],
+                                               self._guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), 23, None, v))
+            sessions = out(lambda v: self._call(manager, 5, [ctypes.c_void_p], v))
+            count = ctypes.c_int()
+            self._call(sessions, 3, [ctypes.c_void_p], ctypes.byref(count))
+            for n in range(count.value):
+                session = out(lambda v: self._call(sessions, 4, [ctypes.c_int, ctypes.c_void_p], n, v))
+                state, pid = ctypes.c_int(), ctypes.c_ulong()
+                self._call(session, 3, [ctypes.c_void_p], ctypes.byref(state))
+                if state.value == 1:  # active
+                    more = self._query(session, "bfb7ff88-7239-4fc9-8fa2-07c950be9c6d")
+                    held.append(more)
+                    self._call(more, 14, [ctypes.c_void_p], ctypes.byref(pid))
+                    found.add(pid.value)
+        finally:
+            for obj in reversed(held):
+                self._release(obj)
+        return found
+
+    def switch_on(self, device_ids: list[str]) -> None:
+        """Enable sound devices, as in Windows' Sound settings. Which ones are the defaults stays as it was."""
+        policy = ctypes.c_void_p()
+        self._check(self._ole.CoCreateInstance(self._guid("870af99c-171d-4f9e-af0d-e63df40c2bc9"), None, 23,
+                                               self._guid("f8679f50-850a-41cf-9c72-430f290290c8"), ctypes.byref(policy)))
+
+        def default(flow: int, role: int) -> str | None:
+            device, name = ctypes.c_void_p(), ctypes.c_void_p()
+            try:
+                self._call(self._enum, 4, [ctypes.c_int, ctypes.c_int, ctypes.c_void_p], flow, role, ctypes.byref(device))
+                self._call(device, 5, [ctypes.c_void_p], ctypes.byref(name))
+                return ctypes.wstring_at(name.value)
+            except OSError:
+                return None
+            finally:
+                if name:
+                    self._ole.CoTaskMemFree(name)
+                self._release(device)
+        try:
+            places = [(flow, role) for flow in (0, 1) for role in (0, 1, 2)]
+            before = {p: default(*p) for p in places}
+            for device_id in device_ids:
+                self._call(policy, 14, [ctypes.c_wchar_p, ctypes.c_int], device_id, 1)
+            time.sleep(0.8)
+            for (flow, role), was in before.items():
+                if was and default(flow, role) != was:
+                    self._call(policy, 13, [ctypes.c_wchar_p, ctypes.c_int], was, role)
+        finally:
+            self._release(policy)
+
+
+def sound_devices(kind: str) -> list[dict[str, Any]]:
+    """Every sound device Windows knows of, also those that are switched off. kind: Capture or Render."""
+    import winreg
+    base, found = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\\" + kind, []
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root:
+        for n in range(winreg.QueryInfoKey(root)[0]):
+            guid = winreg.EnumKey(root, n)
+            try:
+                with winreg.OpenKey(root, guid) as key, winreg.OpenKey(key, "Properties") as about:
+                    state = int(winreg.QueryValueEx(key, "DeviceState")[0])
+                    name = str(winreg.QueryValueEx(about, "{a45c254e-df1c-4efd-8020-67d146a850e0},2")[0])
+                    maker = str(winreg.QueryValueEx(about, "{b3f8fa53-0004-438e-9003-51a46e139bfc},6")[0])
+            except OSError:
+                continue
+            found.append({"id": ("{0.0.1.00000000}." if kind == "Capture" else "{0.0.0.00000000}.") + guid, "name": f"{name} ({maker})", "maker": maker,
+                          "on": state & 15 == 1 and not state & 0x10000000, "there": state & 15 in (1, 2)})
+    return found
+
+
+def program_of(pid: int) -> str:
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return ""
+    try:
+        size, name = ctypes.c_ulong(1024), ctypes.create_unicode_buffer(1024)
+        kernel.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_wchar_p, ctypes.c_void_p]
+        return Path(name.value).stem if kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)) else ""
+    finally:
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.CloseHandle(handle)
+
+
+class StandIn:
+    """What others hear in place of your voice while the pendant or Nabu records.
+
+    PineSpeak's window program passes your microphone on to a virtual one, which Discord listens to, and swaps
+    the sound during a recording. This keeps the choices, says when something is recorded, and hands out songs."""
+
+    STYLES = ("off", "wah", "brr", "robot", "melody", "songs", "file", "silence")
+    SONGS = r"\\10.89.1.125\QuickSwap\PineBoxRecordings\Live Events"
+    VIRTUAL = re.compile(r"steam streaming microphone|vb-audio|voicemeeter", re.I)
+    KINDS = {".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac"}
+
+    def __init__(self, saved: Any, launch: Any = None) -> None:
+        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "mic": "", "folder": self.SONGS, "file": ""})
+        self.launch = launch
+        self._change = threading.Condition()
+        self._holds: dict[str, float] = {}
+        self._turn, self._preview = 1, 0
+        self.status: dict[str, Any] = {}
+        self.seen_at = self._launched = 0.0
+        self._songs: tuple[str, float, list[str]] = ("", 0.0, [])
+        self._last = ""
+
+    @classmethod
+    def clean(cls, asked: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
+        new = dict(old)
+        if asked.get("style") in cls.STYLES:
+            new["style"] = asked["style"]
+        if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
+            new["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
+        if isinstance(asked.get("follow"), bool):
+            new["follow"] = asked["follow"]
+        for key in ("mic", "folder", "file"):
+            if isinstance(asked.get(key), str):
+                new[key] = asked[key].strip().strip('"')[:500]
+        new["folder"] = new["folder"] or cls.SONGS
+        return new
+
+    def change(self, asked: dict[str, Any]) -> None:
+        with self._change:
+            self.settings = self.clean(asked, self.settings)
+            self._turn += 1
+            if asked.get("preview") is True:
+                self._preview = self._turn
+            self._change.notify_all()
+        self.keep_running(asked.get("preview") is True)
+
+    # The same calls as CaptureMute, which passes every recording on.
+    def hold(self, source: str, seconds: float) -> None:
+        with self._change:
+            fresh = not self.recording
+            self._holds[source] = time.monotonic() + seconds
+            if fresh:
+                self._change.notify_all()
+
+    def release(self, source: str) -> None:
+        with self._change:
+            if self._holds.pop(source, None) is not None:
+                self._change.notify_all()
+
+    @property
+    def recording(self) -> bool:
+        now = time.monotonic()
+        return any(until > now for until in list(self._holds.values()))
+
+    def wait(self, known: str, seconds: float = 20.0) -> dict[str, Any]:
+        """Answers when something changed. `known` is what the last answer said."""
+        until = time.monotonic() + seconds
+        turn, _, was = known.partition("-")
+        with self._change:
+            while True:
+                on = self.recording
+                if known != f"{self._turn}-{int(on)}" or time.monotonic() >= until:
+                    break
+                ends = max(self._holds.values(), default=0) if on else until
+                self._change.wait(max(0.01, min(until, ends) - time.monotonic()))
+            preview = self._preview == self._turn and turn != str(self._turn)
+            return {"known": f"{self._turn}-{int(on)}", "recording": on, "settings": self.settings, "preview": preview}
+
+    def told(self, status: dict[str, Any]) -> None:
+        self.status, self.seen_at = status, time.monotonic()
+
+    @property
+    def running(self) -> bool:
+        return bool(self.seen_at) and time.monotonic() - self.seen_at < 6
+
+    @property
+    def live(self) -> bool:
+        return self.running and self.settings["style"] != "off" and self.status.get("live") is True
+
+    def keep_running(self, now: bool = False) -> None:
+        if self.launch and (self.settings["style"] != "off" or now) and not self.running and (now or time.monotonic() - self._launched > 30):
+            self._launched = time.monotonic()
+            self.launch()
+
+    def song(self) -> dict[str, str] | None:
+        """A song by chance, not the same twice in a row. Finished mixes, not single inputs."""
+        if self.settings["style"] == "file":
+            path = Path(self.settings["file"])
+            return {"path": str(path), "name": path.name} if path.suffix.lower() in self.KINDS and path.is_file() else None
+        folder, at, songs = self._songs
+        if folder != self.settings["folder"] or time.monotonic() - at > 1800 or not songs:
+            folder, songs = self.settings["folder"], []
+            for where, _, names in os.walk(folder):
+                songs += [os.path.join(where, n) for n in names if os.path.splitext(n)[1].lower() in self.KINDS]
+                if len(songs) > 5000:
+                    break
+            # Not the single tracks and inputs a mix was made of, nor a second copy of it.
+            songs = [s for s in songs if not re.search(r"_input\.\w+$|\\\d+-Track |\\retro-(?:capture|broadcast)-", s, re.I)] or songs
+            self._songs = (folder, time.monotonic(), songs)
+        for path in random.sample(songs, min(8, len(songs))):
+            try:
+                if 200_000 < os.path.getsize(path) < 80_000_000 and (path != self._last or len(songs) == 1):
+                    self._last = path
+                    return {"path": path, "name": os.path.basename(path)}
+            except OSError:
+                continue
+        return None
+
+
+class StandInMicrophones(WindowsMicrophones):
+    """Leaves open what the stand-in needs: the virtual microphone, and the real one while only PineSpeak listens to it."""
+
+    def __init__(self, stand_in: StandIn) -> None:
+        super().__init__()
+        self.stand_in = stand_in
+
+    def ids(self) -> list[str]:
+        every = super().ids()
+        if not self.stand_in.live:
+            return every
+        virtual = {d["id"].lower() for d in sound_devices("Capture") if StandIn.VIRTUAL.search(d["maker"])}
+        return [d for d in every if d.lower() not in virtual and not self._only_ours(d)]
+
+    def _only_ours(self, device_id: str) -> bool:
+        try:
+            names = {program_of(pid).lower() for pid in self.listeners(device_id)}
+        except OSError:
+            return False
+        return names == {"pinespeak"}
 
 
 class CaptureMute:
@@ -1370,7 +1618,7 @@ class CaptureMute:
             except Exception as exc:
                 failures += 1
                 if failures == 1:
-                    log.warning("Could not change the %s: %s", "microphones" if self._kind is WindowsMicrophones else "speakers", exc)
+                    log.warning("Could not change the %s: %s", "speakers" if self._kind is WindowsSpeakers else "microphones", exc)
                 wait = min(5.0, 0.5 * failures)
             with self._wake:
                 if self._closing:
@@ -1696,7 +1944,9 @@ class PineLinkService:
         except OSError as exc:
             log.warning("The browser extension could not be written: %s", exc)
         # Speaking into the pendant or Nabu is not for the people in a call.
-        self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False, kind=WindowsMicrophones)
+        self.stand_in = StandIn(config.get("stand_in"), self._start_voice)
+        self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
+                                    kind=lambda: StandInMicrophones(self.stand_in), partner=self.stand_in)
         self.capture_mute = CaptureMute(
             pinelink_data_dir() / "speakers-muted.json", config.get("mute_while_recording") is True, partner=self.mic_mute)
         self._mute_thread: threading.Thread | None = None
@@ -1979,6 +2229,77 @@ class PineLinkService:
         err_msg = (jres.get("error") or jres.get("detail")) if isinstance(jres, dict) else "Could not join network"
         return {"ok": False, "ssid": target_ssid, "error": str(err_msg)[:240]}
 
+    def _start_voice(self) -> None:
+        program = Path(__file__).resolve().parent / "window" / "PineSpeak.exe"
+        if self.win32.is_win and program.is_file():
+            subprocess.Popen([str(program), "--voice"], cwd=str(program.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=0x00000208)  # detached, in a group of its own
+
+    def _voice_loop(self) -> None:
+        while not self._stop.wait(10.0):
+            try:
+                self.stand_in.keep_running()
+            except OSError as exc:
+                log.warning("PineSpeak's voice could not be started: %s", exc)
+
+    def voice_state(self) -> dict[str, Any]:
+        """For the Notebook: the choices, whether the virtual microphone is ready, and who listens to what."""
+        if not self.win32.is_win:
+            return {"supported": False}
+        s = self.stand_in
+        capture, render = sound_devices("Capture"), sound_devices("Render")
+        makers = [d["maker"] for d in capture if d["there"] and StandIn.VIRTUAL.search(d["maker"]) and any(r["maker"] == d["maker"] and r["there"] for r in render)]
+        maker = next((m for m in makers if all(any(d["maker"] == m and d["on"] for d in side) for side in (capture, render))), makers[0] if makers else "")
+        ours = [d for d in capture + render if maker and d["maker"] == maker and d["there"]]
+        discord, others = "", []
+        mics = None
+        try:
+            mics = WindowsMicrophones()
+            for d in capture:
+                if d["on"]:
+                    names = {program_of(pid) for pid in mics.listeners(d["id"])} - {"", "PineSpeak"}
+                    if d["maker"] == maker:
+                        discord = "virtual" if "Discord" in names else discord
+                    elif names:
+                        others += [{"program": n, "microphone": d["name"]} for n in sorted(names)]
+        except OSError as exc:
+            log.warning("Who listens to the microphones could not be read: %s", exc)
+        finally:
+            if mics:
+                mics.close()
+        if any(o["program"] == "Discord" for o in others):
+            discord = "real"
+        return {"supported": (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), "settings": s.settings, "running": s.running, "status": s.status if s.running else {},
+                "virtual": next((d["name"] for d in ours if d["id"].startswith("{0.0.1.")), ""), "ready": bool(ours) and all(d["on"] for d in ours),
+                "discord": discord, "others": others, "mute": self.mic_mute.enabled}
+
+    def voice_request(self, sub: str, method: str, query: str, body: dict[str, Any]) -> tuple[int, Any]:
+        s = self.stand_in
+        if sub == "/local/voice/wait":
+            return 200, s.wait(urllib.parse.parse_qs(query).get("known", [""])[0])
+        if sub == "/local/voice/song":
+            song = s.song()
+            return (200, song) if song else (404, {"detail": "There is no song to play. Choose another folder or file"})
+        if sub == "/local/voice/status" and method == "POST":
+            s.told(body)
+            return 200, {"ok": True}
+        if sub == "/local/voice/switch-on" and method == "POST":
+            now = self.voice_state()
+            if not now.get("virtual"):
+                return 404, {"detail": "There is no virtual microphone on this computer. Steam's Remote Play or VB-Cable brings one"}
+            maker = next(d["maker"] for d in sound_devices("Capture") if d["name"] == now["virtual"])
+            try:
+                WindowsMicrophones().switch_on([d["id"] for side in ("Capture", "Render") for d in sound_devices(side) if d["maker"] == maker and d["there"] and not d["on"]])
+            except OSError as exc:
+                return 500, {"detail": f"Windows did not switch it on: {exc}"}
+            return 200, self.voice_state()
+        if sub == "/local/voice":
+            if method == "POST":
+                s.change(body)
+                save_config_values({"stand_in": s.settings})
+            return 200, self.voice_state()
+        return 404, {"detail": "Not found"}
+
     def capture_mute_request(self, body: dict[str, Any]) -> dict[str, Any]:
         if isinstance(body.get("enabled"), bool):
             save_config_values({"mute_while_recording": body["enabled"]})
@@ -1998,6 +2319,7 @@ class PineLinkService:
             self._mute_thread.start()
             self._mic_thread = threading.Thread(target=self.mic_mute.run, name="pinelink-mic-mute", daemon=True)
             self._mic_thread.start()
+            threading.Thread(target=self._voice_loop, name="pinelink-voice", daemon=True).start()
         for name, target in (
             ("pinelink-asr-loader", self._asr_loader_and_worker),
             ("pinelink-standalone-link", self._standalone_live_link_loop),
@@ -3104,6 +3426,10 @@ def make_handler(service: PineLinkService):
                     asked = self._read_json() if method == "POST" else {}
                     answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone") if k in asked})
                     self._send_raw(200, json.dumps(answer).encode("utf-8"))
+                    return
+                if sub.startswith("/local/voice"):
+                    status, answer = service.voice_request(sub, method, query, self._read_json() if method == "POST" else {})
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
                 if sub == "/notebook/camera/live" and method == "GET":
                     self._live(sub + ("?" + query if query else ""))

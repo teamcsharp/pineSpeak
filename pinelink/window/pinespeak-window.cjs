@@ -1,7 +1,7 @@
 'use strict';
 // PineSpeak's own program on a PC: the Notebook in a window of its own, and the desktop widget.
 // PineLink's icon by the clock starts it. It runs once; a second start only passes on what was asked:
-//   --notebook   --widget=on|off|toggle|start   --quit
+//   --notebook   --widget=on|off|toggle|start   --voice   --quit
 const {app, BrowserWindow, Menu, desktopCapturer, ipcMain, nativeImage, screen, session, shell} = require('electron');
 const fs = require('node:fs'), path = require('node:path');
 
@@ -119,6 +119,36 @@ async function watch() {
   const busy = ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
   timer = setTimeout(watch, !reached ? 5000 : busy ? 200 : 600);
 }
+// The stand-in for your voice: a hidden page feeds the virtual microphone. PineLink says when something is recorded.
+const VOICE = path.join(__dirname, 'pinespeak-voice.html');
+let voice = null, heard = {}, voiceTurn = 0;
+function openVoice() {
+  if (voice || !fs.existsSync(VOICE)) return;
+  const w = voice = new BrowserWindow({show: false, width: 300, height: 200, skipTaskbar: true, title: 'PineSpeak voice',
+    webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required'}});
+  w.webContents.on('will-navigate', e => e.preventDefault());
+  w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+  w.webContents.on('render-process-gone', () => { if (!w.isDestroyed()) w.destroy(); });
+  w.on('closed', () => { if (voice === w) { voice = null; voiceTurn++; leave(); } });
+  void w.loadFile(VOICE);
+}
+async function followRecording(w) {
+  const mine = ++voiceTurn; let known = '', misses = 0;
+  while (mine === voiceTurn && voice === w && !w.isDestroyed()) {
+    try {
+      const r = await fetch(API + '/local/voice/wait?known=' + encodeURIComponent(known), {signal: AbortSignal.timeout(40000)});
+      if (!r.ok) throw Error('PineLink answered ' + r.status);
+      const m = await r.json(); misses = 0;
+      if (mine !== voiceTurn || w.isDestroyed()) return;
+      if (m.settings?.style === 'off' && !m.preview && !heard.trying) { w.close(); return; }
+      known = m.known; w.webContents.send('voice', {recording: m.recording, settings: m.settings, preview: m.preview});
+    } catch {
+      // Without PineLink nothing says that a recording ended: your own voice comes back.
+      if (++misses === 2 && !w.isDestroyed()) w.webContents.send('voice', {recording: false});
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+}
 function switchWidget(want) {
   const on = want === 'toggle' ? !widget : want === 'start' ? state.on && state.startup : want === 'on';
   if (want === 'start' && !on) return leave();
@@ -148,7 +178,8 @@ function chooser(press) {
     {label: 'Voice commands', submenu: spoken.length ? spoken : [{label: 'No voice commands yet', enabled: false}]}];
 }
 const taskName = t => t.do === 'command' ? t.text : TASKS.find(x => x[0] === t.do)?.[1] || '';
-function widgetMenu(mutes) {
+const STANDINS = [['off', 'Off'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
+function widgetMenu(mutes, standing) {
   const mute = (label, key) => ({label, type: 'checkbox', checked: mutes[key] === true, click: m => void ask('/local/mute', {[key]: m.checked}).catch(e => note(e.message))});
   const go = (label, task) => ({label, click: () => void perform(task).catch(e => note(e.message))});
   return Menu.buildFromTemplate([
@@ -163,7 +194,7 @@ function widgetMenu(mutes) {
     {label: 'Size', submenu: SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)}))},
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
-    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone')] : []),
+    ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(standing?.supported ? [{label: 'Others hear instead', submenu: STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))}] : [])] : []),
     {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}]);
 }
 function resize(size) {
@@ -192,11 +223,19 @@ ipcMain.handle('widget:state', e => from(e, notebook) ? shown() : null);
 ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', 'off', 'toggle'].includes(want)) switchWidget(want); return shown(); });
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });
 ipcMain.on('orb:over', (e, over) => { if (from(e, widget)) widget.setIgnoreMouseEvents(!over, {forward: true}); });
+ipcMain.on('stand:ready', e => { if (from(e, voice)) void followRecording(voice); });
+ipcMain.on('stand:status', (e, s) => { if (from(e, voice)) { heard = s || {}; void ask('/local/voice/status', heard).catch(() => {}); } });
+ipcMain.handle('stand:song', async e => {
+  if (!from(e, voice)) return null;
+  const s = await ask('/local/voice/song');
+  return {name: s.name, data: await fs.promises.readFile(s.path)};
+});
 ipcMain.on('orb:press', (e, press) => { if (from(e, widget) && Object.hasOwn(PRESS, press)) void perform(state.tasks[press]).catch(x => note(x.message)); });
 ipcMain.on('orb:menu', async e => {
   if (!from(e, widget)) return;
-  const mutes = await Promise.race([ask('/local/mute').catch(() => null), new Promise(r => setTimeout(r, 400, null))]);
-  if (widget && !widget.isDestroyed()) widgetMenu(mutes).popup({window: widget});
+  const soon = route => Promise.race([ask(route).catch(() => null), new Promise(r => setTimeout(r, 600, null))]);
+  const [mutes, standing] = await Promise.all([soon('/local/mute'), soon('/local/voice')]);
+  if (widget && !widget.isDestroyed()) widgetMenu(mutes, standing).popup({window: widget});
 });
 let drag = null;
 ipcMain.on('orb:drag', (e, on) => {
@@ -211,13 +250,14 @@ ipcMain.on('orb:drag', (e, on) => {
   }, 12);
 });
 
-function leave() { if (!widget && !notebook && !process.env.PINESPEAK_STAY) app.quit(); }
+function leave() { if (!widget && !notebook && !voice && !process.env.PINESPEAK_STAY) app.quit(); }
 function told(argv) {
-  if (argv.includes('--quit')) { widget?.destroy(); widget = null; return notebook ? undefined : app.quit(); }
+  if (argv.includes('--quit')) { widget?.destroy(); widget = null; voice?.destroy(); voice = null; voiceTurn++; return notebook ? undefined : app.quit(); }
   const want = argv.find(a => /^--widget=(on|off|toggle|start)$/.test(a))?.split('=')[1];
+  if (argv.includes('--voice')) openVoice();
   if (argv.includes('--notebook')) openNotebook();
   if (want) switchWidget(want);
-  if (!want && !argv.includes('--notebook')) openNotebook();
+  if (!want && !argv.includes('--notebook') && !argv.includes('--voice')) openNotebook();
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -228,12 +268,13 @@ else {
       {label: 'View', submenu: [{role: 'reload', accelerator: 'F5'}, {role: 'zoomIn'}, {role: 'zoomIn', accelerator: 'CommandOrControl+=', visible: false}, {role: 'zoomOut'}, {role: 'resetZoom'}, {role: 'togglefullscreen'}, {role: 'close', accelerator: 'CommandOrControl+W'}]}]));
     const allowed = new Set(['media', 'display-capture', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'notifications', 'local-fonts']);
     session.defaultSession.setDisplayMediaRequestHandler(capture);
-    session.defaultSession.setPermissionRequestHandler((page, what, done, about) => done(what === 'fullscreen' || allowed.has(what) && page === notebook?.webContents && ours(about.requestingUrl || page.getURL())));
-    session.defaultSession.setPermissionCheckHandler((page, what, origin) => allowed.has(what) && ours(origin));
+    const speaks = (page, what) => !!voice && page === voice.webContents && ['media', 'speaker-selection'].includes(what);
+    session.defaultSession.setPermissionRequestHandler((page, what, done, about) => done(speaks(page, what) || what === 'fullscreen' || allowed.has(what) && page === notebook?.webContents && ours(about.requestingUrl || page.getURL())));
+    session.defaultSession.setPermissionCheckHandler((page, what, origin) => speaks(page, what) || allowed.has(what) && ours(origin));
     for (const change of ['display-removed', 'display-metrics-changed']) screen.on(change, () => { if (widget && !drag) widget.setBounds(corner()); });
     told(process.argv);
     // A new version was installed: start it, once nothing is open that would be lost.
     const own = fs.statSync(__filename).mtimeMs;
-    setInterval(() => { try { if (!notebook && widget && !drag && fs.statSync(__filename).mtimeMs !== own) { app.relaunch({args: process.argv.slice(1).filter(a => !a.startsWith('--')).concat('--widget=on')}); app.exit(0); } } catch {} }, 30000).unref?.();
+    setInterval(() => { try { if (!notebook && (widget || voice) && !drag && fs.statSync(__filename).mtimeMs !== own) { app.relaunch({args: process.argv.slice(1).filter(a => !a.startsWith('--')).concat(widget ? '--widget=on' : [], voice ? '--voice' : [])}); app.exit(0); } } catch {} }, 30000).unref?.();
   });
 }
