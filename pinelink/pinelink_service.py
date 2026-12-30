@@ -1714,14 +1714,14 @@ class EveryProgram:
         virtual = [d for d in self._devices("Capture") if d["on"] and StandIn.VIRTUAL.search(d["maker"])]
         ours = {d["id"].lower() for d in virtual}
         if wanted and s.live and virtual:
-            for role in (0, 1, 2):
-                now = self._audio.default_of(1, role)
-                if now and now.lower() in ours:
-                    continue
-                if now:
-                    self.before[role] = now
-                    self._remember()
-                    self._name()
+            # All are read before any is changed: Windows changes the first two together.
+            defaults = {role: self._audio.default_of(1, role) for role in (0, 1, 2)}
+            others = {role: now for role, now in defaults.items() if not now or now.lower() not in ours}
+            if any(others.values()):
+                self.before.update({role: now for role, now in others.items() if now})
+                self._remember()
+                self._name()
+            for role in others:
                 self._audio.set_default(virtual[0]["id"], role)
                 log.info("Programs get the virtual microphone now (%s)", ("console", "multimedia", "communications")[role])
             self.active = True
