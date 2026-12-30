@@ -15,7 +15,7 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import board, failed, references
+from . import board, failed, ink, references
 from .commands import initialize as initialize_commands, idea_lead
 from .product_icons import product_id, words
 
@@ -50,7 +50,8 @@ REVISION_SECONDS = 600
 DAY = "coalesce(filed_day,date(spoken_at,'unixepoch','localtime'))"
 PLACE = "coalesce(place,spoken_at)"
 LEVELS = 2  # subpages, and subpages of those
-_ADDED = {"filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
+_ADDED = {"ink": "TEXT",  # what is drawn on the page, see ink.py
+          "filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
           "whole": "INTEGER NOT NULL DEFAULT 0",  # short, but meant: never a failed capture
           "board": "INTEGER NOT NULL DEFAULT 0",  # put on the Quick Board
           "auto_title": "TEXT", "titled_for": "TEXT"}  # a written title, and the words it was written for
@@ -296,7 +297,7 @@ def _view(row):
     title = Store.recording_title(item["text"], "x", "x").rsplit(" \u00b7 ", 1)[0]
     names = json.loads(item["projects"])
     return {"id": item["id"], "source": item["source"], "title": item["title"] or item["auto_title"] or title, "own_title": item["title"],
-            "text": item["text"], "page": item["page"], "original": item["original"], "spoken_at": item["spoken_at"],
+            "text": item["text"], "page": item["page"], "ink": json.loads(item["ink"]) if item["ink"] else None, "original": item["original"], "spoken_at": item["spoken_at"],
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
@@ -424,6 +425,8 @@ def update(db, pid, changes, actor):
         sets["idea"] = 1
     if "unread" in changes:
         sets["unread"] = int(bool(changes["unread"]))
+    if "ink" in changes:
+        sets["ink"] = ink.pack(changes["ink"])
     if "whole" in changes:
         sets["whole"] = int(bool(changes["whole"]))
     if "removed" in changes:
@@ -542,9 +545,9 @@ def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=Fals
     for i in ids:
         row = rows[i]
         db.execute("INSERT INTO prompts(id,source,original,text,page,title,spoken_at,logged_at,updated_at,tags,projects,projects_set,idea,idea_set,"
-                   "filed_day,place,parent,board) VALUES(?,'note',?,?,?,?,?,?,?,?,?,1,?,1,?,?,?,?)",
+                   "filed_day,place,parent,board,ink) VALUES(?,'note',?,?,?,?,?,?,?,?,?,1,?,1,?,?,?,?,?)",
                    (made[i], row["text"], row["text"], row["page"], row["title"], row["spoken_at"], now, now, row["tags"], row["projects"], row["idea"],
-                    day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent), row["board"]))
+                    day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent), row["board"], row["ink"]))
         page = row["page"]
         for old, new in board.copy(db, i, made[i]).items():
             page = page and page.replace(f'data-file="{old}"', f'data-file="{new}"')

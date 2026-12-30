@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import archive, board, commands, devices, product_icons, references
+from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
 from .live_link import LiveError
@@ -72,6 +73,7 @@ class PageChange(BaseModel):
     removed: bool = False
     unread: bool = False
     whole: bool = False  # short, but not a failed capture
+    ink: drawn.Ink | None = None
 
 
 class Arrange(BaseModel):
@@ -189,7 +191,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -733,6 +735,16 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         if req.page:
             fonts.pack(changed["page"])
         return changed
+
+    @app.post(base + "/notebook/handwriting")
+    async def read_handwriting(req: drawn.Handwriting, client=write):
+        """Words or math written by hand, as text. Read on Spark itself; nothing leaves the network."""
+        try:
+            return {"text": await handwriting(req)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc))
 
     @app.get(base + "/notebook/pages/{pid}/audio")
     def recording(pid: str = RoutePath(pattern=r"^(?:recording|capture):[A-Za-z0-9_-]{1,80}$"), client=read):

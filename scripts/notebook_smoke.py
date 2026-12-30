@@ -697,6 +697,127 @@ def insertion_lines(page, shots):
     assert not said.is_visible() or "bad" not in (said.get_attribute("class") or ""), said.inner_text()
 
 
+def draw_tab(page, app, shots):
+    """Drawing on the page itself: every tool on the Draw tab, undo, and what is kept."""
+    said, sheet = page.locator("#say"), page.locator("#page")
+    pen = lambda kind: page.locator(f"#ribbon [data-pen={kind}]").first
+    count = lambda: page.locator("#doc .ink > path:not(.picked)").count()
+    page.locator("#rows .row").first.click()
+    page.click('#tabs >> text="Draw"')
+    body = page.locator("#doc .body").bounding_box()
+    at = lambda x, y: (body["x"] + x, body["y"] + y)
+
+    def stroke(*points, steps=6):
+        page.mouse.move(*at(*points[0]))
+        page.mouse.down()
+        for p in points[1:]:
+            page.mouse.move(*at(*p), steps=steps)
+        page.mouse.up()
+    kept = lambda: page.evaluate("[...document.querySelectorAll('#doc .sec')].map(s => (items.get(s.dataset.id).ink?.strokes || []).length)[0]")
+    for n, kind in enumerate(("pen", "galaxy", "marker", "fountain", "brush")):
+        pen(kind).click()
+        stroke((20, 120 + 40 * n), (150, 150 + 40 * n), (320, 115 + 40 * n))
+        until(lambda: count() == n + 1 == kept(), kind)
+    # Saved on Spark, undone and redone one stroke at a time, and still there when the page is opened again.
+    until(lambda: page.locator("#saved").inner_text() == "Saved", "ink saved")
+    page.keyboard.press("Control+z")
+    until(lambda: count() == 4, "one stroke undone")
+    page.keyboard.press("Control+y")
+    until(lambda: count() == 5, "and drawn again")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-draw.png"))
+    pid = page.locator("#doc .sec").get_attribute("data-id")
+    stored = page.evaluate("id => api(path(id)).then(i => i.ink.strokes.map(s => s.k))", pid)
+    assert stored == ["pen", "galaxy", "marker", "fountain", "brush"], stored
+    pen("eraser").click()
+    stroke((150, 100), (150, 165))
+    until(lambda: count() == 4, "erased")
+    # A shape from the menu, and one drawn by hand that is made neat.
+    page.click("#ribbon >> text=Shapes >> nth=0")
+    page.get_by_role("menuitem", name="Rectangle").click()
+    stroke((400, 60), (520, 140))
+    until(lambda: count() == 5, "a rectangle")
+    page.get_by_label("Make shapes drawn by hand neat").click()
+    pen("pen").click()
+    stroke((600, 60), (702, 63), (699, 142), (601, 139), (602, 64))
+    until(lambda: count() == 6, "a hand-drawn box")
+    neat = page.evaluate("items.get(document.querySelector('#doc .sec').dataset.id).ink.strokes.at(-1)")
+    assert neat["k"] == "shape" and len(neat["p"]) == 10, neat
+    page.get_by_label("Make shapes drawn by hand neat").click()
+    # Lasso: move, then delete.
+    page.get_by_label("Circle ink to move or delete it").click()
+    stroke((380, 40), (540, 40), (540, 160), (380, 160), (382, 42))
+    until(lambda: page.locator(".ink rect.picked").count() == 1, "chosen")
+    stroke((450, 100), (470, 200))
+    until(lambda: abs(page.evaluate("items.get(document.querySelector('#doc .sec').dataset.id).ink.strokes.at(-2).p[1]") - 160) < 3, "moved")
+    page.keyboard.press("Delete")
+    until(lambda: count() == 5, "deleted")
+    # The ruler makes a straight line along its edge.
+    page.click("#ribbon >> text=Ruler")
+    r = page.locator(".ruler").bounding_box()
+    pen("pen").click() if pen("pen").get_attribute("aria-pressed") != "true" else None
+    page.mouse.move(r["x"] + 60, r["y"] - 8)
+    page.mouse.down()
+    page.mouse.move(r["x"] + 200, r["y"] - 30, steps=5)
+    page.mouse.up()
+    until(lambda: count() == 6, "a ruled line")
+    line = page.evaluate("items.get(document.querySelector('#doc .sec').dataset.id).ink.strokes.at(-1).p")
+    assert len(line) == 4 and abs(line[1] - line[3]) < .5, line
+    page.click("#ribbon >> text=Ruler")
+    # Room for more: what is below goes down, words and ink, and one undo brings it back.
+    low = page.evaluate("items.get(document.querySelector('#doc .sec').dataset.id).ink.strokes[0].p[1]")
+    page.get_by_label("Drag down on the page to make room").click()
+    stroke((200, 2), (200, 90))
+    until(lambda: page.evaluate("items.get(document.querySelector('#doc .sec').dataset.id).ink.strokes[0].p[1]") > low + 70, "pushed down")
+    page.keyboard.press("Control+z")
+    until(lambda: page.evaluate("items.get(document.querySelector('#doc .sec').dataset.id).ink.strokes[0].p[1]") == low, "and back")
+    # Rule lines.
+    page.click("#ribbon >> text=Format Background")
+    page.locator("#pop .row", has_text="Medium grid").click()
+    until(lambda: "gradient" in sheet.evaluate("n => n.style.backgroundImage"), "a grid")
+    # Handwriting: the model's answer is typed in place of the ink; math is worked out.
+    asked = []
+
+    async def answer(url, model, req):
+        asked.append(req.want)
+        return "Buy milk" if req.want == "text" else "(12 + 8) x 3^2 ="
+    from pinespeak import ink
+    real, ink.read = ink.read, answer
+    before = count()
+    pen("text").click()
+    stroke((30, 300), (60, 330))
+    until(lambda: "Buy milk" in page.locator("#doc .body").inner_text() and count() == before, "written as text")
+    page.keyboard.press("Escape")
+    assert page.get_by_label("Select and type").get_attribute("aria-pressed") == "true"
+    page.click("#ribbon >> text=Ink to Math")
+    page.locator("#dialog input").first.wait_for()
+    assert "= 180" in page.locator("#dialog").inner_text(), page.locator("#dialog").inner_text()
+    page.click("#dialog >> text=Add to page")
+    until(lambda: "= 180" in page.locator("#doc .body").inner_text(), "math on the page")
+    ink.read = real
+    assert asked == ["text", "math"]
+    page.click("#ribbon >> text=Ink Replay")
+    until(lambda: count() < before, "replaying")
+    until(lambda: count() == before, "all drawn again", 20)
+    # Colour of a pen: a second click on it.
+    pen("pen").click()
+    pen("pen").click()
+    page.locator("#pop [title='#2fae5b']").click()
+    assert page.evaluate("pens[2].c") == "#2fae5b"
+    page.get_by_label("Drag to move the page").click()
+    page.click("#ribbon >> text=Full Page View")
+    until(lambda: not page.locator("#side").is_visible() and not page.locator("#ribbon").is_visible(), "only the page")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-full.png"))
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    until(lambda: page.locator("#side").is_visible(), "everything back")
+    # Words can be typed as before.
+    page.locator("#doc .body").click(position={"x": 20, "y": 8})
+    page.keyboard.type("typed ")
+    assert "typed" in page.locator("#doc .body").inner_text()
+
+
 def quick_board(browser, port, root, shots, problems):
     """Paste and drop anything on the Quick Board, through a real PineLink, and take it out again."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -1146,6 +1267,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook quick board passed")
+                return
+            if "--draw" in sys.argv:
+                draw_tab(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook draw tab passed")
                 return
             if "--ribbon" in sys.argv:
                 coming_home(page, store, shots)

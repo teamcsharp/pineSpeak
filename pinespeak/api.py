@@ -11,6 +11,7 @@ from typing import Literal
 from fastapi import BackgroundTasks,FastAPI,HTTPException,Request,Depends,Query,Body,Path as RoutePath
 from fastapi.responses import FileResponse,HTMLResponse,StreamingResponse,JSONResponse,Response
 from pydantic import BaseModel,Field,ConfigDict,field_validator,StrictBool
+from . import ink
 from .config import Config
 from .store import Store,StoreConflict
 from .session_reference import validate_override
@@ -299,7 +300,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
                      lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
-                     gadgets,device,buttons,screen,watch,nabu.dictate_to_page,config.data_dir/"board")
+                     gadgets,device,buttons,screen,watch,nabu.dictate_to_page,config.data_dir/"board",
+                     lambda req:ink.read(config.ollama_url,config.title_model,req))
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 
