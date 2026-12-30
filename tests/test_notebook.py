@@ -891,12 +891,15 @@ def test_the_transition_design_is_shared_and_pages_can_differ(config):
     app, url, writer = create_app(config, start_worker=False, mount_mcp=False), BASE + "/notebook/transition", auth("write-test-token")
     part = {"on": True, "start": 100, "length": 600}
     design = {"on": True, "place": "left", "size": 100, "colour": "#a3a5a6", "time_font": "Neon", "day_font": "Bfont", "seconds": True, "hour24": False,
-              "month": "month", "motion": "roll", "landing": "soft", "speed": 100, "parts": {k: part for k in ("month", "digits", "ampm", "line", "day", "spread")}}
+              "month": "month", "motion": "roll", "landing": "soft", "speed": 100, "parts": {k: part for k in ("month", "digits", "ampm", "line", "day", "spread", "icons")}}
     with TestClient(app) as c:
         assert c.get(url, headers=auth()).json() == {"design": None, "pages": {}}
         assert c.post(url, json=design, headers=auth()).status_code == 403
         assert c.post(url, json=design, headers=writer).json()["design"] == design
         assert any((config.data_dir / "fonts").glob("*.ttf"))  # kept, for when the font folder is away
+        older = {**design, "parts": {k: v for k, v in design["parts"].items() if k != "icons"}}  # a window from before the icons
+        assert c.post(url, json=older, headers=writer).json()["design"]["parts"]["icons"] == {"on": True, "start": 2900, "length": 900}
+        c.post(url, json=design, headers=writer)
         for bad in ({"colour": "red;}"}, {"time_font": 'x"; color:red'}, {"speed": 0}, {"parts": {}}, {"extra": 1}):
             assert c.post(url, json={**design, **bad}, headers=writer).status_code == 422, bad
         assert c.post(url + "/page", json={"id": "capture:one", "on": False}, headers=writer).json()["pages"] == {"capture:one": False}

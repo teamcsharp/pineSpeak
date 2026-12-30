@@ -735,6 +735,19 @@ def transitions(page, app, shots):
     assert 254 < box["wide"] < 262 and box["text"] > 895 and box["beside"] > box["usual"] + 20, box
     words = shown.get_attribute("aria-label")
     assert "12:00:00" in words and "PM" in words, words
+    # The icons of what it is about come last, one after the other from the left.
+    page.evaluate("save([...items.values()].find(i => i.text.startsWith('A lamp') || i.text.includes('A lamp')).id, {projects: products.slice(0, 3).map(p => p.id)}, true)")
+    page.locator("#rows .row").nth(3).click()
+    page.locator("#rows .row").nth(4).click()
+    until(lambda: page.locator("#doc .when .wsigns > span").count() >= 3, "three icons")
+    where = page.evaluate("""() => { const n = document.querySelector('#doc .when'), all = [...n.querySelectorAll('.wsigns > span')], p = n.design.parts.icons, seen = [];
+        for (const t of [p.start - 1, p.start + p.length * .4, p.start + p.length]) { for (const a of n.moves) { a.pause(); a.currentTime = t; }
+            seen.push(all.map(s => [+getComputedStyle(s).opacity, s.getBoundingClientRect().left])); } return seen; }""")
+    assert all(o == 0 for o, _ in where[0]) and where[1][0][0] > where[1][-1][0], where
+    ends = [x for _, x in where[2]]
+    assert ends == sorted(ends) and all(o == 1 for o, _ in where[2]) and len(set(ends)) == len(ends), where
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-signs.png"))
     # Saving or typing does not play it again, opening another page does.
     page.locator("#doc .body").click()
     page.keyboard.type("more ")
@@ -762,7 +775,7 @@ def transitions(page, app, shots):
     page.click("#engine")
     stage = page.locator(".engine .wstage .when")
     stage.wait_for()
-    assert page.locator(".engine .wlane").count() == 6
+    assert page.locator(".engine .wlane").count() == 7
     page.select_option(".engine .sets select >> nth=0", "flip")
     until(lambda: page.locator(".engine .wstage .faces").count() > 5, "cards")
     clip = page.locator(".engine .wclip").nth(3)

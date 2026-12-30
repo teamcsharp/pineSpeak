@@ -78,6 +78,7 @@ class MoveParts(BaseModel):
     line: MovePart
     day: MovePart
     spread: MovePart
+    icons: MovePart = MovePart(on=True, start=2900, length=900)
 
 
 FontName = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[\w .-]+$")]
