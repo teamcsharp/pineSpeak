@@ -143,3 +143,32 @@ def test_the_microphone_the_stand_in_is_made_from_stays_open(monkeypatch, virtua
     monkeypatch.setattr(service, "sound_devices", lambda kind: [{"id": "virtual", "maker": "Steam Streaming Microphone"}, {"id": "real", "maker": "Arctis"}])
     monkeypatch.setattr(service, "program_of", lambda pid: pid)
     assert mics.ids() == (["real"] if muted else [])
+
+
+def test_the_level_is_looked_at_each_time_the_virtual_microphone_opens():
+    s, done = service.StandIn({"style": "wah"}), threading.Semaphore(0)
+    s.opened = done.release
+    for live in (False, True, True, False, True):
+        s.told({"live": live})
+    assert done.acquire(timeout=2) and done.acquire(timeout=2) and not done.acquire(timeout=.1)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows")
+def test_only_a_boosted_virtual_microphone_is_turned_down(monkeypatch):
+    levels, was = {"steam": 30.0, "vb": -4.0, "real": 12.0}, []
+
+    class Mics:
+        def _volume(self, device, slot, types, *args):
+            if slot == 8:
+                args[0]._obj.value = levels[device]
+            else:
+                was.append((device, slot, args[0]))
+
+        def close(self):
+            was.append("closed")
+    monkeypatch.setattr(service, "WindowsMicrophones", Mics)
+    monkeypatch.setattr(service, "sound_devices", lambda kind: [{"id": "steam", "maker": "Steam Streaming Microphone", "on": True}, {"id": "vb", "maker": "VB-Audio Cable", "on": True},
+                                                               {"id": "real", "maker": "Arctis", "on": True}, {"id": "off", "maker": "Steam Streaming Microphone", "on": False}])
+    monkeypatch.setattr(Mics, "match_format", lambda self, like, device: was.append((like, device)), raising=False)
+    service.natural_sound()
+    assert was == [("steam", 6, 0.0), ("steam", "steam"), "closed"]

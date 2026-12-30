@@ -1310,11 +1310,39 @@ class WindowsMicrophones(WindowsSpeakers):
                 self._release(obj)
         return found
 
-    def switch_on(self, device_ids: list[str]) -> None:
-        """Enable sound devices, as in Windows' Sound settings. Which ones are the defaults stays as it was."""
+    def _policy(self) -> ctypes.c_void_p:
+        """What Windows' own Sound settings use."""
         policy = ctypes.c_void_p()
         self._check(self._ole.CoCreateInstance(self._guid("870af99c-171d-4f9e-af0d-e63df40c2bc9"), None, 23,
                                                self._guid("f8679f50-850a-41cf-9c72-430f290290c8"), ctypes.byref(policy)))
+        return policy
+
+    def match_format(self, like: str, device_id: str) -> bool:
+        """Gives a device the format of another one. Says whether that changed anything."""
+        policy, held = self._policy(), []
+
+        def form(device: str) -> bytes:
+            at = ctypes.c_void_p()
+            self._call(policy, 4, [ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p], device, 0, ctypes.byref(at))
+            held.append(at)
+            return ctypes.string_at(at.value, 18 + struct.unpack_from("<H", ctypes.string_at(at.value, 18), 16)[0])
+        try:
+            want = form(like)
+            if form(device_id)[:16] == want[:16]:
+                return False
+            _, channels, rate = struct.unpack_from("<HHI", want)
+            mixed = struct.pack("<HHIIHHHHI", 0xFFFE, channels, rate, rate * channels * 4, channels * 4, 32, 22, 32, 4 if channels == 1 else 3)
+            mixed += uuid.UUID("00000003-0000-0010-8000-00aa00389b71").bytes_le
+            self._call(policy, 6, [ctypes.c_wchar_p, ctypes.c_char_p, ctypes.c_char_p], device_id, want, mixed)
+            return True
+        finally:
+            for at in held:
+                self._ole.CoTaskMemFree(at)
+            self._release(policy)
+
+    def switch_on(self, device_ids: list[str]) -> None:
+        """Enable sound devices, as in Windows' Sound settings. Which ones are the defaults stays as it was."""
+        policy = self._policy()
 
         def default(flow: int, role: int) -> str | None:
             device, name = ctypes.c_void_p(), ctypes.c_void_p()
@@ -1339,6 +1367,28 @@ class WindowsMicrophones(WindowsSpeakers):
                     self._call(policy, 13, [ctypes.c_wchar_p, ctypes.c_int], was, role)
         finally:
             self._release(policy)
+
+
+def natural_sound() -> None:
+    """Makes a virtual microphone pass on what it gets. Windows can boost it by 30 dB, which turns every sound into
+    noise. And Steam's hands its sound on without converting it: when its two sides have different formats, everything
+    comes out slow and deep."""
+    mics = WindowsMicrophones()
+    try:
+        for d in sound_devices("Capture"):
+            if d["on"] and StandIn.VIRTUAL.search(d["maker"]):
+                now = ctypes.c_float()
+                mics._volume(d["id"], 8, [ctypes.c_void_p], ctypes.byref(now))
+                if now.value > 0.1:
+                    mics._volume(d["id"], 6, [ctypes.c_float, ctypes.c_void_p], 0.0, None)
+                    log.info("The virtual microphone was boosted by %.0f dB; it is at 0 dB now", now.value)
+                speaker = next((r for r in sound_devices("Render") if r["on"] and r["maker"] == d["maker"]), None)
+                if speaker and "steam" in d["maker"].lower() and mics.match_format(speaker["id"], d["id"]):
+                    log.info("The virtual microphone has the format of its speaker side now")
+    except OSError as exc:
+        log.warning("The level of the virtual microphone could not be set: %s", exc)
+    finally:
+        mics.close()
 
 
 def sound_devices(kind: str) -> list[dict[str, Any]]:
@@ -1396,6 +1446,7 @@ class StandIn:
         self.seen_at = self._launched = 0.0
         self._songs: tuple[str, float, list[str]] = ("", 0.0, [])
         self._last = self._playing = ""
+        self.opened: Any = None  # called when the virtual microphone comes into use
         self.show: Any = None  # called with what others hear now, and with "" when it ends
 
     @classmethod
@@ -1455,7 +1506,10 @@ class StandIn:
             return {"known": f"{self._turn}-{int(on)}", "recording": on, "settings": self.settings, "preview": preview}
 
     def told(self, status: dict[str, Any]) -> None:
+        opened = status.get("live") is True and self.status.get("live") is not True
         first, self.status, self.seen_at = not self.seen_at, status, time.monotonic()
+        if opened and self.opened:
+            threading.Thread(target=self.opened, daemon=True).start()
         name = status.get("playing")
         name = re.sub(r"\.(?:mp3|wav|ogg|opus|m4a|flac)$", "", name, flags=re.I)[:300] if isinstance(name, str) else ""
         if name != self._playing or first:
@@ -1984,6 +2038,8 @@ class PineLinkService:
         # Speaking into the pendant or Nabu is not for the people in a call.
         self.stand_in = StandIn(config.get("stand_in"), self._start_voice)
         self.stand_in.show = self._show_playing
+        if self.win32.is_win:
+            self.stand_in.opened = natural_sound
         self._next_font: dict[str, str] | None = None
         self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
                                     kind=lambda: StandInMicrophones(self.stand_in), partner=self.stand_in)
