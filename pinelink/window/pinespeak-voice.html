@@ -9,8 +9,8 @@ const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;
 class Voice extends AudioWorkletProcessor{
  constructor(){super();this.set={style:'wah',volume:.5,follow:true};this.on=false;this.mix=0;this.env=0;this.slow=0;this.peak=.05;this.ph=0;this.lp=0;this.bp=0;this.lfo=0;this.wob=0;this.f=150;this.want=150;
   this.mono=new Float32Array(1024);this.mn=0;this.dec=0;this.dc=0;this.grain=Math.round(sampleRate*.11);this.a=new Float32Array(this.grain);this.b=new Float32Array(this.grain);this.g=0;this.hold=0;this.hn=0;this.ring=0;this.st=0;
-  this.notes=[];this.next=0;this.step=4;this.seen=0;this.count=0;this.pads=[];this.padAt=0;this.padN=0;this.warm=0;this.warm2=0;this.room=new Float32Array(8192);this.rw=0;this.sway=0;this.swell=0;this.keys=[];this.keyN=0;this.rest=1;this.since=9;this.kl=0;this.kb=0;this.wow=0;this.flut=0;this.hiss=0;this.pop=0;this.low=0;this.lowF=0;this.bright=0;this.bells=[];this.bellAt=0;this.run=12;this.tone=0;this.air=new Float32Array(16384);this.aw=0;
-  this.port.onmessage=e=>{const d=e.data;if(d.set)this.set=d.set;if('on' in d){if(d.on&&!this.on){this.run=12;this.tone=0;this.bellAt=0;}this.on=d.on;}};}
+  this.notes=[];this.next=0;this.step=4;this.seen=0;this.count=0;this.pads=[];this.padAt=0;this.padN=0;this.warm=0;this.warm2=0;this.room=new Float32Array(8192);this.rw=0;this.sway=0;this.swell=0;this.keys=[];this.keyN=0;this.rest=1;this.since=9;this.kl=0;this.kb=0;this.wow=0;this.flut=0;this.hiss=0;this.pop=0;this.low=0;this.lowF=0;this.bright=0;this.bells=[];this.bellAt=0;this.run=6;this.tone=0;this.air=new Float32Array(16384);this.aw=0;
+  this.port.onmessage=e=>{const d=e.data;if(d.set)this.set=d.set;if('on' in d){if(d.on&&!this.on){this.run=6;this.tone=0;this.bellAt=0;}this.on=d.on;}};}
  pitch(){const x=this.mono,n=1024,sr=sampleRate/4;let e=0;for(let i=0;i<n;i++)e+=x[i]*x[i];if(e/n<1e-6)return;let best=0,at=0;const lo=Math.floor(sr/340),hi=Math.floor(sr/75);
   for(let l=lo;l<=hi;l++){let s=0;for(let i=0;i<n-hi;i+=2)s+=x[i]*x[i+l];if(s>best){best=s;at=l;}}
   if(at&&best>e*.16)this.want=clamp(sr/at,85,320);}
@@ -26,10 +26,10 @@ class Voice extends AudioWorkletProcessor{
   const out=Math.tanh(this.spread(this.warm2,.0035)*2.1);return out*.85+this.hiss*.006+this.pop*.5;}
  // small glass bells: a run of them upwards as a recording begins, then a few now and again, each with an echo
  tinkle(){const T=sampleRate;if(this.bellAt--<=0){if(this.run<=0){this.run=2+Math.floor(Math.random()*5);this.tone=Math.floor(Math.random()*8);}
-   this.run--;this.bellAt=Math.round(T*(this.run>0?.06+Math.random()*.07:1+Math.random()*2));const f=1046.5*Math.pow(2,([0,2,4,7,9][this.tone%5]+12*Math.floor(this.tone/5))/12);this.tone=clamp(this.tone+(Math.random()<.8?1:-2),0,11);
+   this.run--;this.bellAt=Math.round(T*(this.run>0?.06+Math.random()*.07:2.2+Math.random()*4.2));const f=1046.5*Math.pow(2,([0,2,4,7,9][this.tone%5]+12*Math.floor(this.tone/5))/12);this.tone=clamp(this.tone+(Math.random()<.8?1:-2),0,11);
    if(this.bells.length>11)this.bells.shift();this.bells.push({f,p:0,a:.55+.45*Math.random(),b:1});}
   let y=0;for(const n of this.bells){n.p+=n.f/T;y+=n.a*(Math.sin(TAU*n.p)+n.b*.45*Math.sin(TAU*2.76*n.p));n.a*=1-3.2/T;n.b*=1-9/T;}
-  const r=this.air,w=this.aw,back=r[(w-Math.round(T*.29)+16384)&16383];r[w]=y*.6+back*.42;this.aw=(w+1)&16383;return (y+back*.8)*.1;}
+  const r=this.air,w=this.aw,back=r[(w-Math.round(T*.29)+16384)&16383];r[w]=y*.6+back*.42;this.aw=(w+1)&16383;return (y+back*.8)*.03;}
  // a new chord with each phrase, and with every second of a long one
  chord(lvl,quiet,follow){const T=sampleRate;this.since+=1/T;if(quiet||lvl<.12)this.rest+=1/T;const speaks=!follow||(!quiet&&lvl>.3);
   if(speaks&&(this.since>1.15||(this.rest>.16&&this.since>.38))){this.since=0;this.bright=1;const c=[[53,60,64,67,69],[55,59,62,65,69],[52,59,62,67,71],[57,60,64,67,71],[50,57,60,64,65],[55,60,62,65,69],[48,55,59,64,67],[48,58,62,64,69]][this.keyN++%8];this.lowF=440*Math.pow(2,((c[0]%12)+36-69)/12);for(const n of this.keys)n.go=0;this.keys=this.keys.filter(n=>n.a>.002).slice(-10);

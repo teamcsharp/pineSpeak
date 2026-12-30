@@ -32,18 +32,14 @@ for (const style of ['wah', 'brr', 'robot', 'melody', 'chorus', 'tinkle', 'chord
   assert.ok(x.every(y => Number.isFinite(y) && Math.abs(y) <= 1));
   assert.ok(rms(x, 1, 6) > .03, `level ${rms(x, 1, 6)}`);
 });
-// How much of the sound is as high as the bells are.
-const high = x => { let s = 0; for (let i = 1; i < x.length; i++) s += (x[i] - x[i - 1]) ** 2; return Math.sqrt(s / x.length); };
-test('the bells ring at the start and throughout, and can be added to any sound', () => {
-  const heard = (style, tinkle, talking = () => true) => { const v = voice(style, true, tinkle); v.port.onmessage({data: {on: true}}); return run(v, 12, talking); };
-  const plain = heard('chorus', false), bells = heard('tinkle', false), added = heard('chorus', true);
-  for (const x of [bells, added]) {
-    assert.ok(x.every(y => Math.abs(y) <= 1));
-    assert.ok(high(x.slice(0, RATE)) > 2 * high(plain.slice(0, RATE)), 'at the start');
-    for (let at = 0; at < 12; at += 4) assert.ok(high(x.slice(at * RATE, (at + 4) * RATE)) > 1.3 * high(plain.slice(at * RATE, (at + 4) * RATE)), `at ${at} seconds`);
-  }
-  assert.ok(rms(heard('songs', true), 0, 12) > .005, 'with a song');
-  assert.equal(rms(heard('silence', true), 0, 12), 0, 'silence stays silent');
+test('the bells ring softly at the start and now and then, and can be added to any sound', () => {
+  const heard = (style, tinkle, seconds) => { const v = voice(style, true, tinkle); v.port.onmessage({data: {on: true}}); return run(v, seconds, () => true); };
+  const bells = heard('songs', true, 24), chorus = heard('chorus', false, 12);  // no song is loaded: only the bells are heard
+  assert.ok(rms(bells, 0, 1) > .003, 'at the start');
+  for (let at = 0; at < 24; at += 8) assert.ok(rms(bells, at, at + 8) > .0008, `from ${at} seconds: ${rms(bells, at, at + 8)}`);
+  assert.ok(rms(bells, 0, 24) < .15 * rms(chorus, 0, 12), `well below the chorus: ${rms(bells, 0, 24)} and ${rms(chorus, 0, 12)}`);
+  for (const x of [heard('tinkle', false, 6), heard('chorus', true, 6)]) assert.ok(x.every(y => Math.abs(y) <= 1));
+  assert.equal(rms(heard('silence', true, 3), 0, 3), 0, 'silence stays silent');
 });
 for (const style of ['chorus', 'chord']) test(`${style} follows the voice`, () => {
   const v = voice(style);
