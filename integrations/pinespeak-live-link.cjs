@@ -28,6 +28,7 @@ const FOCUS_REASONS=Object.freeze({
 // names. "Hops" is the user's name for HardOps, "hopscutter" for HardOps and
 // BoxCutter together. The icons themselves live in pinespeak-activity.html under the same ids.
 const PROJECTS=Object.freeze([
+  ['pinespeak','pine[\\s-]?(?:speak|book|pendant)|pine[\\s\\u2019\\x27-]{0,2}s?[\\s-]?peak'],
   ['docbox','doc[\\s-]?box(?:es)?'],['boxcutter','(?:box|hops?)[\\s-]?cutters?'],['hardops','hard[\\s-]?ops|hops|hops?[\\s-]?cutters?'],
   ['nsolve','(?:n|en)[\\s-]?solve'],['vidbox','vid[\\s-]?box(?:es)?'],['imageboard','image[\\s-]?boards?'],
   ['quanta','quanta'],['pinebox','pine[\\s-]?box'],['gbox','(?:g|gee|jee)[\\s-]?box'],

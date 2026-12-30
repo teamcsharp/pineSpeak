@@ -8,6 +8,12 @@ The notebook window has a right-click menu for pages (named notebooks, cut/copy/
 
 Pendant firmware 1.0.5: one press opens the Notebook, and what one and three presses do is chosen in the Notebook. The screen's animations can be replaced with your own GIFs and videos, drawn in characters, and an idle animation plays every 15 minutes. Watch mode (three presses) keeps only what follows a watched word, then scrolls its results over the pendant.
 
+Every line in the list shows the program the words went to and the project they are for. Words spoken into the pineSpeak folder belong to PineSpeak, which now has its own icon.
+
+A "Thank you." that the speech engine writes for the silence at the end is taken off, unless it is also heard without the silence.
+
+The note shown while dictating follows the pendant: it goes away by itself when the pendant stops.
+
 Every request gets a short written title, made in the background by a small model on Spark.
 
 Playing a recording slides a media player down over the page: pictures of what the recording is about, its title, when and on which device it was said, which computer transcribed it, previous / play / next, a sound meter and a position slider.

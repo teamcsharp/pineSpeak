@@ -5,6 +5,7 @@ import re
 import tempfile
 from pathlib import Path
 import httpx
+from . import phantom
 
 def session_id(value):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",value):
@@ -211,8 +212,24 @@ class Whisper:
         result=response.json()
         if not isinstance(result,dict) or not isinstance(result.get("text"),str):
             raise ValueError("Whisper returned no text field")
-        result["text"]=format_dialogue(result["text"])
+        result["text"]=format_dialogue(await self._really_said(result["text"],buffer.getvalue()))
         return result
+
+    async def _really_said(self,text,wav):
+        """Whisper writes "Thank you." for silence. Such an ending stays only when it is also heard without the silence."""
+        at=phantom.ending(text)
+        if at is None:
+            return text
+        try:
+            part=await asyncio.to_thread(phantom.spoken_part,wav)
+            if part is None:
+                return text
+            response=await self.client.post("/inference",files={"file":("phrase.wav",part,"audio/wav")},data=self._whisper_data(),timeout=60)
+            response.raise_for_status()
+            again=response.json()["text"]
+        except Exception:
+            return text  # never lose words over this check
+        return text if not again.strip() or phantom.ending(again) is not None else text[:at]
 
     async def _transcribe(self,path,on_transcribing):
         from .media import get_cached_wav, _pcm_to_wav_bytes
@@ -239,5 +256,5 @@ class Whisper:
         result=response.json()
         if not isinstance(result,dict) or not isinstance(result.get("text"),str):
             raise ValueError("Whisper returned no text field")
-        result["text"]=format_dialogue(result["text"])
+        result["text"]=format_dialogue(await self._really_said(result["text"],wav_bytes))
         return result

@@ -107,3 +107,11 @@ def test_a_programs_icon_is_sent_once_and_again_after_a_failure():
     show()
     assert len(sent) == 2 and sent[0][0] == "/notebook/programs" and sent[0][1]["window"] == "Home - File Explorer"
     assert link.base64.b64decode(sent[0][1]["icon"]).startswith(b"\x89PNG")
+
+
+def test_a_project_folder_has_its_product():
+    from pinespeak import archive
+    of = lambda folder: archive.spoken_for({"project": folder})
+    assert of("pineSpeak") == ["pinespeak"] and of("pinevoice-stack") == ["pinebox"] and of("img_grab") == ["imageboard"]
+    assert of("vidBox") == ["vidbox"] and of("MangaKit_00_2") == ["mangakit"] and of("PIP3") == [] and archive.spoken_for(None) == []
+    assert archive.projects_in("Pine's Peak and the pine pendant") == ["pinespeak"]

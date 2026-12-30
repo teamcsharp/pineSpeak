@@ -302,7 +302,9 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     speech=worker.casual=nabu.casual=Casual(store)
     buttons=PendantButtons(store,nabu,worker.commands,gadgets,watch,speech)
     button.on_press=buttons.pressed
-    buttons.doing=lambda:{"pendant":button.now(),"nabu":{"step":nabu.activity["phase"],"age":round(time.time()-nabu.activity["at"],2)}}
+    async def doing():
+        return {"pendant":button.now(await button.look()),"nabu":{"step":nabu.activity["phase"],"age":round(time.time()-nabu.activity["at"],2)}}
+    buttons.doing=doing
     notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
                      lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),

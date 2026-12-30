@@ -191,6 +191,12 @@ def initialize(db, history_query):
     db.execute("CREATE INDEX IF NOT EXISTS prompts_due ON prompts(due_at) WHERE reminder=1 AND done_at IS NULL")
     initialize_commands(db)
     load_products(db)
+    # A product that is new here, or known by other words, marks what was already said.
+    known = json.dumps([[p["id"], p["pattern"]] for p in _built_in()])
+    kept = db.execute("SELECT value FROM library_metadata WHERE key='built_in_products'").fetchone()
+    if not kept or kept["value"] != known:
+        db.execute("INSERT OR REPLACE INTO library_metadata(key,value) VALUES('built_in_products',?)", (known,))
+        _mark_again(db, time.time())
     refresh(db, history_query)
 
 
@@ -269,7 +275,11 @@ def _went(part, app, pc, source, logged_at, board, delivered):
 
 def spoken_for(went):
     """The products whose project the words were spoken into, as words typed into a project are about it."""
-    return projects_in(went["project"]) if went and went.get("project") else []
+    if not went or not went.get("project"):
+        return []
+    here = product_id(went["project"])
+    named = [p["id"] for p in projects() if here == p["id"] or here in map(product_id, p.get("folders", ()))]
+    return named or projects_in(re.sub(r"[_.-]+", " ", went["project"]))
 
 
 def _ready(db):

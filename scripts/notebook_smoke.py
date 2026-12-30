@@ -494,6 +494,9 @@ def words_and_devices(page, app):
         (("pendant", "Pendant", "on"), ("nabu", "Nabu", "on"), ("pinevoice", "PineVoice", "off"))]}))
     asked = []
     page.route("**/notebook/pendant/record/*", lambda r: (asked.append(r.request.url.rsplit("/", 1)[-1]), r.fulfill(json={"ok": True})))
+    doing = {"step": "listening"}
+    page.route("**/notebook/casual", lambda r: r.fulfill(json={"on": False, "page": None, "title": None, "words": 0, "last": 0, "show": 0, "doing": {
+        "pendant": {"step": doing["step"], "age": .5, "left": None}, "nabu": {"step": None, "age": 999}}}))
     page.locator("#micTop").click()  # the microphone in the middle starts the pendant, too
     until(lambda: page.locator(".hearing").is_visible(), "listening")
     until(lambda: asked == ["start"] and "recording" in page.locator(".hearing").inner_text(), "the pendant recording")
@@ -513,6 +516,16 @@ def words_and_devices(page, app):
     page.locator(".hearing button", has_text="Stop").click()
     until(lambda: asked == ["start", "stop"], "the pendant stopped")
     assert page.locator(".hearing").count() == 0 and page.locator("#dictate").get_attribute("aria-pressed") == "false"
+    # When the pendant stops by its own button or a pause, the note goes away by itself, and is not sent a stop.
+    page.locator("#micTop").click()
+    until(lambda: page.locator(".hearing").is_visible() and asked == ["start", "stop", "start"] and "speak now" in page.locator(".hearing").inner_text(), "recording again")
+    doing["step"] = "pause"
+    until(lambda: "Keep talking" in page.locator(".hearing").inner_text(), "the pause is told")
+    doing["step"] = "transcribing"
+    until(lambda: page.locator("#micTop").get_attribute("aria-pressed") == "false", "dictation is over at once")
+    page.wait_for_timeout(2700)
+    assert page.locator(".hearing").count() == 0 and asked == ["start", "stop", "start"]
+    page.unroute("**/notebook/casual")
     until(lambda: page.evaluate("!drafts.size"), "saved")
     # The trash can on a row deletes just that entry, after asking.
     page.evaluate("load()")

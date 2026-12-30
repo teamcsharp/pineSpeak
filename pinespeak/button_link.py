@@ -37,12 +37,16 @@ class ButtonLink:
              "transcript.final": "done", "recording.failed": "failed"}
     step = ("off", 0.0)
 
-    def now(self):
-        """What the pendant is doing, for the desktop widget."""
+    def now(self, state=None):
+        """What the pendant is doing, for the desktop widget and the Notebook. `state` is what it says itself."""
         step, at = self.step
+        if state == "RECORDING" and step != "listening":
+            step, at = self.step = ("listening", time.time())
+        elif state == "IDLE" and step == "listening" and time.time() - at > 1:
+            step, at = self.step = ("transcribing" if self.active else "off", time.time())
         s = self.current if self.current and not self.current["closed"] else None
         pause = s.get("pause") if s and step == "listening" else None
-        return {"step": "pause" if pause else step if s or step != "listening" else "off", "age": round(time.time() - at, 2),
+        return {"step": "pause" if pause else step if s or state or step != "listening" else "off", "age": round(time.time() - at, 2),
                 "left": round(max(0, pause["seconds"] - (time.time() - pause["since"])), 2) if pause else None}
 
     IDLE_SECONDS = 2.0  # idle this long without a stop: the stop was lost
@@ -81,6 +85,15 @@ class ButtonLink:
     def expire(self):
         if self.current and not self.current["closed"] and time.time() >= self.current["expires_at"]:
             self.finish(self.current, "lease_expired")
+
+    async def look(self):
+        """The pendant's own state, also when no computer is watching its button."""
+        if time.time() - self.last_snapshot_at > .5:
+            try:
+                await self.journal()
+            except Exception:
+                return None
+        return self.last_snapshot.get("state") if self.last_snapshot.get("connected") else None
 
     async def journal(self, after=0):
         response = await self.client.get("/api/button-events", params={"after": after})
