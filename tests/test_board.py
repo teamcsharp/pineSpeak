@@ -328,7 +328,7 @@ def test_send_to_pine(pinelink, tmp_path):
     wait_for(lambda: any(n == "send.failed" for n, _ in told))
     # "Open" leaves the entry for the notebook window, once.
     ask(pinelink, "POST", "/local/goto", b'{"id":"note:x"}')
-    assert json.loads(ask(pinelink, "GET", "/local/goto")[1]) == {"id": "note:x"} and json.loads(ask(pinelink, "GET", "/local/goto")[1]) == {"id": None}
+    assert json.loads(ask(pinelink, "GET", "/local/goto")[1]) == {"id": "note:x", "draw": None} and json.loads(ask(pinelink, "GET", "/local/goto")[1])["id"] is None
 
 
 def test_the_browser_extension_has_the_id_pinelink_expects(tmp_path):

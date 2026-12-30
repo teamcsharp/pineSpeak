@@ -4,12 +4,12 @@ const test = require('node:test'), assert = require('node:assert'), fs = require
 const dir = path.join(__dirname, '..', 'pinelink', 'window');
 const page = fs.readFileSync(path.join(dir, 'pinespeak-voice.html'), 'utf8');
 const RATE = 48000;
-function voice(style, follow = true) {
+function voice(style, follow = true, tinkle = false) {
   let made = null;
   const code = page.match(/const DSP=`([\s\S]*?)`;/)[1];
   vm.runInNewContext(code, {sampleRate: RATE, Math, Float32Array, AudioWorkletProcessor: class { constructor() { this.port = {postMessage() {}}; } }, registerProcessor: (_, c) => { made = c; }});
   const v = new made();
-  v.port.onmessage({data: {set: {style, volume: 1, follow}}});
+  v.port.onmessage({data: {set: {style, volume: 1, follow, tinkle}}});
   return v;
 }
 // Syllables four times a second at 130 Hz while talking(t) says so.
@@ -24,13 +24,26 @@ function run(v, seconds, talking) {
 }
 const rms = (x, a, b) => { let s = 0; for (let i = a * RATE; i < b * RATE; i++) s += x[i] * x[i]; return Math.sqrt(s / ((b - a) * RATE)); };
 
-for (const style of ['wah', 'brr', 'robot', 'melody', 'chorus', 'chord']) test(`${style} is heard while recording, never overloads`, () => {
+for (const style of ['wah', 'brr', 'robot', 'melody', 'chorus', 'tinkle', 'chord']) test(`${style} is heard while recording, never overloads`, () => {
   const v = voice(style);
   assert.equal(rms(run(v, 1, () => true), 0, 1), 0, 'nothing before a recording');
   v.port.onmessage({data: {on: true}});
   const x = run(v, 6, () => true);
   assert.ok(x.every(y => Number.isFinite(y) && Math.abs(y) <= 1));
   assert.ok(rms(x, 1, 6) > .03, `level ${rms(x, 1, 6)}`);
+});
+// How much of the sound is as high as the bells are.
+const high = x => { let s = 0; for (let i = 1; i < x.length; i++) s += (x[i] - x[i - 1]) ** 2; return Math.sqrt(s / x.length); };
+test('the bells ring at the start and throughout, and can be added to any sound', () => {
+  const heard = (style, tinkle, talking = () => true) => { const v = voice(style, true, tinkle); v.port.onmessage({data: {on: true}}); return run(v, 12, talking); };
+  const plain = heard('chorus', false), bells = heard('tinkle', false), added = heard('chorus', true);
+  for (const x of [bells, added]) {
+    assert.ok(x.every(y => Math.abs(y) <= 1));
+    assert.ok(high(x.slice(0, RATE)) > 2 * high(plain.slice(0, RATE)), 'at the start');
+    for (let at = 0; at < 12; at += 4) assert.ok(high(x.slice(at * RATE, (at + 4) * RATE)) > 1.3 * high(plain.slice(at * RATE, (at + 4) * RATE)), `at ${at} seconds`);
+  }
+  assert.ok(rms(heard('songs', true), 0, 12) > .005, 'with a song');
+  assert.equal(rms(heard('silence', true), 0, 12), 0, 'silence stays silent');
 });
 for (const style of ['chorus', 'chord']) test(`${style} follows the voice`, () => {
   const v = voice(style);

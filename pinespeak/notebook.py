@@ -1075,6 +1075,11 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             speech.dictating(req.on)
         return {"on": req.on}
 
+    @app.get(base + "/notebook/pages/{pid}/said")
+    def said_in(pid: str = RoutePath(pattern=archive.ID), client=read):
+        with store.connection() as db:
+            return {"items": archive.said_in(db, pid)}
+
     @app.post(base + "/notebook/inline")
     def inline(req: Inline, client=write):
         """What was heard is in this page now, so it is no entry of its own in the lists."""

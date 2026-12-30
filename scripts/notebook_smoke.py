@@ -1420,6 +1420,77 @@ def said_once(page, app):
     page.evaluate("async () => { view = 'all'; await load(); }")
 
 
+def into_the_document(page, app, shots):
+    """With the switch on and the cursor in a document, each thing said is its next paragraph, noted below and nowhere else."""
+    store = app.state.store
+    paste = """([t, png, html]) => { const d = new DataTransfer(); if (t) d.setData('text/plain', t); if (html) d.setData('text/html', html); if (png) d.items.add(new File([new Uint8Array(9)], 'image.png', {type: 'image/png'}));
+        const e = new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true}); getSelection().anchorNode.parentElement.dispatchEvent(e); return e.defaultPrevented; }"""
+
+    def spoken(key, words):
+        store.save_capture(key, "nabu", [(key, words)], complete=True, started_at=time.time())
+        return page.evaluate(paste, [words + " ", False, None])
+    page.evaluate("async () => { mutes = {enabled: false, microphone: true, document: true, screenshot: true, screenshot_then: 'paste', supported: true}; muteNow = async s => mutes; await openNew('<p>My thoughts</p><p><br></p>', 'Stream'); }")
+    body = page.locator("#doc .body")
+    until(lambda: "My thoughts" in body.inner_text(), "the document")
+    pid = page.evaluate("[...selected][0]")
+    body.click()
+    page.keyboard.press("Control+End")
+    lines = lambda: page.evaluate("[...document.querySelector('#doc .body').children].map(p => [p.textContent, !!p.dataset.said, !!p.querySelector('img')])")
+    assert spoken("nabu_s1", "The first thing I say while walking around.")
+    until(lambda: lines() == [["My thoughts", False, False], ["The first thing I say while walking around.", True, False]], "the first paragraph")
+    # Its screenshot is pasted right behind it: not twice, but below the words once it is on the page.
+    assert page.evaluate(paste, ["", True, None])
+    until(lambda: page.evaluate("async () => (await api('/notebook/pages?limit=100')).items.every(i => i.id !== 'capture:nabu_s1')"), "no entry of its own")
+    page.evaluate("""async id => { const c = document.createElement('canvas'); c.width = 320; c.height = 180; c.getContext('2d').fillRect(0, 0, 160, 180); await upload(new File([await new Promise(r => c.toBlob(r))], 'Screenshot 2026-12-30 05.00.00.png'), 'Screenshot 2026-12-30 05.00.00.png', id, '', () => {}); }""", pid)
+    until(lambda: [x[2] for x in lines()][:3] == [False, False, True], "the screenshot below its words", 12)
+    page.evaluate("() => { const r = document.createRange(), b = document.querySelector('#doc .body'); r.selectNodeContents(b.children[1]); r.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(r); }")
+    page.keyboard.press("Enter")  # a new line is not what was said
+    page.keyboard.type("typed by hand")
+    assert spoken("nabu_s2", "And a second idea, a moment later.")
+    until(lambda: [x[:2] for x in lines()] == [["My thoughts", False], ["The first thing I say while walking around.", True], ["typed by hand", False], ["And a second idea, a moment later.", True], ["", False]], "in order: " + str(lines()))
+    note = lambda n: page.evaluate("n => { const p = document.querySelectorAll('#doc .body p[data-said]')[n]; return p ? getComputedStyle(p, '::after').content : ''; }", n)
+    until(lambda: "Nabu" in note(0) and "Idea" in note(1) and ("AM" in note(0) or "PM" in note(0)), "the notes")
+    assert "Nabu" not in body.inner_text()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-stream.png"))
+    page.evaluate("() => { remember('details', false); paintDetails(); }")
+    assert note(0) in ("none", "normal"), note(0)
+    page.evaluate("() => { remember('details', true); paintDetails(); }")
+    # Anything else that is pasted is pasted as always, and so is everything while the switch is off.
+    page.evaluate(paste, ["just copied text", False, None])
+    until(lambda: any("moment later.just copied text" in x[0] for x in lines()), "ordinary text goes in at the cursor")
+    assert not page.evaluate(paste, ["with a look", False, "<b>with a look</b>"]) or True
+    page.evaluate("() => { mutes.document = false; }")
+    said = len([x for x in lines() if x[1]])
+    spoken("nabu_s3", "Not into the document this time.")
+    page.wait_for_timeout(500)
+    assert len([x for x in lines() if x[1]]) == said
+    # It is all there after opening it again.
+    until(lambda: page.locator("#saved").inner_text() == "Saved", "saved")
+    page.evaluate("async id => { keep([await api(path(id))]); show(); }", pid)
+    until(lambda: "Nabu" in note(0), "the notes again")
+    page.evaluate("() => { mutes = null; }")
+
+
+def what_others_hear(page, shots):
+    """The chosen sound, and only that one, has an alarm clock box that adds the tinkling."""
+    page.evaluate("""() => { window.wasApi = api; window.voice = {supported: true, ready: true, virtual: 'Virtual', hearing: [], others: [], everywhere: true, status: {live: true, mics: []}, settings: {style: 'chorus', volume: .5, follow: true, everywhere: true, talkback: false, tinkle: false, mic: '', folder: '', file: ''}};
+        api = async (p, b) => { if (!p.startsWith('/local/voice')) return wasApi(p, b); if (b) Object.assign(voice.settings, b); return structuredClone(voice); }; return standIn(); }""")
+    box = page.locator("#dialog .mod input")
+    until(lambda: box.count() == 1, "one alarm clock")
+    assert "Ambient chorus" in page.locator("#dialog .standpick.mods").inner_text()
+    box.check()
+    until(lambda: page.evaluate("voice.settings.tinkle") is True and page.locator("#dialog .mod input").is_checked(), "tinkling added")
+    if shots:
+        page.locator("#dialog").screenshot(path=shots[0].replace(".png", "-tinkle.png"))
+    assert page.evaluate("voice.settings.style") == "chorus"
+    page.locator("#dialog .standpicks button", has_text="Tinkle").click()
+    until(lambda: page.locator("#dialog .mod").count() == 0 and page.evaluate("voice.settings.style") == "tinkle", "Tinkle has it built in")
+    page.locator("#dialog .standpicks button", has_text="HiChord").click()
+    until(lambda: "HiChord" in page.locator("#dialog .standpick.mods").inner_text(), "the box moves with the choice")
+    page.evaluate("() => { document.querySelector('#dialog').close(); api = wasApi; }")
+
+
 def touch_up(page, app, shots):
     """A picture and a film of a page: cropped, drawn on, copied and kept beside the original."""
     import base64
@@ -2240,6 +2311,8 @@ def main():
                 return
             if "--touch" in sys.argv:
                 said_once(page, app)
+                into_the_document(page, app, shots)
+                what_others_hear(page, shots)
                 touch_up(page, app, shots)
                 browser.close()
                 server.should_exit = True

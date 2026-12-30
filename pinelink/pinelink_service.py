@@ -304,6 +304,7 @@ def load_config() -> dict[str, Any]:
                     "stand_in",
                     "screenshot",
                     "screenshot_then",
+                    "speak_into_document",
                 ):
                     if key in saved and saved[key] not in (None, ""):
                         cfg[key] = saved[key]
@@ -1495,13 +1496,13 @@ class StandIn:
     PineSpeak's window program passes your microphone on to a virtual one, which Discord listens to, and swaps
     the sound during a recording. This keeps the choices, says when something is recorded, and hands out songs."""
 
-    STYLES = ("off", "wah", "brr", "robot", "melody", "chorus", "chord", "songs", "file", "silence")
+    STYLES = ("off", "wah", "brr", "robot", "melody", "chorus", "tinkle", "chord", "songs", "file", "silence")
     SONGS = r"\\10.89.1.125\QuickSwap\PineBoxRecordings\Live Events"
     VIRTUAL = re.compile(r"steam streaming microphone|vb-audio|voicemeeter", re.I)
     KINDS = {".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac"}
 
     def __init__(self, saved: Any, launch: Any = None) -> None:
-        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "everywhere": True, "talkback": False, "mic": "", "folder": self.SONGS, "file": ""})
+        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": self.SONGS, "file": ""})
         self.real = ""  # the microphone Windows had as its default before the virtual one took that place
         self.launch = launch
         self._change = threading.Condition()
@@ -1521,7 +1522,7 @@ class StandIn:
             new["style"] = asked["style"]
         if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
             new["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
-        for key in ("follow", "everywhere", "talkback"):
+        for key in ("follow", "everywhere", "talkback", "tinkle"):
             if isinstance(asked.get(key), bool):
                 new[key] = asked[key]
         for key in ("mic", "folder", "file"):
@@ -2936,6 +2937,9 @@ class PineLinkService:
         if body.get("screenshot_then") in Snapshots.THEN:
             save_config_values({"screenshot": True, "screenshot_then": body["screenshot_then"]})
             self.snapshots.then, self.snapshots.on = body["screenshot_then"], self.win32.is_win
+        if isinstance(body.get("document"), bool):  # PineNote itself puts the words into the page the cursor is in
+            save_config_values({"speak_into_document": body["document"]})
+            self.config["speak_into_document"] = body["document"]
         if isinstance(body.get("talkback"), bool):
             self.stand_in.change({"talkback": body["talkback"]})
             save_config_values({"stand_in": self.stand_in.settings})
@@ -2945,7 +2949,7 @@ class PineLinkService:
             self.capture_mute.release("pinebox")
         return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled,
                 "screenshot": self.snapshots.on, "screenshot_then": self.snapshots.then,
-                "talkback": self.stand_in.settings["talkback"], "supported": self.win32.is_win}
+                "talkback": self.stand_in.settings["talkback"], "document": self.config.get("speak_into_document") is True, "supported": self.win32.is_win}
 
     def _spoken(self, asked: dict[str, Any]) -> dict[str, Any]:
         """When a recording began and which page its words are on: by its name, or by how long ago it began."""
@@ -4092,7 +4096,7 @@ def make_handler(service: PineLinkService):
                     return
                 if sub == "/local/mute":  # what goes quiet on this PC while the pendant or Nabu records; the same switches as in the bubble
                     asked = self._read_json() if method == "POST" else {}
-                    answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "talkback") if k in asked})
+                    answer = service.capture_mute_request({k: asked[k] for k in ("enabled", "microphone", "screenshot", "screenshot_then", "talkback", "document") if k in asked})
                     self._send_raw(200, json.dumps(answer).encode("utf-8"))
                     return
                 if sub == "/local/widgets" and method == "GET":  # other small windows on the desktop, for making PineSpeak's as large

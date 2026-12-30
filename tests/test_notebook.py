@@ -958,3 +958,24 @@ def test_no_function_of_the_window_replaces_another():
     page = (Path(__file__).parents[1] / "pinespeak/static/notebook.html").read_text(encoding="utf-8")
     names = Counter(re.findall(r"^(?:async )?function (\w+)", page, re.M))
     assert len(names) > 100 and [n for n, many in names.items() if many > 1] == []
+
+
+def test_a_paragraph_knows_what_it_was_spoken_as(store):
+    say(store, "First thought", key="one")
+    say(store, "Second thought is an idea", key="two")
+    with store.connection() as db:
+        page = archive.create(db, "<p>Mine</p>", "Thoughts")["id"]
+        said = [r["id"] for r in db.execute("SELECT id FROM prompts WHERE source!='note' ORDER BY seq")]
+        db.execute("INSERT INTO prompt_files VALUES('" + "a" * 32 + "',?,'b','','','Screenshot 1.png','Pictures',1,'c',1)", (said[0],))
+        archive.update(db, page, {"page": f'<p>Mine</p><p data-said="{said[0]}">First thought</p><p data-said="x:1" data-evil="1">Second</p><div data-said="{said[1]}">x</div>'}, "me")
+        for pid in said:
+            archive.put_inline(db, pid, page)
+        kept = archive.get(db, page)
+        assert kept["page"].count("data-said") == 1 and f'<p data-said="{said[0]}">' in kept["page"] and "data-evil" not in kept["page"]
+        assert kept["text"].split() == ["Mine", "First", "thought", "Second", "x"]  # no note among the words
+        assert [f["name"] for f in kept["files"]] == ["Screenshot 1.png"]  # its screenshot came along
+        notes = archive.said_in(db, page)
+        assert [n["id"] for n in notes] == said and [n["idea"] for n in notes] == [False, True] and archive.said_in(db, said[0]) == []
+        assert notes[0]["title"] == ""
+        archive.update(db, said[0], {"title": "Walking around"}, "me")
+        assert archive.said_in(db, page)[0]["title"] == "Walking around"

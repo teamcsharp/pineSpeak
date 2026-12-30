@@ -553,6 +553,15 @@ def put_inline(db, pid, page):
         raise KeyError(page)
     if not db.execute("UPDATE prompts SET inline_in=?,updated_at=? WHERE id=? AND source!='note'", (page, time.time(), pid)).rowcount:
         raise KeyError(pid)
+    db.execute("UPDATE prompt_files SET page=? WHERE page=?", (page, pid))  # its screenshot is shown where the words are
+
+
+def said_in(db, page):
+    """What was spoken into a page, for the small notes below its paragraphs."""
+    flat = lambda t: re.sub(r"[^\w]+", " ", t or "").strip().casefold()
+    return [{**{k: i[k] for k in ("id", "source", "spoken_at", "day", "idea", "reminder", "command")},
+             "title": "" if flat(i["text"]).startswith(flat(i["title"])) else i["title"]}  # a title that only repeats the words says nothing
+            for i in (get(db, r["id"]) for r in db.execute("SELECT id FROM prompts WHERE inline_in=? AND removed_at IS NULL ORDER BY spoken_at", (page,)).fetchall())]
 
 
 def update(db, pid, changes, actor):
@@ -832,6 +841,8 @@ class _Cleaner(HTMLParser):
                 kept += ' href="' + html.escape(value) + '" rel="noreferrer noopener" target="_blank"'
         if tag in _MARKABLE and given.get("data-tag") in _MARKS:
             kept += ' data-tag="' + given["data-tag"] + '"' + (' data-done="1"' if given.get("data-done") == "1" else "")
+        if tag == "p" and re.fullmatch(ID, given.get("data-said") or ""):  # the entry this paragraph was spoken as
+            kept += ' data-said="' + given["data-said"] + '"'
         if tag in ("td", "th"):
             self.words.append(" ")
         self.out.append("<" + tag + kept + ">")

@@ -10,6 +10,8 @@ Pendant firmware 1.0.5: one press opens the Notebook, and what one and three pre
 
 Talkback plays the sound that replaces your voice on this computer too. Words dictated while PineNote's list is in front no longer appear twice.
 
+With "Speak Into the Open Document" on, each prompt becomes a paragraph of the page the cursor is in, with a small note of when and what about. A new sound, Tinkle, adds glass bells to the ambient chorus, and the bells can be added to the other sounds.
+
 A screenshot can go with every prompt: the screen the mouse is on is captured as a recording starts and is kept with the words, pasted after them, or left on the clipboard. Pictures and films on a page can be cropped, drawn on and copied from their right-click menu.
 
 The widget's list shows icons without names while an entry runs by, and a click on an entry copies it. The widget's corners are easier to take hold of.
