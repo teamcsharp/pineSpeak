@@ -20,6 +20,8 @@ The Notebook's list is set apart by day and hour, and can be sorted by 15 minute
 
 The Notebook's sidebar can be collapsed to a column of icons.
 
+Links to videos in the Notebook have a player under them. Corrections typed on a page are learned: a word heard wrong is written right from then on. The list can be shown without icons.
+
 The Notebook's Draw tab draws on the pages themselves, with pens, highlighter, eraser, lasso, ruler, shapes, rule lines, replay, and handwriting turned into text or math on Spark.
 
 Pine Box's install button for Live Link now also adds a Windows service, PineLink, that starts with the computer. It starts PineLink on the user's desktop at sign-in, and again if it stops.

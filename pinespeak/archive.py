@@ -50,7 +50,8 @@ REVISION_SECONDS = 600
 DAY = "coalesce(filed_day,date(spoken_at,'unixepoch','localtime'))"
 PLACE = "coalesce(place,spoken_at)"
 LEVELS = 2  # subpages, and subpages of those
-_ADDED = {"ink": "TEXT",  # what is drawn on the page, see ink.py
+_ADDED = {"learned_for": "TEXT",  # the wording whose corrections were already learned from, see learning.py
+          "ink": "TEXT",  # what is drawn on the page, see ink.py
           "filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "unread": "INTEGER NOT NULL DEFAULT 0",
           "whole": "INTEGER NOT NULL DEFAULT 0",  # short, but meant: never a failed capture
           "board": "INTEGER NOT NULL DEFAULT 0",  # put on the Quick Board

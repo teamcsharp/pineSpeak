@@ -95,6 +95,9 @@ PRAGMA user_version=7;
 class StoreConflict(ValueError):
     """A library mutation conflicts with active work or a tombstone."""
 
+VOCABULARY_LIMIT = 1000  # words corrected by themselves
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = path
@@ -384,7 +387,7 @@ class Store:
                 continue
             seen.add(key)
             out.append({"wrong": w, "right": r})
-            if len(out) >= 200:
+            if len(out) >= VOCABULARY_LIMIT:
                 break
         return out
 
@@ -395,7 +398,7 @@ class Store:
 
     @staticmethod
     def _replace_term(text, wrong, right):
-        if not text or not wrong or not right or wrong == right:
+        if not text or not wrong or not right or wrong == right or wrong.lower() not in text.lower():
             return text
         left_b = r"(?<!\w)" if re.match(r"\w", wrong[0]) else ""
         right_b = r"(?!\w)" if re.match(r"\w", wrong[-1]) else ""
@@ -414,7 +417,8 @@ class Store:
                 return right
             if matched.isupper() and len(matched) > 1:
                 return right.upper()
-            if matched[0].isupper():
+            # "M-Line" always has its capital; only one that starts a sentence is kept.
+            if matched[0].isupper() and not (wrong[0].isupper() and re.search(r"[^\s.!?:]\s*$", text[:match.start()])):
                 return right[0].upper() + right[1:]
             return right
 
@@ -476,7 +480,7 @@ class Store:
             existing = self._read_vocab(db)
             next_rules = [item for item in existing if item["wrong"].lower() != w.lower()]
             next_rules.insert(0, {"wrong": w, "right": r})
-            next_rules = next_rules[:200]
+            next_rules = next_rules[:VOCABULARY_LIMIT]
             db.execute(
                 "INSERT INTO library_metadata(key,value) VALUES('vocabulary_corrections',?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

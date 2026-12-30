@@ -18,7 +18,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, commands, devices, product_icons, references
+from . import archive, board, commands, devices, learning, product_icons, references
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -184,6 +184,17 @@ class Dictating(BaseModel):
 class Forget(BaseModel):
     model_config = ConfigDict(extra="forbid")
     wrong: str = Field(min_length=1, max_length=80)
+
+
+class Learn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    page: str | None = Field(default=None, pattern=archive.ID)
+
+
+class Refuse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    wrong: str = Field(min_length=1, max_length=80)
+    right: str = Field(min_length=1, max_length=80)
 
 
 class Words(BaseModel):
@@ -681,7 +692,17 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.get(base + "/notebook/words")
     def corrections(client=read):
-        return {"items": spoken.listing(store)}
+        return {"items": spoken.listing(store), "maybe": learning.maybe(store)}
+
+    @app.post(base + "/notebook/words/learn")
+    def learn_words(req: Learn, client=write):
+        """Learn from what was just corrected by hand on a page."""
+        return learning.learn(store, req.page)
+
+    @app.post(base + "/notebook/words/refuse")
+    def refuse_word(req: Refuse, client=write):
+        learning.settle(store, req.wrong, req.right, True)
+        return {"maybe": learning.maybe(store)}
 
     @app.get(base + "/notebook/words/count")
     def word_count(word: str = Query(max_length=80), client=read):

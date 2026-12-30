@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import archive
+from . import archive, learning
 
 
 def _term(word):
@@ -55,6 +55,7 @@ def correct(store, wrong, right, everywhere=True, pid=None, product=None, meanin
         entry = pid if pid and not everywhere and not pid.startswith("note:") else None
         try:
             store.add_vocabulary_correction(wrong, right, history_id=entry, update_history=everywhere, actor=actor)
+            learning.settle(store, wrong, right, False)
         except KeyError:
             pass  # the library entry is in the trash; its page is corrected below
     fix = lambda text: store.apply_vocabulary(text, [{"wrong": wrong, "right": right}])
@@ -81,6 +82,8 @@ def forget(store, wrong):
     """Stop correcting a word. Pages already corrected keep the right one."""
     right = next((r["right"] for r in store.get_vocabulary() if r["wrong"].lower() == store._clean_vocab_term(wrong).lower()), None)
     rules = store.delete_vocabulary_correction(wrong)["rules"]
+    if right:
+        learning.settle(store, wrong, right, True)
     if right and right.lower() not in {r["right"].lower() for r in rules}:
         with store.connection() as db:
             db.execute("BEGIN IMMEDIATE")

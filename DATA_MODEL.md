@@ -29,6 +29,8 @@ An interrupted deleting reservation becomes delete_unconfirmed during exclusive 
 
 The notebook adds four tables with CREATE TABLE IF NOT EXISTS and no schema version change: prompts (one page per thing said, or per page made by hand; removed_at hides it), prompt_revisions (earlier wording), voice_commands (phrases, target, template) and command_runs (unique per prompt, so nothing runs twice). Trashing or deleting a library entry leaves its page. Two more tables hold named notebooks: prompt_books (removed_at hides one) and prompt_book_pages. Added columns on prompts: filed_day and place (where a page was moved to; spoken_at never changes), parent (subpages) and unread. prompt_products holds icons made for tags (removed_at hides one); the files they were cut from are in data/products.
 
+prompts.ink holds what is drawn on a page (ink.py) and prompts.learned_for the wording whose corrections were already learned from. library_metadata learned_words keeps corrections that were refused, are only suspected, or were learned by themselves (learning.py).
+
 prompts.whole marks a short page as meant, so it is not listed as a failed capture; which pages are is worked out when listed and never stored.
 
 The Quick Board adds prompts.board and the table prompt_files (one row per file on a page). The files themselves are in data/board, named by prompt_files.blob; copied pages share one, and it is deleted with the last row that names it. References from pages to entries are worked out when shown and never stored; only corrections are: board_words (words added to or taken off an entry), board_choices (an entry put on or taken off one page) and board_settings (how closely words must match, and words to ignore).

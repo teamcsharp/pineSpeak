@@ -818,6 +818,66 @@ def draw_tab(page, app, shots):
     assert "typed" in page.locator("#doc .body").inner_text()
 
 
+def films_and_learning(page, app, shots):
+    """A player under a video link, out of the way of a selection, and words learned from a correction."""
+    from pinespeak import learning
+    learning.dictionary = lambda: frozenset("i want an player on the page inline video".split())
+    page.route("**/*youtube-nocookie.com/**", lambda r: r.fulfill(body="<body style='background:#345'>player", content_type="text/html"))
+    app.state.store.save_capture("nabu_f1", "nabu", [("nabu_f1", "I want an M-Line video player on the page")], complete=True, started_at=time.time())
+    page.click('#tabs >> text="Home"')
+    page.evaluate("day = null; load()")
+    page.locator("#rows .row", has_text="M-Line").click()
+    body, film = page.locator("#doc .body"), page.locator("#films .film")
+    body.click()
+    page.keyboard.press("Control+End")
+    for line in ("https://www.youtube.com/watch?v=HZ2VmKjxFn8&t=1m5s", "after the video"):
+        page.keyboard.press("Enter")
+        page.keyboard.type(line)
+    until(lambda: film.count() == 1 and film.is_visible(), "a player")
+    assert film.get_attribute("src") == "https://www.youtube-nocookie.com/embed/HZ2VmKjxFn8?rel=0&start=65"
+    box = lambda text: page.evaluate("""t => { const w = document.createTreeWalker($('doc').querySelector('.body'), 4); let n;
+        while ((n = w.nextNode())) if (n.data.includes(t)) { const r = document.createRange(); r.selectNodeContents(n); const b = r.getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; } }""", text)
+    page.evaluate("$('page').scrollTop = 0")
+    page.wait_for_timeout(100)
+    link, after, at = box("youtube"), box("after the"), film.bounding_box()
+    assert link[1] + link[3] <= at["y"] and at["y"] + at["height"] <= after[1], (link, at, after)
+    until(lambda: page.locator("#saved").inner_text() == "Saved", "saved")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-film.png"))
+    # Dragging a selection takes the player away, and only words and links are copied. It is back once nothing is selected.
+    first = box("M-Line")
+    page.mouse.move(first[0] + 2, first[1] + 8)
+    page.mouse.down()
+    page.mouse.move(first[0] + 60, first[1] + 10, steps=4)
+    until(lambda: not film.is_visible(), "hidden while dragging")
+    end = box("after the")
+    assert abs(box("M-Line")[1] - first[1]) < 2 and end[1] < after[1] - 200, (first, end)
+    page.mouse.move(end[0] + end[2] + 5, end[1] + 10, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(150)
+    assert not film.is_visible()
+    page.keyboard.press("Control+c")
+    copied = page.evaluate("navigator.clipboard.readText()")
+    assert "watch?v=HZ2VmKjxFn8" in copied and "after the video" in copied and "player\n" not in copied.replace("video player", ""), copied
+    page.keyboard.press("ArrowLeft")
+    until(lambda: film.is_visible(), "the player is back")
+    page.mouse.dblclick(first[0] + 5, first[1] + 8)
+    page.wait_for_timeout(150)
+    assert film.is_visible(), "a word elsewhere does not hide it"
+    # Correct the word by typing, go to another page: it is learned, and can be taken back.
+    page.evaluate("""() => { const b = $('doc').querySelector('.body'), n = document.createTreeWalker(b, 4).nextNode(); getSelection().setBaseAndExtent(n, 10, n, 16); }""")
+    page.keyboard.type("inline")
+    assert "an inline video" in body.inner_text(), body.inner_text()
+    page.locator("#rows .row").last.click()
+    page.locator("#learned", has_text="inline").wait_for()
+    assert app.state.store.apply_saved_vocabulary("a new M-Line list") == "a new inline list"
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-learned.png"))
+    page.click("#learned >> text=Undo")
+    until(lambda: app.state.store.get_vocabulary() == [], "taken back")
+    assert film.count() == 0
+
+
 def quick_board(browser, port, root, shots, problems):
     """Paste and drop anything on the Quick Board, through a real PineLink, and take it out again."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -1269,6 +1329,7 @@ def main():
                 print("notebook quick board passed")
                 return
             if "--draw" in sys.argv:
+                films_and_learning(page, app, shots)
                 draw_tab(page, app, shots)
                 browser.close()
                 server.should_exit = True
@@ -1402,6 +1463,14 @@ def main():
             page.click("#copyMd")
             page.set_viewport_size({"width": 1400, "height": 860})
             until(lambda: arrows.count() == 0, "everything fits again")
+            # The list as words only.
+            page.click("#faces")
+            shown = page.locator("#rows .row").evaluate_all("all => all.flatMap(r => [...r.children].filter(n => n.offsetWidth).map(n => n.className))")
+            assert set(shown) == {"t", "n"}, set(shown)
+            if shots:
+                page.screenshot(path=shots[0].replace(".png", "-words.png"))
+            page.click("#faces")
+            assert page.locator("#rows .row .ico:visible").count()
             # The sidebar as icons only: everything in it still works, and that is remembered.
             side = page.locator("#side")
             wide = side.evaluate("n => n.offsetWidth")
@@ -1429,7 +1498,7 @@ def main():
                 page.mouse.up()
                 until(lambda: (side.evaluate("n => n.offsetWidth") <= 48) == (to == 30), "dragging the edge")
             tops = page.locator(".listhead > :visible").evaluate_all("all => all.map(n => n.getBoundingClientRect()).map(r => (r.top + r.bottom) / 2)")
-            assert len(tops) == 5 and max(tops) - min(tops) < 3, tops  # one row
+            assert len(tops) == 6 and max(tops) - min(tops) < 3, tops  # one row
             page.click("#productBy")
             tiles = page.locator("#pop.tiles button")
             assert tiles.count() == page.locator("#product option").count() and tiles.locator("img").count() == tiles.count() - 1
