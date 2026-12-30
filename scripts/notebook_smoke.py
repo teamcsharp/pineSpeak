@@ -1519,7 +1519,42 @@ def touch_up(page, app, shots):
         page.mouse.move(b["x"] + u * k, b["y"] + v * k)
         page.mouse.up()
     status = page.locator("#dialog [role=status]")
+
+    def seen():
+        """Where the picture lies in the editor now, once it has stopped gliding."""
+        page.wait_for_timeout(350)
+        return [float(n) for n in cv.get_attribute("data-view").split(",")]
+
+    def inside(x, y):
+        v = seen()
+        return b["x"] + (x - v[0]) * b["width"] / v[2], b["y"] + (y - v[1]) * b["width"] / v[2]
+
+    def pull(x, y, u, v):
+        """A drag in the picture's own measure, however far it is zoomed."""
+        (a, c), (d, e) = inside(x, y), inside(u, v)
+        page.mouse.move(a, c)
+        page.mouse.down()
+        page.mouse.move((a + d) / 2, (c + e) / 2)
+        page.mouse.move(d, e)
+        page.mouse.up()
     drag(200, 100, 600, 300)
+    v = seen()
+    assert 400 < v[2] < 520 and v[0] < 200 and v[0] + v[2] > 600, "zoomed to the frame, with a little around it: " + str(v)
+    # An edge pulled past the side brings more of the picture into view.
+    x, y = inside(600, 200)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(b["x"] + b["width"] + 20, y, steps=3)
+    until(lambda: float(cv.get_attribute("data-view").split(",")[2]) > 560, "more of the picture")
+    page.mouse.up()
+    assert int(status.inner_text().split()[0]) > 440, status.inner_text()
+    page.keyboard.press("Control+z")
+    seen()
+    page.mouse.move(*inside(400, 200))
+    page.mouse.wheel(0, 400)
+    assert seen()[2] > v[2] + 50, "the wheel zooms out"
+    page.locator('#dialog button[aria-label^="Show the whole picture"]').click()
+    assert seen()[2] == 800
     assert "400 × 200" in status.inner_text(), status.inner_text()
     drag(600, 300, 700, 350)  # by its corner
     assert "500 × 250" in status.inner_text(), status.inner_text()
@@ -1529,9 +1564,9 @@ def touch_up(page, app, shots):
     page.locator('#dialog .dot[title="Colour #ffee00"]').click()
     for name, at in (("Rectangle", (250, 130, 330, 200)), ("Arrow", (600, 300, 420, 180)), ("Ellipse", (500, 150, 650, 250)), ("Pen", (220, 300, 320, 320)), ("Highlighter", (450, 320, 650, 320))):
         tool(name)
-        drag(*at)
+        pull(*at)
     tool("Text")
-    page.mouse.click(b["x"] + 230 * k, b["y"] + 220 * k)
+    page.mouse.click(*inside(230, 220))
     page.keyboard.type("Move this")
     page.keyboard.press("Enter")
     assert page.locator(".touchtext").count() == 0
@@ -1554,10 +1589,96 @@ def touch_up(page, app, shots):
     drag(0, 200, 400, 200)
     assert "400 × 400" in status.inner_text(), status.inner_text()
     page.keyboard.press("Control+z")
+    seen()
     assert "800 × 400" in status.inner_text(), status.inner_text()
     page.keyboard.press("Control+y")
-    page.locator("#dialog button", has_text="Keep It on the Page").click()
+    page.locator("#dialog button", has_text="Add as a Second").click()
     until(lambda: page.locator("#doc .file", has_text="Screenshot 1, edited.png").count() == 1 and card.count() == 1, "kept beside the original")
+    # A picture alone is just the picture: its name and icons come with a click on it, and go with a click elsewhere.
+    about = card.locator(".about")
+    page.locator("#doc .title").click()
+    assert not about.is_visible() and page.locator("#doc .files .more").count() == 0
+    card.click()
+    until(about.is_visible, "its options")
+    assert about.locator('button[aria-label="Add files to this page"]').is_visible() and "Screenshot 1.png" in about.inner_text()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-picked.png"))
+    page.locator("#doc .title").click()
+    page.wait_for_timeout(300)
+    assert not about.is_visible(), page.evaluate("[document.activeElement.outerHTML.slice(0,200), picked?.n?.outerHTML.slice(0,200), [...document.querySelectorAll('.file')].map(n => n.className).join('|')]")
+    # In the text: a frame is drawn, a click beside the window makes that the picture of the document.
+    page.evaluate("""async () => { const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 800; c.height = 400; g.fillStyle = 'rgb(0,0,200)'; g.fillRect(0, 0, 400, 400); g.fillStyle = 'rgb(200,0,0)'; g.fillRect(400, 0, 400, 400);
+        const b = await new Promise(r => c.toBlob(r)); await dropMedia({files: [[new File([b], 'Shot.png', {type: 'image/png'}), 'Shot.png']], folders: [], text: '', html: ''}, {body: document.querySelector('#doc .body'), before: null}); }""")
+    img = page.locator("#doc .body img[data-file]")
+    size = lambda: page.evaluate("() => { const n = document.querySelector('#doc .body img[data-file]'); return [n.alt, n.naturalWidth, n.naturalHeight]; }")
+    until(lambda: img.count() == 1, "the picture in the text")
+    first = img.get_attribute("data-file")
+    img.click()
+    until(lambda: page.locator(".picbar .about").is_visible(), "the options of a picture in the text")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-pickedtext.png"))
+    page.locator('.picbar button[aria-label="Crop and draw"]').click()
+    until(lambda: cv.count() == 1 and cv.bounding_box()["width"] > 300, "the editor from the icon")
+    b = cv.bounding_box()
+    k = b["width"] / 800
+    tool("Crop")
+    drag(500, 100, 700, 200)
+    if shots:
+        page.wait_for_timeout(350)
+        page.screenshot(path=shots[0].replace(".png", "-cropped.png"))
+    page.mouse.click(5, 5)
+    until(lambda: not page.evaluate("$('dialog').open") and size() == ["Shot, cropped.png", 200, 100], "the crop is the picture: " + str(size()))
+    shown = lambda: page.locator("#doc .files .file .about b").all_text_contents()
+    until(lambda: not any(n.startswith("Shot") for n in shown()), "the original is not shown a second time: " + str(shown()))
+    # Opened again it is the original with that frame, which can be made larger; OK applies it.
+    img.click(button="right")
+    assert "Back to the Original" in entries(), entries()
+    page.locator("#menu button", has_text="Crop and Draw").click()
+    until(lambda: cv.count() == 1 and cv.bounding_box()["width"] > 300, "the editor a third time")
+    b = cv.bounding_box()
+    assert "200 × 100" in status.inner_text() and seen()[2] < 300, status.inner_text()
+    page.locator('#dialog button[aria-label^="Show the whole picture"]').click()
+    pull(500, 150, 300, 150)
+    assert "400 × 100" in status.inner_text(), status.inner_text()
+    right, edge = page.locator("#dialog .okay").bounding_box(), page.locator("#dialog").bounding_box()
+    assert edge["x"] + edge["width"] - right["x"] - right["width"] < 30, "OK is in the right corner"
+    page.locator("#dialog .okay").click()
+    until(lambda: size()[1:] == [400, 100], "the larger crop: " + str(size()))
+    until(lambda: not any(n.startswith("Shot") for n in shown()), "one picture only: " + str(shown()))
+    # A click below the picture puts the cursor there, one line and no more, and a double click does too.
+    page.wait_for_timeout(700)
+    img.scroll_into_view_if_needed()
+    r = img.bounding_box()
+    count = lambda: page.evaluate("document.querySelector('#doc .body').children.length")
+    page.evaluate("() => { const b = document.querySelector('#doc .body'); while (b.lastElementChild.textContent === '' && !b.lastElementChild.querySelector('img')) b.lastElementChild.remove(); }")
+    n = count()
+    under = page.evaluate("([x, y]) => document.elementFromPoint(x, y).outerHTML.slice(0, 160)", [r["x"] + 20, r["y"] + r["height"] + 25])
+    page.mouse.click(r["x"] + 20, r["y"] + r["height"] + 25)
+    page.keyboard.type("After the picture")
+    assert count() == n + 1 and page.evaluate("document.querySelector('#doc .body').lastElementChild.textContent") == "After the picture", under
+    page.mouse.dblclick(r["x"] + r["width"] + 40, r["y"] + 30)
+    page.keyboard.type("Between")
+    assert count() == n + 2 and page.evaluate("[...document.querySelector('#doc .body').children].slice(-2).map(p => p.textContent)") == ["Between", "After the picture"]
+    y = page.evaluate("document.querySelector('#doc .body').lastElementChild.getBoundingClientRect().bottom")
+    page.mouse.dblclick(r["x"] + 30, y + 30)
+    page.keyboard.type("Last")
+    assert page.evaluate("document.querySelector('#doc .body').lastElementChild.textContent") == "Last" and count() == n + 3
+    # Esc asks before it throws a crop away, and Cancel changes nothing.
+    page.wait_for_timeout(300)
+    img.dblclick()
+    page.locator('#dialog button[aria-label="Crop and draw"]').click()
+    until(lambda: cv.count() == 1 and cv.bounding_box()["width"] > 300, "the editor a fourth time")
+    b = cv.bounding_box()
+    page.locator('#dialog button[aria-label^="Show the whole picture"]').click()
+    pull(700, 150, 600, 150)
+    page.keyboard.press("Escape")
+    assert page.evaluate("$('dialog').open") and "Apply this?" in status.inner_text()
+    page.keyboard.press("Escape")
+    until(lambda: not page.evaluate("$('dialog').open"), "closed")
+    assert size()[1:] == [400, 100]
+    img.click(button="right")
+    page.locator("#menu button", has_text="Back to the Original").click()
+    until(lambda: size() == ["Shot.png", 800, 400] and img.get_attribute("data-file") == first, "the original again")
     with tempfile.TemporaryDirectory() as folder:
         film = Path(folder) / "f.webm"
         subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=15:d=3", "-c:v", "libvpx", "-deadline", "realtime", "-b:v", "1M", str(film)], check=True, stdin=subprocess.DEVNULL)
@@ -1565,7 +1686,7 @@ def touch_up(page, app, shots):
     page.evaluate("""async b64 => { const b = Uint8Array.from(atob(b64), c => c.charCodeAt(0)); await toBoard({files: [[new File([b], 'Clip.webm', {type: 'video/webm'}), 'Clip.webm']], folders: [], text: '', html: ''}, [...selected][0]); }""", raw)
     clip = page.locator("#doc .file", has_text="Clip.webm")
     until(lambda: clip.count() == 1, "the film on the page")
-    clip.locator(".about").click(button="right")
+    clip.click(button="right")
     assert entries()[0] == "Crop, Cut and Draw...", entries()
     page.locator("#menu button", has_text="Crop, Cut").click()
     until(lambda: cv.count() == 1 and cv.bounding_box()["width"] > 300 and page.locator("#dialog .trim").is_visible(), "the film editor")
@@ -1577,10 +1698,19 @@ def touch_up(page, app, shots):
     drag(150, 200, 350, 100)
     if shots:
         page.locator("#dialog").screenshot(path=shots[0].replace(".png", "-touchfilm.png"))
-    page.locator("#dialog button", has_text="Put It on the Page").click()
+    page.locator("#dialog button", has_text="Add as a Second Film").click()
     until(lambda: page.locator("#doc .file", has_text="Clip, edited.mp4").count() == 1, "the new film", 60)
     size = page.locator("#doc .file", has_text="Clip, edited.mp4").locator("video").evaluate("async v => { if (!v.videoWidth) await new Promise(r => v.onloadedmetadata = r); return [v.videoWidth, v.videoHeight, v.duration]; }")
     assert size[:2] == [320, 180] and 2.5 < size[2] < 3.4, size
+    # OK puts the cropped film where the first one was.
+    clip.click(button="right")
+    page.locator("#menu button", has_text="Crop, Cut").click()
+    until(lambda: cv.count() == 1 and cv.bounding_box()["width"] > 300, "the film editor again")
+    b = cv.bounding_box()
+    tool("Crop")
+    pull(320, 60, 600, 240)
+    page.locator("#dialog .okay").click()
+    until(lambda: page.locator("#doc .file", has_text="Clip, cropped.mp4").count() == 1 and clip.count() == 0, "the cropped film instead of the first", 60)
     # PineLink leaves an entry and its screenshot to draw on.
     fid = page.evaluate("items.get([...selected][0]).files.find(f => f.name === 'Screenshot 1.png').id")
     page.evaluate("fid => openLeft({id: 'capture:nabu_t1', draw: fid})", fid)

@@ -28,7 +28,7 @@ function read() {
   s.size = Math.round(Math.min(MOST, Math.max(LEAST, s.size)));
   return s;
 }
-let state = read(), widget = null, hand = null, notebook = null, now = {}, commands = [], timer = null, reached = true;
+let state = read(), widget = null, hand = null, notebook = null, now = {}, commands = [], timer = null, reached = true, missed = 0;
 function keep(change) {
   state = {...state, ...change};
   try { fs.mkdirSync(HOME, {recursive: true}); fs.writeFileSync(STORE + '.new', JSON.stringify(state)); fs.renameSync(STORE + '.new', STORE); } catch (e) { console.warn(e.message); }
@@ -157,7 +157,7 @@ const tell = () => { if (widget && !widget.isDestroyed()) widget.webContents.sen
 async function watch() {
   clearTimeout(timer);
   if (!widget) return;
-  try { const got = await ask('/notebook/casual'); now = wanted === null ? got : {...got, on: wanted, devices: now.devices}; reached = true; } catch { reached = false; }
+  try { const got = await ask('/notebook/casual'); now = wanted === null ? got : {...got, on: wanted, devices: now.devices}; reached = true; missed = 0; } catch { reached = ++missed < 3; }  // one late answer is not worth a message
   if (!widget) return;
   tell();
   const busy = ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
