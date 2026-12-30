@@ -249,20 +249,60 @@ def follows(db, spoken_at):
     return {1: "ideas", 2: "reminders"}.get(row["awaiting_idea"]) if row else None
 
 
+# Part of a search: program:"Visual Studio Code" project:"vidBox" tab:"main.py" pc:"DESK". A quote inside has a \\ before it.
+_WENT = re.compile(r'(?<!\S)(program|project|tab|pc):"((?:[^"\\]|\\.)*)"', re.I)
+
+
+def _went(part, app, pc, source, logged_at, board, delivered):
+    if part in ("project", "product") and not app:
+        return None
+    item = {"app": app, "pc": pc, "source": source, "logged_at": logged_at, "board": board, "delivered": delivered}
+    if part == "pc":
+        return (pc or "").rsplit("@", 1)[-1].strip().casefold() or None
+    went = where(item) or {}
+    if part == "product":
+        return json.dumps(spoken_for(went))
+    if part == "program":
+        return (went.get("app") or app_name(app) or "").casefold() or None
+    return (went.get(part) or "").casefold() or None
+
+
+def spoken_for(went):
+    """The products whose project the words were spoken into, as words typed into a project are about it."""
+    return projects_in(went["project"]) if went and went.get("project") else []
+
+
+def _ready(db):
+    failed.use(db)
+    db.create_function("went", 7, _went)
+
+
 def _where(view="all", q="", project=None, day=None, book=None, failures=False):
+    went = lambda part: f"went('{part}',{_APP},{_PC},prompts.source,prompts.logged_at,prompts.board,{_HOW})"
+    in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
-    clauses += {"ideas": ["idea=1"], "reminders": ["reminder=1"], "projects": ["projects!='[]'"], "commands": ["run.id IS NOT NULL"],
-                "requests": ["idea=0", "reminder=0", "projects='[]'", "run.id IS NULL", "board=0"], "board": ["board=1"], "failed": failed.WHERE}.get(view, [])
+    clauses += {"ideas": ["idea=1"], "reminders": ["reminder=1"], "projects": [in_project], "commands": ["run.id IS NOT NULL"],
+                "requests": ["idea=0", "reminder=0", "NOT " + in_project, "run.id IS NULL", "board=0"], "board": ["board=1"], "failed": failed.WHERE}.get(view, [])
     # Clear noises have a list of their own. Searching still finds them everywhere.
     if not failures and not q.strip() and view not in ("failed", "removed", "board"):
         clauses.append("NOT (" + " AND ".join(["failed_sure(text)", *failed.WHERE]) + ")")
-    for word in q.split():
+    for m in _WENT.finditer(q):
+        part, name = m[1].lower(), re.sub(r"\\(.)", r"\1", m[2]).strip()
+        clause = went(part) + "=?"
+        args.append(name.casefold())
+        if part == "project":  # and what was said about it elsewhere
+            for pid in [p["id"] for p in projects() if name and p["id"] == product_id(name)]:
+                clause = "(" + clause + " OR EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?))"
+                args.append(pid)
+        clauses.append(clause)
+    for word in _WENT.sub(" ", q).split():
         term = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
         clauses.append("(text LIKE ? ESCAPE '\\' OR coalesce(title,auto_title) LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR original LIKE ? ESCAPE '\\')")
         args += [term] * 4
     if project:
-        clauses.append("EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?)")
-        args.append(project)
+        clauses.append("(EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?) OR (projects_set=0 AND "
+                       f"EXISTS(SELECT 1 FROM json_each(coalesce({went('product')},'[]')) WHERE value=?)))")
+        args += [project, project]
     if book:
         clauses.append("prompts.id IN (SELECT prompt_id FROM prompt_book_pages WHERE book_id=?)")
         args.append(book)
@@ -275,6 +315,8 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False):
 # What the delivery of an entry was recorded under.
 _SESSION = ("CASE WHEN prompts.source='note' THEN NULL WHEN prompts.id LIKE 'recording:%' THEN (SELECT session_id FROM recordings WHERE id=substr(prompts.id,11)) "
             "ELSE substr(prompts.id,9) END")
+_TRACE = "(SELECT t.@ FROM dictation_traces t WHERE t.session_id=" + _SESSION + ")"
+_PC, _APP, _HOW = (_TRACE.replace("@", name) for name in ("client_name", "target_app", "delivery_mode"))
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'count',n)) FROM (SELECT min(id) AS id,CASE top WHEN '' THEN name ELSE top END AS name,"
             "CASE top WHEN '' THEN kind ELSE 'Folders' END AS kind,sum(size) AS size,count(*) AS n,top='' AS loose "
@@ -282,9 +324,9 @@ _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,"
             "coalesce((SELECT seconds FROM watch_clips w WHERE prompts.id='capture:'||w.id),(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL)) AS audio_seconds,"
             "(EXISTS(SELECT 1 FROM watch_clips w WHERE prompts.source!='note' AND prompts.id='capture:'||w.id) OR EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL)) AS has_audio,run.id AS command_run,run.command_name,run.target AS command_target,run.state AS command_state,"
-            "run.reply AS command_reply,(SELECT t.client_name FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS pc,"
-            "(SELECT t.target_app FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS app,"
-            "(SELECT t.delivery_mode FROM dictation_traces t WHERE t.session_id=" + _SESSION + ") AS delivered")
+            "run.reply AS command_reply," + _PC + " AS pc,"
+            + _APP + " AS app,"
+            + _HOW + " AS delivered")
 
 
 _APPS = ("Antigravity", "Visual Studio Code", "PineSpeak Notebook", "Pine Box", "File Explorer", "Discord", "Notepad", "Mozilla Firefox", "Google Chrome",
@@ -355,6 +397,8 @@ def _view(row):
     if item["reminder"] and item["page"] is None:
         steps = json.loads(item["steps"]) if item["steps"] and item["steps_for"] == item["text"] else reminders.steps(item["text"])
     names, went = json.loads(item["projects"]), where(item)
+    if not item["projects_set"]:
+        names = list(dict.fromkeys([*spoken_for(went), *names]))
     return {"id": item["id"], "source": item["source"], "title": item["title"] or (reminders.titled(item["auto_title"] or title) if item["reminder"] else item["auto_title"] or title), "steps": steps, "own_title": item["title"],
             "text": item["text"], "page": item["page"], "ink": json.loads(item["ink"]) if item["ink"] else None, "original": item["original"], "spoken_at": item["spoken_at"],
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
@@ -367,7 +411,7 @@ def _view(row):
 
 
 def listing(db, limit=500, offset=0, order="newest", **where):
-    failed.use(db)
+    _ready(db)
     sql, args = _where(**where)
     way = "ASC" if order == "oldest" else "DESC"
     total = db.execute("SELECT count(*)" + sql, args).fetchone()[0]
@@ -376,7 +420,7 @@ def listing(db, limit=500, offset=0, order="newest", **where):
 
 
 def days(db, **where):
-    failed.use(db)
+    _ready(db)
     sql, args = _where(**where)
     rows = db.execute("SELECT " + DAY + " AS day,count(*) AS count,sum(idea) AS ideas" + sql + " GROUP BY day ORDER BY day DESC", args)
     items = [dict(r) for r in rows]

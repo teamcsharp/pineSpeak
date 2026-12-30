@@ -10,15 +10,15 @@ import logging
 from . import commands
 
 log = logging.getLogger("pinespeak.devices")
-CHOICES = {"notebook": "Open the Notebook", "watch": "Start or end watch mode", "command": "Run a voice command", "dictation": "Turn Nabu dictation on or off",
+CHOICES = {"notebook": "Open the Notebook", "casual": "Casual speak on or off", "watch": "Start or end watch mode", "command": "Run a voice command", "dictation": "Turn Nabu dictation on or off",
            "sync": "Fetch new recordings", "none": "Nothing on the computer"}
 PRESSES = {"single": 1, "triple": 3}
 _KEY = "pendant_buttons"
 
 
 class PendantButtons:
-    def __init__(self, store, nabu, center, gadgets, watch=None):
-        self.watch = watch
+    def __init__(self, store, nabu, center, gadgets, watch=None, casual=None):
+        self.watch, self.casual = watch, casual
         self.store, self.nabu, self.center, self.gadgets, self.tasks = store, nabu, center, gadgets, set()
 
     def _set_up(self, db):
@@ -65,17 +65,23 @@ class PendantButtons:
         except Exception:
             log.exception("Pendant button failed")
 
+    async def run(self, todo, key):
+        """Do one of the choices, for a press or for the desktop widget."""
+        if todo["do"] == "casual":
+            self.casual.switch()
+        elif todo["do"] == "watch":
+            self.watch.toggle()
+        elif todo["do"] == "dictation":
+            on = self.nabu.status()["mode"] == "dictation"
+            self.nabu.set_mode("assistant" if on else "dictation")
+        elif todo["do"] == "sync":
+            await self.gadgets.act("pendant", "sync")
+        elif todo["do"] == "command":
+            await self.center.order(todo["text"], key)
+
     async def _do(self, todo, gesture_id):
         try:
-            if todo["do"] == "watch":
-                self.watch.toggle()
-            elif todo["do"] == "dictation":
-                on = self.nabu.status()["mode"] == "dictation"
-                self.nabu.set_mode("assistant" if on else "dictation")
-            elif todo["do"] == "sync":
-                await self.gadgets.act("pendant", "sync")
-            elif todo["do"] == "command":
-                await self.center.order(todo["text"], "press:" + gesture_id)
+            await self.run(todo, "press:" + gesture_id)
             log.info("Pendant button: %s", CHOICES[todo["do"]] + (f" ({todo['text']})" if todo["do"] == "command" else ""))
         except Exception as exc:
             log.warning("Pendant button: %s", exc if isinstance(exc, commands.CommandError) else type(exc).__name__)

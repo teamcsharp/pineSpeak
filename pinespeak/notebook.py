@@ -22,6 +22,7 @@ from . import archive, board, clips, commands, devices, learning, product_icons,
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
+from .casual import Casual
 from .live_link import LiveError
 from .pendant_screen import FRAME, MAX_FRAMES, NotNow
 from .store import StoreConflict
@@ -81,6 +82,8 @@ class MoveParts(BaseModel):
     day: MovePart
     spread: MovePart
     icons: MovePart = MovePart(on=True, start=2900, length=900)
+    spoken: MovePart = MovePart(on=True, start=3500, length=1000)
+    words: MovePart = MovePart(on=True, start=3800, length=1000)
 
 
 FontName = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[\w .-]+$")]
@@ -130,6 +133,7 @@ class PageChange(BaseModel):
     reminder: bool = False
     due: float | None = Field(default=None, ge=0, le=32503680000)
     done: bool = False
+    seen: float | None = Field(default=None, ge=0)  # when the window last had this page
 
 
 class NewClip(BaseModel):
@@ -192,7 +196,13 @@ class Speech(BaseModel):
 
 class Press(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    do: Literal["notebook", "watch", "command", "dictation", "sync", "none"]
+    do: Literal["notebook", "casual", "watch", "command", "dictation", "sync", "none"]
+    text: str = Field("", max_length=600)
+
+
+class CasualDo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    do: Literal["on", "off", "casual", "new", "show", "watch", "command", "dictation", "sync"]
     text: str = Field("", max_length=600)
 
 
@@ -400,13 +410,13 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return {"id": pid}
 
     @app.get(base + "/notebook/days")
-    def days(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
+    def days(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
              book: str | None = Query(None, pattern=_BOOK_ID), client=read):
         with store.connection() as db:
             return {**archive.days(db, view=view, q=q, project=project, book=book), "page": app.state.notebook_version}
 
     @app.get(base + "/notebook/pages")
-    def pages(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
+    def pages(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
               day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), order: Literal["newest", "oldest"] = "newest",
               limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0),
               book: str | None = Query(None, pattern=_BOOK_ID), client=read):
@@ -414,7 +424,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             return archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day, book=book)
 
     @app.get(base + "/notebook/export")
-    def export(view: View = "all", q: str = Query("", max_length=500), project: str | None = None,
+    def export(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
                format: Literal["md", "json"] = "md", client=read):
         with store.connection() as db:
             items = archive.listing(db, -1, 0, "oldest", view=view, q=q, project=project, failures=True)["items"]
@@ -734,6 +744,29 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         except (httpx.HTTPError, commands.CommandError) as exc:
             raise HTTPException(503, str(exc) or "No answer")
 
+    @app.get(base + "/notebook/casual")
+    def casual_view(client=read):
+        """Is casual speak on, and which document is being spoken?"""
+        return buttons.casual.view()
+
+    @app.post(base + "/notebook/casual")
+    async def casual_do(req: CasualDo, client=write):
+        """What a click on the desktop widget does, and the same from the Notebook."""
+        speech = buttons.casual
+        if req.do in ("on", "off"):
+            return speech.switch(req.do == "on")
+        if req.do == "new":
+            return speech.fresh()
+        if req.do == "show":
+            return speech.show()
+        try:
+            await buttons.run({"do": req.do, "text": req.text}, "widget:" + uuid.uuid4().hex)
+        except commands.CommandError as exc:
+            raise HTTPException(422, str(exc))
+        except (httpx.HTTPError, LiveError, NotNow) as exc:
+            raise HTTPException(503, str(exc) or "That did not work right now")
+        return speech.view()
+
     @app.get(base + "/notebook/buttons")
     def button_view(client=read):
         """What one and three presses of the pendant's button do."""
@@ -903,7 +936,14 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         with store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                changed = archive.update(db, pid, req.model_dump(exclude_unset=True), client["name"])
+                changes, joined = req.model_dump(exclude_unset=True), ""
+                seen = changes.pop("seen", None)
+                if req.page and seen is not None:  # casual speak may have added words while this page was being typed on
+                    joined = Casual.missed(db, pid, seen)
+                    changes["page"] += joined
+                changed = archive.update(db, pid, changes, client["name"])
+                if joined:
+                    changed["joined"] = joined
             except KeyError:
                 raise HTTPException(404, "Page not found")
         if req.page:

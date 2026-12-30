@@ -1,0 +1,111 @@
+"""Casual speak: words go into one growing document in the background. Nothing is typed or copied on the computer.
+
+Spark decides this, so it holds for the pendant and Nabu alike and on every computer. Each thing said is
+still an entry of its own, kept under the document as a subpage.
+"""
+import html
+import json
+import logging
+import time
+from datetime import datetime
+
+from . import archive
+from .adapters import format_dialogue
+
+log = logging.getLogger("pinespeak.devices")
+_KEY, KEEP = "casual_speak", 300
+ENTRY = {"name": "Casual speak", "target": "document"}  # older clients leave words alone when they come with a command
+
+
+def _read(db):
+    row = db.execute("SELECT value FROM library_metadata WHERE key=?", (_KEY,)).fetchone()
+    try:
+        state = json.loads(row["value"]) if row else {}
+    except ValueError:
+        state = {}
+    return {"on": False, "page": None, "last": 0, "added": [], "show": 0, **state}
+
+
+def _write(db, state):
+    db.execute("INSERT INTO library_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (_KEY, json.dumps(state)))
+
+
+def _page(db, state):
+    return state["page"] and db.execute("SELECT id,page,text,title,spoken_at FROM prompts WHERE id=? AND removed_at IS NULL", (state["page"],)).fetchone()
+
+
+def _paragraph(text):
+    return "".join("<p>" + html.escape(part.strip(), quote=False) + "</p>" for part in text.splitlines() if part.strip())
+
+
+class Casual:
+    def __init__(self, store):
+        self.store = store
+
+    def _view(self, db, state):
+        page = _page(db, state)
+        return {"on": state["on"], "page": page["id"] if page else None, "title": page["title"] if page else None,
+                "words": len((page["text"] or "").split()) if page else 0, "last": state["last"], "show": state["show"]}
+
+    def view(self):
+        with self.store.connection() as db:
+            return self._view(db, _read(db))
+
+    def _change(self, change):
+        with self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = _read(db)
+            change(db, state)
+            _write(db, state)
+            return self._view(db, state)
+
+    def switch(self, on=None):
+        """Turn it on or off. Turned on again the same day, it goes on in the same document."""
+        def change(db, state):
+            state["on"] = (not state["on"]) if on is None else bool(on)
+            page = _page(db, state)
+            if state["on"] and page and datetime.fromtimestamp(max(state["last"], page["spoken_at"])).date() != datetime.now().date():
+                state["page"] = None
+        return self._change(change)
+
+    def fresh(self):
+        """The next words start a new document."""
+        return self._change(lambda db, state: state.update(page=None, on=True))
+
+    def show(self):
+        """Ask the computers to show the desktop widget again."""
+        return self._change(lambda db, state: state.update(show=time.time()))
+
+    def take(self, prompt_id, text):
+        """Add words to the document while casual speak is on. None when it is off, so they are delivered as usual."""
+        try:
+            if not self.view()["on"]:
+                return None
+            words = format_dialogue(self.store.apply_saved_vocabulary(str(text or "").strip()))
+            if not words:
+                return None
+
+            def change(db, state):
+                if not state["on"] or any(a["id"] == prompt_id for a in state["added"]):
+                    return
+                part, page = _paragraph(words), _page(db, state)
+                if page:
+                    archive.update(db, page["id"], {"page": (page["page"] or _paragraph(page["text"])) + part}, "casual speak")
+                else:
+                    day = datetime.now()
+                    state["page"] = archive.create(db, part, f"Casual speak, {day:%B} {day.day}")["id"]
+                db.execute("UPDATE prompts SET parent=? WHERE id=? AND parent IS NULL", (state["page"], prompt_id))
+                # The page's own time, so that a window which has these words is not given them twice.
+                now = db.execute("SELECT updated_at FROM prompts WHERE id=?", (state["page"],)).fetchone()[0]
+                state["last"] = now
+                state["added"] = [*state["added"], {"id": prompt_id, "page": state["page"], "at": now, "part": part}][-KEEP:]
+            view = self._change(change)
+            return {"id": view["page"], "title": view["title"], "words": view["words"]}
+        except Exception:
+            log.exception("casual_speak_failed")
+            return None  # delivered as usual, never lost
+
+    @staticmethod
+    def missed(db, page_id, seen):
+        """What was said since the window last had this page, so that saving it there does not drop those words."""
+        return "".join(a["part"] for a in _read(db)["added"] if a["page"] == page_id and a["at"] > seen)

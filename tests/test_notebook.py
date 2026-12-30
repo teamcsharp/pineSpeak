@@ -874,6 +874,22 @@ def test_entries_say_which_pc_and_program_they_went_to(store):
         assert archive.app_name(window) == name, window
     assert page(store, "capture:one")["where"] == {"app": "Visual Studio Code", "project": "pineSpeak", "tab": "main.py", "pc": "DESK", "how": None}
     assert page(store, "capture:two")["where"] == {"app": "PineSpeak", "project": None, "tab": None, "pc": None, "how": "said"}
+    # The project a window is open on is what the words are about, and each part can be searched for.
+    say(store, "make the timeline longer", key="three")
+    store.trace_upsert("three", client_name="PineBox@NUC", target_app='A "new" tab - vidBox - Visual Studio Code')
+    say(store, "the vidbox timeline again", key="four")
+    three = page(store, "capture:three")
+    assert three["projects"] == ["vidbox"] and three["where"]["tab"] == 'A "new" tab'
+    with store.connection() as db:
+        find = lambda q="", **more: sorted(i["id"][8:] for i in archive.listing(db, q=q, **more)["items"])
+        assert find('program:"visual studio code"') == ["one", "three"] and find('project:"pineSpeak"') == ["one"]
+        assert find('project:"vidBox"') == ["four", "three"] == find(project="vidbox")
+        assert find('tab:"A \\"new\\" tab"') == ["three"] and find('pc:"DESK"') == ["one"] and find('pc:"DESK" timeline') == []
+        assert find('program:"Visual Studio Code" longer') == ["three"] and find('program:"Visual') == []
+        assert find(view="projects") == ["four", "one", "three"] and find(view="requests") == ["two"]
+        assert archive.days(db, view="projects")["counts"]["projects"] == 3
+        archive.update(db, "capture:three", {"projects": []}, "test")
+        assert archive.get(db, "capture:three")["projects"] == [] and find(project="vidbox") == ["four"]
     alone = {"app": None, "pc": None, "delivered": None, "board": 0, "source": "clip", "logged_at": time.time() - 60}
     assert archive.where(alone) == {"app": "On the go", "project": None, "tab": None, "pc": None, "how": "away"}
     assert archive.where({**alone, "logged_at": time.time()}) is None  # still being handed to a computer
@@ -895,7 +911,7 @@ def test_the_transition_design_is_shared_and_pages_can_differ(config):
     app, url, writer = create_app(config, start_worker=False, mount_mcp=False), BASE + "/notebook/transition", auth("write-test-token")
     part = {"on": True, "start": 100, "length": 600, "x": 0, "y": -40}
     design = {"on": True, "place": "left", "size": 100, "colour": "#a3a5a6", "time_font": "Neon", "day_font": "Bfont", "seconds": True, "hour24": False,
-              "month": "month", "motion": "roll", "landing": "soft", "speed": 100, "parts": {k: part for k in ("month", "digits", "ampm", "line", "day", "spread", "icons")}}
+              "month": "month", "motion": "roll", "landing": "soft", "speed": 100, "parts": {k: part for k in ("month", "digits", "ampm", "line", "day", "spread", "icons", "spoken", "words")}}
     with TestClient(app) as c:
         assert c.get(url, headers=auth()).json() == {"design": None, "pages": {}}
         assert c.post(url, json=design, headers=auth()).status_code == 403

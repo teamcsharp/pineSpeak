@@ -3011,7 +3011,9 @@ def make_handler(service: PineLinkService):
                     self._pass_through(method, sub + ("?" + query if query else ""))
                     return
                 if sub == "/local/open" and method == "POST":  # clicking the title of Clipboard History
-                    self._read_body(1024)
+                    page = self._read_json().get("id")
+                    if isinstance(page, str) and re.fullmatch(r"[a-z]+:[A-Za-z0-9_-]{1,90}", page):
+                        service.notebook_goto = page
                     service.events.publish("notebook.open", {"source": "history"})
                     self._send_raw(200, b'{"ok":true}')
                     return

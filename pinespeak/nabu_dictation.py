@@ -53,6 +53,7 @@ class ExternalDictationRouter:
         self._notebook_seen: deque[str] = deque(maxlen=64)
         self._close_history_at = 0.0
         self.reminders = None  # reminders.Due, set by the API
+        self.casual = None  # casual.Casual, set by the API
         self._page_until = 0.0  # the Notebook is taking dictation until then
         self._load_persisted_mode()
 
@@ -318,6 +319,9 @@ class ExternalDictationRouter:
             if command:  # Spark carries it out; the bubble says so instead of "inserted"
                 inject = False
                 self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": "command", "at": now}
+            elif inject and not self.page_listens and self.casual and self.casual.take(f"capture:{capture_id}", cleaned):
+                inject = False
+                self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": "casual", "at": now}
             elif inject and self.page_listens:  # the page puts the words in; typing them too would double them
                 inject = False
                 self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": "inserted", "at": now}

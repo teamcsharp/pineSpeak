@@ -25,6 +25,7 @@ from .extraction import LatestExtraction, ExtractionError
 from .integration import dictation_contract
 from .auth import AuthMiddleware
 from . import notebook
+from .casual import Casual
 from .pendant_buttons import PendantButtons
 from .pendant_screen import PendantScreen
 from .devices import Devices,listen
@@ -298,7 +299,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     screen=PendantScreen(store,config.data_dir/"pendant_screen",config.clip_url)
     titles=Titles(store,config.ollama_url,config.title_model)
     watch=WatchMode(store,live,worker,screen,config.data_dir/"watch")
-    buttons=PendantButtons(store,nabu,worker.commands,gadgets,watch)
+    speech=worker.casual=nabu.casual=Casual(store)
+    buttons=PendantButtons(store,nabu,worker.commands,gadgets,watch,speech)
     button.on_press=buttons.pressed
     notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
                      lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",

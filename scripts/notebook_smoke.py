@@ -555,8 +555,10 @@ def sections(page, shots):
         choose(name)
         until(lambda: name in page.locator("#sortBy").get_attribute("title") and heads() and sorted(names()) == sorted(newest), name)
     # A click on a section's name chooses what comes first, and that is remembered.
+    choose("By project")
+    until(lambda: page.locator("#rows .group.pick").count() >= 1, "sections by project")
     choose("By application")
-    until(lambda: len(heads(".pick")) >= 1, "sections to choose from")
+    until(lambda: "By application" in page.locator("#sortBy").get_attribute("title") and len(heads(".pick")) >= 1 and "No project" not in heads(".pick"), "sections to choose from")
     last = page.locator("#rows .pick .t").last.inner_text()
     page.locator("#rows .pick").first.click()
     if shots:
@@ -775,7 +777,7 @@ def transitions(page, app, shots):
     page.click("#engine")
     stage = page.locator(".engine .wstage .when")
     stage.wait_for()
-    assert page.locator(".engine .wlane").count() == 7
+    assert page.locator(".engine .wlane").count() == 9
     page.select_option(".engine .sets select >> nth=0", "flip")
     until(lambda: page.locator(".engine .wstage .faces").count() > 5, "cards")
     clip = page.locator(".engine .wclip").nth(3)
@@ -793,7 +795,12 @@ def transitions(page, app, shots):
     assert 5 < level < 16, level
     # Every row has the same space to the next, whatever the fonts: measured on the letters' own boxes.
     gaps = page.evaluate("""() => { const r = [...document.querySelector('.engine .wstage .when .in').children].map(n => n.getBoundingClientRect()); return r.slice(1).map((q, k) => q.top - r[k].bottom); }""")
-    assert len(gaps) == 4 and max(gaps) - min(gaps) < .6 and 10 < gaps[0] < 16, gaps
+    assert len(gaps) == 5 and max(gaps) - min(gaps) < .6 and 7 < gaps[0] < 16, gaps
+    # Below the icons: how long it was spoken and how many words, each with its name under it.
+    counts = page.evaluate("""() => [...document.querySelectorAll('.engine .wstage .wcount')].map(b => { const r = q => b.querySelector(q).getBoundingClientRect(); return {title: b.title, below: r('.wword').top >= r('.wnum').bottom - 1, right: b.getBoundingClientRect().right}; })""")
+    edge = page.evaluate("document.querySelector('.engine .wstage .when').getBoundingClientRect().right")
+    assert [c["title"] for c in counts] == ["0:17 time spoken", "6 words spoken"] and all(c["below"] and c["right"] <= edge + 1 for c in counts), (counts, edge)
+    assert page.locator("#doc .wcount").count() == 1  # typed or silent pages have no time spoken
     # A part of the picture is clicked, then moved with the arrow keys, the arrows around it, or by dragging.
     page.locator(".engine .run input").evaluate("n => { n.value = n.max; n.dispatchEvent(new Event('input')); }")
     month, spot = page.locator(".engine .wstage .wword.over"), lambda: page.evaluate("(() => { const r = q => document.querySelector(q).getBoundingClientRect(); return [r('.engine .wstage .wword.over').top - r('.engine .wstage .clock').top, r('.engine .wstage .wword.over').left - r('.engine .wstage .clock').left]; })()")
@@ -1076,8 +1083,18 @@ def reminders_and_clipboard(page, app, shots):
     until(lambda: "Antigravity" in line(), "the real one again")
     assert " ".join(page.locator("#doc .whereto").inner_text().split()) == "Typed into Antigravity \u203a pinevoice-stack \u203a Pinebox App Performance Optimization \u00b7 DESK"
     assert page.locator("#doc .whereto").bounding_box()["y"] > page.locator("#doc .meta").bounding_box()["y"]
+    # Clicking the program, project, tab or computer lists everything that went there.
+    everything = page.locator("#rows .row").count()
+    for part, name in (("project", "pinevoice-stack"), ("app", "Antigravity"), ("tab", "Pinebox App Performance Optimization"), ("pc", "DESK")):
+        page.locator(f"#doc .whereto button.{part}").click()
+        until(lambda: page.locator("#asked").inner_text() == "In " + name, "the search for " + name)
+        until(lambda: page.locator("#rows .row").count() == 1 and "oven" in page.locator("#rows .row").inner_text(), "what went to " + name)
+    page.locator("#doc .whereto button.app").click(modifiers=["Control"])
+    until(lambda: page.locator("#asked").inner_text() == "In DESK \u203a Antigravity", "both together")
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-where.png"))
+    page.locator("#unfind").click()
+    until(lambda: page.locator("#rows .row").count() == everything and page.locator("#unfind").is_hidden(), "the whole list")
     # A title that is cut short scrolls after two seconds, and goes on with the rest.
     row = page.locator("#rows .row", has_text="filament")
     row.hover()
@@ -1550,6 +1567,10 @@ def refreshes_itself(browser, port, app):
     row = page.locator("#rows .row", has_text="A recorded thought")
     page.locator("#views .row", has_text="All requests").click()
     row.wait_for()
+    # The play buttons in the list are off at first; the button above the list shows them.
+    assert row.locator(".do.play").count() == 1 and not row.locator(".do.play").is_visible()
+    page.click("#plays")
+    assert row.locator(".do.play").is_visible() and page.evaluate("recall('list.plays')") is True
     row.locator(".do.play").click()
     until(lambda: page.evaluate("!player.paused && player.currentTime > 0.2"), "playing")
     assert "on" in row.locator(".do.play").get_attribute("class")
@@ -1760,7 +1781,7 @@ def main():
             page.keyboard.press("Control+C")
             until(lambda: clip() == run, "all copied from the list")
             page.click("#copyRich")
-            rich = "navigator.clipboard.read().then(i => i[0].getType('text/html')).then(b => b.text())"
+            rich = "navigator.clipboard.read().then(i => i[0].getType('text/html')).then(b => b.text()).catch(() => '')"
             until(lambda: page.evaluate(rich).count("margin-bottom") >= 3, "formatted copy is single-spaced")
             assert "<h2" not in page.evaluate(rich) and page.evaluate(rich).count("<br") == 2
             titles()
@@ -1769,7 +1790,20 @@ def main():
             until(lambda: clip() not in ("", run) and SAID[1] in clip(), "with titles")
             titles()
             rows.nth(3).click()
-            assert page.locator("#doc .head:visible").count() == 1 and not page.locator("#copyShown").is_visible()  # one page keeps its heading
+            assert page.locator("#doc .head:visible").count() == 1  # one page keeps its heading
+            # With one page the corner button is only there near the mouse, and copies the text without its title.
+            shown = lambda: float(page.locator("#copyShown").evaluate("n => getComputedStyle(n).opacity"))
+            paper = page.locator("#page").bounding_box()
+            page.mouse.move(paper["x"] + 400, paper["y"] + 300)
+            until(lambda: shown() == 0, "no corner button away from the corner")
+            page.mouse.move(paper["x"] + 60, paper["y"] + 45)
+            until(lambda: .5 < shown() < .7, "a faint corner button")
+            page.evaluate("navigator.clipboard.writeText('')")
+            page.click("#copyShown")
+            until(lambda: clip() == page.locator("#doc .body").inner_text().strip() != "", "the page's text copied")
+            until(lambda: shown() == 1, "a clear button under the mouse")
+            if shots:
+                page.screenshot(path=shots[0].replace(".png", "-corner.png"))
             # Edit with formatting; it is saved without pressing anything.
             body = page.locator("#doc .body").first
             body.click()
@@ -1846,7 +1880,7 @@ def main():
                 page.mouse.up()
                 until(lambda: (side.evaluate("n => n.offsetWidth") <= 48) == (to == 30), "dragging the edge")
             tops = page.locator(".listhead > :visible").evaluate_all("all => all.map(n => n.getBoundingClientRect()).map(r => (r.top + r.bottom) / 2)")
-            assert len(tops) == 6 and max(tops) - min(tops) < 3, tops  # one row
+            assert len(tops) == 7 and max(tops) - min(tops) < 3, tops  # one row
             page.click("#productBy")
             tiles = page.locator("#pop.tiles button")
             assert tiles.count() == page.locator("#product option").count() and tiles.locator("img").count() == tiles.count() - 1

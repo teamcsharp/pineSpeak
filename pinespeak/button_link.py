@@ -15,7 +15,7 @@ import time
 import uuid
 from collections import deque
 import httpx
-from . import failed
+from . import casual, failed
 from .live_link import LiveError
 
 
@@ -936,6 +936,10 @@ class ButtonLink:
             if command:
                 # Spark is carrying these words out; the PC must not type or copy them.
                 final["text"], final["command"] = "", command
+            elif final["text"] and getattr(self.worker, "casual", None):
+                document = self.worker.casual.take("recording:" + rid, text)
+                if document:  # added to the document that is being spoken; typed and copied nowhere
+                    final["text"], final["command"], final["document"] = "", dict(casual.ENTRY), document
             if item.get("basis") != "inventory_delta":
                 final["started_at"] = item["started_at"]
             if item.get("clipboard_only"):
