@@ -129,6 +129,23 @@ namespace PineLinkTrayApp
                 + "msEdgeComposeInlineRewriteKeyboardSelectionEntry,msEdgeComposeInlineRewriteContextMenuEntry,msEdgeComposeVoiceInput,msEdgeComposeNext,msEnableVoiceTypingContextMenu,msInlineComposeWebUI";
         }
 
+        // PineSpeak's own program, which shows the Notebook without a browser, and the desktop widget.
+        internal static bool Own(string asked)
+        {
+            string folder = Path.Combine(Path.GetDirectoryName(Store), "window");
+            string exe = Path.Combine(folder, "PineSpeak.exe");
+            if (!File.Exists(exe) || !File.Exists(Path.Combine(folder, "ready.txt"))
+                || !File.Exists(Path.Combine(folder, "resources", "app", "pinespeak-window.cjs"))) return false;
+            try
+            {
+                var start = new ProcessStartInfo(exe, asked) { UseShellExecute = false, WorkingDirectory = folder };
+                start.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
+                using (Process.Start(start)) { }
+                return true;
+            }
+            catch { return false; }
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         internal struct Box { public int Left, Top, Right, Bottom; }
 
@@ -2061,6 +2078,10 @@ namespace PineLinkTrayApp
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_historyMenu);
             _menu.Items.Add(notebookItem);
+            _menu.Items.Add(new ToolStripMenuItem("Desktop Widget On or Off", null, (s, e) =>
+            {
+                if (!NotebookWindow.Own("--widget=toggle")) ShowTip("The desktop widget comes with Pine Box Desktop, which is not on this PC.");
+            }));
             _menu.Items.Add(new ToolStripMenuItem("Send Clipboard to Pine", null, (s, e) => SendToPine.Clip()));
             _menu.Items.Add(new ToolStripMenuItem("Add Send to Pine to Edge or Chrome...", null, (s, e) => AddToBrowser()));
             _menu.Items.Add(profilerItem);
@@ -2098,6 +2119,7 @@ namespace PineLinkTrayApp
                 }
             }) { IsBackground = true, Name = "NotebookWindow" };
             _notebookThread.Start();
+            NotebookWindow.Own("--widget=start");
 
             _sseThread = new Thread(RunSseLoop) { IsBackground = true, Name = "PineLinkTraySSE" };
             _sseThread.Start();
@@ -2661,7 +2683,8 @@ namespace PineLinkTrayApp
                         // Edge reopens an app window where it was, but loses the place when the address
                         // has dots in it, as 127.0.0.1 does.
                         string url = PineApi.BaseUrl.Replace("//127.0.0.1", "//localhost") + "/notebook";
-                        try { Process.Start(new ProcessStartInfo("msedge.exe", "--app=" + url + NotebookWindow.OwnProfile()) { UseShellExecute = true }); }
+                        bool own = NotebookWindow.Own("--notebook");
+                        if (!own) try { Process.Start(new ProcessStartInfo("msedge.exe", "--app=" + url + NotebookWindow.OwnProfile()) { UseShellExecute = true }); }
                         catch { OpenUrl(url); return; }
                         for (int i = 0; i < 100 && window == IntPtr.Zero; i++)
                         {

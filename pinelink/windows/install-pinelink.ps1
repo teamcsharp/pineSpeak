@@ -260,6 +260,47 @@ if ($TrayCsSrc) {
   if (-not (Test-Path $TrayOld) -or (Get-FileHash $TrayOld).Hash -ne (Get-FileHash $TrayCsSrc).Hash) { $TrayChanged = $true }
   Copy-Item -Force $TrayCsSrc (Join-Path $InstallDir "PineLinkTray.cs")
 }
+# PineSpeak's own window and desktop widget. They run on the Electron that Pine Box Desktop brings along;
+# without it the Notebook opens in Edge.
+$RunnerDir = Join-Path $env:LOCALAPPDATA "PineBoxDesktop\runner"
+$WindowNames = @("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html")
+$WindowSrc = @((Join-Path $PineLinkSrc "window"), $PineLinkSrc, (Join-Path $RunnerDir "desktop\pinelink")) |
+  Where-Object { $d = $_; -not ($WindowNames | Where-Object { -not (Test-Path (Join-Path $d $_)) }) } | Select-Object -First 1
+$ElectronDir = Join-Path $RunnerDir "node_modules\electron\dist"
+$WindowDir = Join-Path $InstallDir "window"
+if ($WindowSrc) {
+  $AppDir = Join-Path $WindowDir "resources\app"
+  $Ready = Join-Path $WindowDir "ready.txt"
+  $Version = if (Test-Path (Join-Path $ElectronDir "version")) { (Get-Content (Join-Path $ElectronDir "version") -Raw).Trim() } else { "" }
+  $Have = if (Test-Path $Ready) { (Get-Content $Ready -Raw).Trim() } else { "" }
+  $Running = @(Get-Process PineSpeak -ErrorAction SilentlyContinue).Count -gt 0
+  if ($Version -and $Version -ne $Have -and -not $Running) {
+    Write-Host "Preparing the PineSpeak window ..."
+    Remove-Item $Ready -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $WindowDir | Out-Null
+    robocopy $ElectronDir $WindowDir /E /XF electron.exe /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
+    if ($LASTEXITCODE -lt 8) {
+      $WindowExe = Join-Path $WindowDir "PineSpeak.exe"
+      Copy-Item -Force (Join-Path $ElectronDir "electron.exe") $WindowExe
+      $Rcedit = Join-Path $env:LOCALAPPDATA "PineBoxDesktop\rcedit-x64.exe"
+      if (Test-Path $Rcedit) {
+        $Dress = @($WindowExe, "--set-version-string", "FileDescription", "PineSpeak", "--set-version-string", "ProductName", "PineSpeak")
+        $Pine = Join-Path $InstallDir "pine.ico"
+        if (Test-Path $Pine) { $Dress += @("--set-icon", $Pine) }
+        try { & $Rcedit $Dress 2>$null | Out-Null } catch { }
+      }
+      $Have = $Version
+    }
+    $global:LASTEXITCODE = 0
+  }
+  New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+  foreach ($Name in $WindowNames) {
+    $From = Join-Path $WindowSrc $Name
+    foreach ($To in @((Join-Path $InstallDir $Name), (Join-Path $AppDir $Name))) { if ($From -ne $To) { Copy-Item -Force $From $To } }
+  }
+  [IO.File]::WriteAllText((Join-Path $AppDir "package.json"), '{"name":"pinespeak","productName":"PineSpeak","version":"1.0.0","main":"pinespeak-window.cjs"}')
+  if ($Have) { [IO.File]::WriteAllText($Ready, $Have) }
+}
 Set-Content -Path (Join-Path $InstallDir "python_path.txt") -Value $PythonExe -Encoding ASCII
 
 # Initialize local Handy Parakeet V3 runtime dependencies if a Handy model is present
