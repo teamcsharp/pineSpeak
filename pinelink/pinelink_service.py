@@ -28,6 +28,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import random
 import threading
 import time
@@ -3262,6 +3263,97 @@ class StageFrightWords:
             stop.wait(self.EVERY)
 
 
+class Films:
+    """A StageFright recording of this computer as one MP4 with its sound, small enough for a page.
+
+    VidBox keeps the picture and each microphone in files of their own, and removes them when it likes. What a page gets
+    is a copy that PineSpeak keeps.
+    """
+
+    MOST = 20_000_000
+
+    def __init__(self, spark: Any, settings: Path, usual: Path):
+        self.spark, self.settings, self.usual = spark, settings, usual
+        self._one = threading.Lock()
+
+    def find(self, key: str) -> tuple[Path, dict[str, Any]]:
+        """The folder and the record of one take, by the name VidBox gave its transcript."""
+        got = re.fullmatch(r"([A-Za-z0-9-]{1,80})-(\d{1,8})", key)
+        roots = [self.usual]
+        try:
+            roots.insert(0, Path(json.loads(self.settings.read_text("utf-8"))["config"]["outputDir"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        for root in roots if got else ():
+            folder = root / ".sessions" / got[1]
+            try:
+                takes = json.loads((folder / "session.json").read_text("utf-8"))["segments"]
+                take = next(t for t in takes if t.get("index") == int(got[2]))
+                if (folder / "segments" / Path(take["videoPath"]).name).is_file():
+                    return folder / "segments", take
+            except (OSError, ValueError, KeyError, TypeError, StopIteration):
+                continue
+        raise ValueError("vidBox no longer has this recording")
+
+    @staticmethod
+    def plan(seconds: float, most: int) -> tuple[int, int]:
+        """Bits per second for the picture, and its greatest height: a long film gets a smaller picture, not a blurred one."""
+        rate = int(max(60_000, min(8_000_000, most * 8 * 0.94 / max(seconds, 0.5) - 128_000)))
+        room = next(h for least, h in ((5_000_000, 1440), (2_400_000, 1080), (1_100_000, 720), (450_000, 480), (0, 360)) if rate >= least)
+        return rate, room
+
+    def command(self, ffmpeg: str, folder: Path, take: dict[str, Any], out: Path, rate: int, height: int) -> list[str]:
+        seconds = max(0.1, (float(take.get("durationMs") or 0) - float(take.get("trimTailMs") or 0)) / 1000)
+        began = float(take.get("videoStartedAt") or take.get("startedAt") or 0)
+        sounds = [(m.get("path"), m.get("startedAt")) for m in take.get("micAudioPaths") or []]
+        sounds.append((take.get("systemAudioPath"), take.get("systemAudioStartedAt")))
+        inputs, chains = ["-i", str(folder / Path(take["videoPath"]).name)], []
+        for path, at in sounds:
+            if not path or not (folder / Path(path).name).is_file():
+                continue
+            n, lead = len(chains) + 1, (began - float(at or take.get("startedAt") or began)) / 1000
+            inputs += ["-i", str(folder / Path(path).name)]
+            place = f"atrim=start={lead:.3f},asetpts=PTS-STARTPTS" if lead > 0 else f"adelay={round(-lead * 1000)}:all=1"
+            chains.append(f"[{n}:a:0]aresample=48000:async=1:first_pts=0,{place}[a{n}]")
+        # Takes of older builds carry the wrong colour label; see VidBox's own export.
+        old = "" if take.get("made") == "card" else "setparams=colorspace=bt470bg,"
+        graph = [f"[0:v:0]{old}scale=-2:'trunc(min(ih,{height})/2)*2':out_color_matrix=bt709,format=yuv420p[v]", *chains]
+        if chains:
+            graph.append("".join(f"[a{n + 1}]" for n in range(len(chains))) + f"amix=inputs={len(chains)}:duration=longest:normalize=0,alimiter=limit=0.97,apad[a]")
+        return [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *inputs, "-filter_complex", ";".join(graph), "-map", "[v]",
+                *(["-map", "[a]", "-c:a", "aac", "-b:a", "128k", "-ac", "2"] if chains else []), "-t", f"{seconds:.3f}",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", str(rate), "-bufsize", str(rate * 2), "-colorspace", "bt709",
+                "-map_metadata", "-1", "-movflags", "+faststart", "-f", "mp4", str(out)]
+
+    def make(self, folder: Path, take: dict[str, Any]) -> bytes:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise ValueError("ffmpeg is needed for this. Install it with: winget install ffmpeg")
+        seconds, most = max(0.1, float(take.get("durationMs") or 0) / 1000), self.MOST
+        with self._one, tempfile.TemporaryDirectory(prefix="pinelink-film-") as work:
+            out = Path(work) / "film.mp4"
+            for _ in range(3):
+                rate, height = self.plan(seconds, most)
+                done = subprocess.run(self.command(ffmpeg, folder, take, out, rate, height), capture_output=True, timeout=3000,
+                                      creationflags=0x08004000 if os.name == "nt" else 0)  # no window, and after everything else
+                if done.returncode or not out.is_file():
+                    log.warning("A recording did not become an MP4: %s", done.stderr.decode("utf-8", "replace")[-300:])
+                    raise ValueError("This recording could not be made into an MP4")
+                if out.stat().st_size <= self.MOST:
+                    return out.read_bytes()
+                most = int(most * self.MOST / out.stat().st_size * 0.95)
+        raise ValueError("This recording is too long to fit into 20 MB")
+
+    def of(self, page: str) -> tuple[str, bytes]:
+        """(name, MP4) of the recording an entry was written down from."""
+        status, about = self.spark.get("/notebook/stagefright/" + urllib.parse.quote(page, safe=""), timeout=15.0)
+        if status != 200:
+            raise ValueError("Spark does not know which recording this is")
+        if str(about["pc"]).casefold() != socket.gethostname()[:100].casefold():
+            raise ValueError(f"The recording is on {about['pc']}. Drag it from PineNote on that computer")
+        return Path(about["video"]).stem[:120] + ".mp4", self.make(*self.find(about["key"]))
+
+
 class ProgramServer:
     """One program's MCP server on this computer: started when it is needed, one JSON message per line."""
 
@@ -3753,6 +3845,7 @@ class PineLinkService:
         self.library_backup = self._init_library_backup()
         self.exports = AppFetcher(self.spark, self._show_in_explorer)
         self.stagefright = StageFrightWords(self.spark, _localappdata_dir() / "vidBox" / "pinenote-outbox")
+        self.films = Films(self.spark, _appdata_dir() / "videoboard" / "stagefright-last-config.json", Path.home() / "Videos" / "vidBox" / "Stagefright")
         self.programs = Programs(self.spark, self.config, self.win32.idle_seconds, pinelink_data_dir() / "programs")
         self.sender = BoardSender(self.spark, self.events.publish, lambda: self.library_backup and self.library_backup.wake.set())
         try:
@@ -5659,6 +5752,15 @@ def make_handler(service: PineLinkService):
                         self._send_raw(409, json.dumps({"detail": f"No picture was taken: {exc}"}).encode("utf-8"))
                         return
                     self._send_raw(200, b'{"taken":true}')
+                    return
+                if sub == "/local/film" and method == "GET":  # a StageFright recording, for a page
+                    try:
+                        name, film = service.films.of(urllib.parse.parse_qs(query).get("id", [""])[0][:200])
+                    except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as exc:
+                        said = str(exc) if isinstance(exc, ValueError) else "This recording could not be made into an MP4"
+                        self._send_raw(409, json.dumps({"detail": said}).encode("utf-8"))
+                        return
+                    self._send_raw(200, film, "video/mp4")
                     return
                 if sub == "/local/widgets" and method == "GET":  # other small windows on the desktop, for making PineSpeak's as large
                     self._send_raw(200, json.dumps({"items": small_windows()}).encode("utf-8"))

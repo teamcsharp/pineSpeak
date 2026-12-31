@@ -305,10 +305,10 @@ def _when(part, said):
     return "0", []
 
 
-def _went(part, app, pc, source, logged_at, board, delivered):
+def _went(part, app, pc, source, logged_at, board, delivered, video=None):
     if part in ("project", "product") and not app:
         return None
-    item = {"app": app, "pc": pc, "source": source, "logged_at": logged_at, "board": board, "delivered": delivered}
+    item = {"app": app, "pc": pc, "source": source, "logged_at": logged_at, "board": board, "delivered": delivered, "video": video}
     if part == "pc":
         return (pc or "").rsplit("@", 1)[-1].strip().casefold() or None
     went = where(item) or {}
@@ -330,7 +330,7 @@ def spoken_for(went):
 
 def _ready(db):
     failed.use(db)
-    db.create_function("went", 7, _went)
+    db.create_function("went", 8, _went)
     db.create_function("names_person", 2, lambda text, name: any(p.casefold() == name for p in people_in(text)))
 
 
@@ -340,7 +340,7 @@ _TAGGED = re.compile(r"\*(program|project|pc|source|person):(.+)", re.S)
 
 
 def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False):
-    went = lambda part: f"went('{part}',{_APP},{_PC},prompts.source,prompts.logged_at,prompts.board,{_HOW})"
+    went = lambda part: f"went('{part}',{_APP},{_PC},prompts.source,prompts.logged_at,prompts.board,{_HOW},(SELECT video FROM stagefright s WHERE s.prompt=prompts.id))"
     whole, q = q, _WHEN.sub(" ", q)  # a day or a device is a list like any other, only words are a search
     in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []

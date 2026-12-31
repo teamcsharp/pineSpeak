@@ -1274,6 +1274,15 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
+    @app.get(base + "/notebook/stagefright/{pid}")
+    def stagefright_of(pid: str = RoutePath(pattern=archive.ID), client=read):
+        """Which recording an entry was written down from, and the computer that has it."""
+        with store.connection() as db:
+            row = db.execute("SELECT key,pc,video,seconds FROM stagefright WHERE prompt=?", (pid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "This is not one of StageFright's recordings")
+        return dict(row)
+
     @app.post(base + "/notebook/music")
     async def music_expected(req: MusicExpected, client=write):
         """The anxiety sound begins so many seconds into a silence (null: not at all). It must not pass for speech."""

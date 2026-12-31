@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+Drag the name of a StageFright recording, such as seg-0375.mkv, from under an entry's title into a page: the video lands there as an MP4 with its sound, under 20 MB, and stays when vidBox deletes the recording. A click on that name lists what was said in the recording again.
+
 The MCP tab also has the commands of the programs on your computers: DocBox, vidBox and fBox. Words you give them work from the pendant and Nabu too. When two computers have the same program, the one you used last gets the command. fBox opens its own window to run a command.
 
 Installing PineLink from Pine Box now puts its pine tree in view by the clock. Windows 11 hides every new icon behind the small arrow, so it looked as if nothing was installed. The install button also says so when the icon could not be made.

@@ -3543,6 +3543,60 @@ def stagefright(browser, playwright, port, shots, problems):
         page.wait_for_timeout(700)
         if shots:
             page.screenshot(path=shots[0].replace(".png", f"-{name}-page.png"))
+    film_drag(browser, port, shots, problems)
+
+
+def film_drag(browser, port, shots, problems):
+    """The recording's name dragged into the page becomes an MP4 there, kept by Spark, that plays."""
+    import subprocess
+    import tempfile
+    film = Path(tempfile.mkdtemp()) / "a.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=2", "-pix_fmt", "yuv420p", str(film)], check=True)
+    page = browser.new_context(viewport={"width": 1400, "height": 860}).new_page()
+    page.set_default_timeout(8000)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    answers = [dict(status=409, json={"detail": "vidBox no longer has this recording"}), dict(body=film.read_bytes(), content_type="video/mp4")]
+
+    def pinelink(route):
+        url = route.request.url
+        if url.endswith("/notebook"):
+            answer = route.fetch()
+            return route.fulfill(response=answer, body=answer.text().replace('name="notebook-api" content=""', 'name="notebook-api" content="/api/v1/pinespeak"'))
+        if "/local/film?id=note" in url:
+            return route.fulfill(**answers.pop(0))
+        if "/local/" in url:
+            return route.fulfill(status=404, json={"detail": "no"})
+        route.continue_(headers={**route.request.headers, "authorization": "Bearer " + "t" * 20})
+    page.route("**/*", pinelink)
+    page.goto(f"http://localhost:{port}/notebook")
+    page.locator("#rows .row").first.wait_for()
+    page.locator("#views button", has_text="StageFright").click()
+    page.locator("#rows .row", has_text="radio page").first.click()
+    name, body = page.locator(".whereto .film"), page.locator("#doc .body").first
+    name.wait_for()
+    said = body.inner_text().strip()
+    page.wait_for_timeout(500)
+    box = body.bounding_box()
+    drop = {"target_position": {"x": 60, "y": box["height"] - 3}}
+    name.drag_to(body, **drop)
+    until(lambda: "no longer has" in page.locator("#say").inner_text(), "it says why it did not work")
+    assert body.locator("img").count() == 0
+    name.drag_to(body, **drop)
+    until(lambda: body.locator("img[data-file]").count() == 1, "the film is in the page")
+    assert body.locator("img").get_attribute("alt") == "seg-0304.mp4" and body.inner_text().strip() == said
+    until(lambda: "is in the page" in page.locator("#say").inner_text(), "it says so")
+    page.wait_for_timeout(600)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-film.png"))
+    body.locator("img").click()
+    until(lambda: page.evaluate("[...document.querySelectorAll('video')].some(v => v.currentTime > 0.2)"), "it plays")
+    page.reload()
+    page.locator("#rows .row").first.wait_for()
+    page.locator("#views button", has_text="StageFright").click()
+    page.locator("#rows .row", has_text="radio page").first.click()
+    until(lambda: page.locator("#doc .body img[data-file]").count() == 1, "it is still there")
+    page.locator(".whereto .film").click()  # what was said in that recording
+    until(lambda: page.locator("#rows .row").count() >= 1 and "seg-0304.mkv" in page.locator(".list").inner_text() and "radio page" in page.locator("#rows").inner_text(), "the list of that recording")
 
 
 def card(browser, port, shots, problems):
