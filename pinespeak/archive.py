@@ -339,13 +339,16 @@ AWAY = "*away"  # in place of a product: what the pendant heard while no compute
 _TAGGED = re.compile(r"\*(program|project|pc|source|person):(.+)", re.S)
 
 
-def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False):
+def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False, parts=False):
     went = lambda part: f"went('{part}',{_APP},{_PC},prompts.source,prompts.logged_at,prompts.board,{_HOW},(SELECT video FROM stagefright s WHERE s.prompt=prompts.id))"
     whole, q = q, _WHEN.sub(" ", q)  # a day or a device is a list like any other, only words are a search
     in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
     clauses += {"ideas": ["idea=1"], "reminders": ["reminder=1"], "projects": [in_project], "commands": ["run.id IS NOT NULL"],
                 "requests": ["idea=0", "reminder=0", "NOT " + in_project, "run.id IS NULL", "board=0"], "board": ["board=1"], "updated": ["prompts.id IN (SELECT page FROM prompt_touched)"], "failed": failed.WHERE, "stagefright": ["prompts.source='stagefright'"], "short": ["prompts.source='stagefright'", failed.SHORT]}.get(view, [])
+    if view != "removed" and not parts:
+        from .stagefright import WHOLE
+        clauses.append(WHOLE)
     # A few words said on camera are nothing to read later: they are listed behind the dot only.
     if view in ("stagefright", "updated") and not q.strip() and not book:
         clauses.append("NOT (prompts.source='stagefright' AND " + failed.SHORT + ")")
@@ -629,7 +632,7 @@ def marked_lines(db):
 
 
 def get(db, pid):
-    return _view(db.execute(_COLUMNS + _where("all", failures=True)[0].replace("removed_at IS NULL", "prompts.id=?"), (pid,)).fetchone())
+    return _view(db.execute(_COLUMNS + _where("all", failures=True, parts=True)[0].replace("removed_at IS NULL", "prompts.id=?"), (pid,)).fetchone())
 
 
 def create(db, page, title=None, tags=(), idea=False, board=False, empty=False):

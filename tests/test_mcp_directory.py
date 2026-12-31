@@ -55,7 +55,7 @@ def test_the_directory_and_words_of_ones_own(center):
     assert said(center, "Save a clip of the last forty-five seconds.", "Save a clip of the cat.") == [
         ("done", "45/bottom right"), ("failed", "There is no number for seconds in \u201cthe cat\u201d")]
     assert said(center, "Lab report.", "Lab report was late again because nobody wrote it down", "14926 Metal Gear") == [("done", "All is well"), None, None]
-    assert [c["tool"] for c in center.directory()["commands"]] == ["launch_game", "export_clip", "status"]
+    assert [c["tool"] for c in center.directory()["commands"] if c["target"] == "lab"] == ["launch_game", "export_clip", "status"]
 
 
 def test_run_it_now_and_what_is_missing(center):

@@ -147,7 +147,8 @@ def test_its_choices(tmp_path):
     kept = lambda saved: (lambda s: (s["over"], s["done"]))(service.AnxietySound(tmp_path / "b", saved, None, None).settings)
     assert kept({}) == kept({"over": "roll", "done": "none", "over_volume": .8}) == ("none", "roll")  # it moves to where the words are typed
     assert kept({"over": "roll", "done": "bell", "over_volume": .8}) == ("none", "bell")
-    assert kept({"over": "roll", "done": "none", "over_volume": .8, "at_end": True}) == ("roll", "none")  # chosen since: it stays
+    assert kept({"over": "drums", "done": "roll", "over_volume": .8, "at_end": True}) == ("none", "roll")  # drums are for the words only
+    assert kept({"over": "roll", "done": "none", "over_volume": .8, "at_end": True, "end_only": True}) == ("roll", "none")  # chosen since: it stays
     a.change({"over": "0" * 12, "long": 99, "over_volume": -1, "done": "f" * 12})
     assert (a.settings["over"], a.settings["long"], a.settings["over_volume"], a.settings["done"]) == ("0" * 12, 1.5, 0.0, "none")
     assert a.chosen()["clips"] == {"0" * 12: 1}

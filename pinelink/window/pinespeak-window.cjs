@@ -11,6 +11,29 @@ const SITE = LINK.replace('//127.0.0.1', '//localhost'), API = LINK + '/notebook
 app.setPath('userData', path.join(HOME, 'window-data'));
 app.setAppUserModelId('PineSpeak.Notebook');
 app.setName('PineSpeak');
+// The computer report is a program of its own, so that it opens while an older widget or PineNote is still running.
+if (process.argv.includes('--report')) {
+  app.setPath('userData', path.join(HOME, 'report-data'));
+  app.setAppUserModelId('PineSpeak.Report');
+  let report = null;
+  const front = () => { if (!report || report.isDestroyed()) return; if (report.isMinimized()) report.restore(); report.show(); report.moveTop(); report.focus(); };
+  if (!app.requestSingleInstanceLock()) { app.quit(); return; }
+  app.on('second-instance', front);
+  app.on('window-all-closed', () => app.quit());
+  void app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    const f = path.join(HOME, 'pine.ico');
+    report = new BrowserWindow({width: 1360, height: 860, minWidth: 720, minHeight: 520, show: false, title: 'Computer report', icon: fs.existsSync(f) ? nativeImage.createFromPath(f) : undefined, backgroundColor: '#0f1512',
+      titleBarStyle: 'hidden', titleBarOverlay: {color: '#0f1512', symbolColor: '#e9f1eb', height: 38}, webPreferences: {contextIsolation: true, sandbox: true, nodeIntegration: false}});
+    report.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+    report.webContents.on('will-navigate', (e, url) => { if (url !== SITE + '/report') e.preventDefault(); });
+    report.webContents.on('did-fail-load', (e, code, text, url, main) => { if (main && code !== -3) setTimeout(() => { if (!report.isDestroyed()) void report.loadURL(SITE + '/report').catch(() => {}); }, 2000); });
+    report.webContents.on('before-input-event', (e, k) => { if (k.type === 'keyDown' && k.key === 'Escape') report.close(); });
+    report.once('ready-to-show', front);
+    void report.loadURL(SITE + '/report').catch(() => {});
+  });
+  return;
+}
 
 const STORE = path.join(HOME, 'widget.json');
 const PRESS = {click: 'Click', double: 'Double-click', triple: 'Triple-click', shift: 'Shift+Click', ctrl: 'Ctrl+Click', alt: 'Alt+Click'};

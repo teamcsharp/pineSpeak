@@ -365,6 +365,8 @@ class Transcript(BaseModel):
     pc: str = Field("", max_length=100)
     recorded: float | None = Field(None, gt=0, allow_inf_nan=False)
     seconds: float | None = Field(None, ge=0, le=864000, allow_inf_nan=False)
+    takes: list[int] = Field([], max_length=20000)  # all the recordings it was said in
+    title: str = Field("", max_length=1000)
 
 
 class MusicExpected(BaseModel):
@@ -522,6 +524,11 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     def notebook():
         return HTMLResponse((Path(__file__).parent / "static/notebook.html").read_text(encoding="utf-8"),
                             headers={"Cache-Control": "no-cache"})
+
+    @app.get("/notebook/report", response_class=HTMLResponse)
+    def report_page():
+        """The computer report. PineLink on the computer fills it; here it is empty."""
+        return HTMLResponse((Path(__file__).parent / "static/report.html").read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
 
     @app.get("/notebook/icon.png")
     def notebook_icon():
@@ -1315,7 +1322,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         try:
             rules = store.get_vocabulary()
             with store.connection() as db:
-                return stagefright.take(db, req.key, req.text, spell=lambda text: store.spell(text, rules), video=req.video, pc=req.pc, recorded=req.recorded, seconds=req.seconds)
+                return stagefright.take(db, req.key, req.text, spell=lambda text: store.spell(text, rules), video=req.video, pc=req.pc, recorded=req.recorded, seconds=req.seconds, takes=req.takes, title=req.title)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 

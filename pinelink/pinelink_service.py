@@ -1938,11 +1938,13 @@ class AnxietySound:
     def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None, expect: Any = lambda after, source: None) -> None:
         self.folder, self.look, self.cue, self.room, self.expect = folder, look, cue, room, expect
         saved = saved if isinstance(saved, dict) else {}
-        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "none", "over_volume": 0.8, "long": 1.4, "done": "roll", "at_end": True, "begin": "auto", "back": 6.0, "wait": self.WAIT, "fade": 0.9}
+        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "none", "over_volume": 0.8, "long": 1.4, "done": "roll", "at_end": True, "end_only": True, "begin": "auto", "back": 6.0, "wait": self.WAIT, "fade": 0.9}
         if "over_volume" not in saved and saved.get("over") == "drums":  # what it was before there was a drumroll
             saved = {**saved, "over": "roll"}
         if saved and "at_end" not in saved:  # it marked the end of the recording; now it plays as the words are typed
             saved = {**saved, "over": "none", "done": saved.get("over", "roll") if saved.get("done", "none") == "none" else saved["done"]}
+        if saved and "end_only" not in saved and saved.get("over") in ("roll", "drums"):  # drums belong to the words, not to the recording's end
+            saved = {**saved, "over": "none"}
         try:
             self.sounds = [s for s in json.loads((folder / "sounds.json").read_text("utf-8")) if (folder / f"{s['id']}.mp3").is_file()]
         except (OSError, ValueError, KeyError, TypeError):
@@ -3212,7 +3214,12 @@ class StageFrightWords:
             seconds = float(about["duration"])
         except (KeyError, ValueError):
             pass
-        return {"key": (about.get("id") or path.stem)[:200], "text": raw.strip(), "video": about.get("video", "")[:300],
+        more = {}
+        if takes := [int(n) for n in re.findall(r"\d{1,8}", about.get("takes", ""))][:20000]:
+            more["takes"] = takes  # a whole moment
+        if about.get("title"):
+            more["title"] = about["title"][:1000]
+        return {**more, "key": (about.get("id") or path.stem)[:200], "text": raw.strip(), "video": about.get("video", "")[:300],
                 "pc": socket.gethostname()[:100], "recorded": recorded if recorded and recorded > 0 else None,
                 "seconds": seconds if seconds is not None and 0 <= seconds <= 864000 else None}
 
@@ -3273,8 +3280,8 @@ class Films:
 
     MOST = 20_000_000
 
-    def __init__(self, spark: Any, settings: Path, usual: Path):
-        self.spark, self.settings, self.usual = spark, settings, usual
+    def __init__(self, spark: Any, settings: Path, usual: Path, api: Path | None = None):
+        self.spark, self.settings, self.usual, self.api = spark, settings, usual, api  # `api`: where VidBox writes how it can be asked
         self._one = threading.Lock()
 
     def find(self, key: str) -> tuple[Path, dict[str, Any]]:
@@ -3326,16 +3333,44 @@ class Films:
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", str(rate), "-bufsize", str(rate * 2), "-colorspace", "bt709",
                 "-map_metadata", "-1", "-movflags", "+faststart", "-f", "mp4", str(out)]
 
+    def whole(self, key: str) -> bytes | None:
+        """The finished film of the whole moment, as VidBox makes it: both sides, with its sound settings. None without VidBox."""
+        if self.api is None:
+            return None
+        try:
+            about = json.loads(self.api.read_text("utf-8"))
+            port, token = int(about.get("port") or urllib.parse.urlsplit(str(about.get("url") or about.get("address") or "")).port or 0), str(about["token"])
+            ask = urllib.request.Request(f"http://127.0.0.1:{port}/v1/stagefright/film", json.dumps({"id": key}).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=900) as reply:
+                made = json.loads(reply.read(100_000))
+            film = Path(made["path"])
+            if film.suffix.lower() != ".mp4" or not film.is_file():
+                return None
+            return film.read_bytes() if film.stat().st_size <= self.MOST else self._fit(film, float(made.get("seconds") or 0))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            log.info("VidBox did not make the film (%s): it is made here", exc)
+            return None
+
+    def _fit(self, film: Path, seconds: float) -> bytes:
+        def command(ffmpeg: str, out: Path, rate: int, height: int) -> list[str]:
+            return [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(film), "-map", "0:v:0", "-map", "0:a:0?", "-vf", f"scale=-2:'trunc(min(ih,{height})/2)*2',format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", str(rate), "-bufsize", str(rate * 2), "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+                    "-map_metadata", "-1", "-movflags", "+faststart", "-f", "mp4", str(out)]
+        return self._small(command, seconds)
+
     def make(self, folder: Path, take: dict[str, Any]) -> bytes:
+        return self._small(lambda ffmpeg, out, rate, height: self.command(ffmpeg, folder, take, out, rate, height), float(take.get("durationMs") or 0) / 1000)
+
+    def _small(self, command: Any, seconds: float) -> bytes:
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             raise ValueError("ffmpeg is needed for this. Install it with: winget install ffmpeg")
-        seconds, most = max(0.1, float(take.get("durationMs") or 0) / 1000), self.MOST
+        seconds, most = max(0.1, seconds), self.MOST
         with self._one, tempfile.TemporaryDirectory(prefix="pinelink-film-") as work:
             out = Path(work) / "film.mp4"
             for _ in range(3):
                 rate, height = self.plan(seconds, most)
-                done = subprocess.run(self.command(ffmpeg, folder, take, out, rate, height), capture_output=True, timeout=3000,
+                done = subprocess.run(command(ffmpeg, out, rate, height), capture_output=True, timeout=3000,
                                       creationflags=0x08004000 if os.name == "nt" else 0)  # no window, and after everything else
                 if done.returncode or not out.is_file():
                     log.warning("A recording did not become an MP4: %s", done.stderr.decode("utf-8", "replace")[-300:])
@@ -3352,7 +3387,7 @@ class Films:
             raise ValueError("Spark does not know which recording this is")
         if str(about["pc"]).casefold() != socket.gethostname()[:100].casefold():
             raise ValueError(f"The recording is on {about['pc']}. Drag it from PineNote on that computer")
-        return Path(about["video"]).stem[:120] + ".mp4", self.make(*self.find(about["key"]))
+        return Path(about["video"]).stem[:120] + ".mp4", self.whole(about["key"]) or self.make(*self.find(about["key"]))
 
 
 class ProgramServer:
@@ -3453,14 +3488,14 @@ class Programs:
     IDLE = 600.0
     MOST = 200_000
 
-    def __init__(self, spark: Any, config: Any, idle: Any, kept: Path, roots: list[Path] | None = None):
-        self.spark, self.config, self.idle, self.kept = spark, config, idle, kept
+    def __init__(self, spark: Any, config: Any, idle: Any, kept: Path, roots: list[Path] | None = None, report: ComputerReport | None = None):
+        self.spark, self.config, self.idle, self.kept, self.report = spark, config, idle, kept, report
         self.roots, self.boot = roots, uuid.uuid4().hex
         self._servers: dict[str, tuple[float, ProgramServer]] = {}
         self._locks: collections.defaultdict[str, threading.Lock] = collections.defaultdict(threading.Lock)
 
     def offered(self) -> dict[str, dict[str, Any]]:
-        out: dict[str, dict[str, Any]] = {}
+        out: dict[str, dict[str, Any]] = {"pinelink": {"name": "PineLink", "command": [], "window": False}} if self.report else {}
         node = shutil.which("node") or next((p for p in (r"C:\Program Files\nodejs\node.exe",) if Path(p).is_file()), None)
         roots = self.roots if self.roots is not None else [Path(f"{d}:/_tools") for d in "CDE"]
         for root in roots if node else ():
@@ -3468,6 +3503,8 @@ class Programs:
             for key, name, script, more, window in (
                 ("docbox", "DocBox", root / "docBox/system/scripts/docbox-mcp.mjs", [], False),
                 ("vidbox", "vidBox", root / "vidBox/source/packages/mcp/dist/server.js", [], False),
+                ("btok", "bTok", root / "btok/app/tools/btok-noca-mcp.mjs", [], False),
+                ("btok-watcher", "bTok Watcher", root / "btok/app/tools/btok-screenshare-mcp.mjs", [], False),
                 ("fbox", "fBox", fbox / "resources/fm1box/mcp-launcher.mjs", [fbox / "fbox.exe"], True),
             ):
                 if key not in out and all(p.is_file() for p in (script, *more)):
@@ -3507,6 +3544,8 @@ class Programs:
 
     def tools(self, key: str, about: dict[str, Any], timeout: float) -> dict[str, Any]:
         """The program's commands. One that opens a window is only started for this when it was replaced."""
+        if key == "pinelink" and self.report:
+            return self.report.tools()
         if not about["window"]:
             return self._all(self._server(key, about), timeout)
         path, version = self.kept / f"{key}.json", self._version(about["command"])
@@ -3538,6 +3577,8 @@ class Programs:
         return {"tools": [{k: t[k] for k in ("name", "title", "description", "inputSchema") if t.get(k) is not None} for t in tools]}
 
     def call(self, key: str, about: dict[str, Any], params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        if key == "pinelink" and self.report:
+            return self.report.call(params)
         server = self._server(key, about)
         result = server.ask("tools/call", params, timeout)
         if not result.get("isError"):  # a recording lives in the program's server: it has to stay until the recording ends
@@ -3619,6 +3660,302 @@ class Programs:
             except Exception:
                 log.exception("The commands of this computer's programs could not be offered")
             stop.wait(pause)
+
+
+class ComputerReport:
+    """What the programs on this computer take, what stands out, and what can be done about it.
+
+    It only looks. Nothing is closed or changed until somebody chooses it in the window, and Windows' own parts
+    and PineSpeak itself are never offered."""
+
+    SYSTEM = frozenset("system registry idle csrss wininit winlogon services lsass lsaiso smss dwm svchost explorer fontdrvhost sihost taskhostw runtimebroker ctfmon "
+                       "startmenuexperiencehost shellexperiencehost searchhost searchindexer textinputhost audiodg conhost dllhost wudfhost spoolsv msmpeng nissrv "
+                       "securityhealthservice securityhealthsystray applicationframehost systemsettings memcompression lockapp secure logonui taskmgr".split())
+    OURS = frozenset(("pinespeak", "pinelinktray", "pinelinkservice"))
+    TOOL = {"name": "computer_report", "title": "Computer report", "inputSchema": {"type": "object", "properties": {}},
+            "description": "Shows in a window of its own what the programs on this computer take, what stands out, and what can be done about it."}
+    PAGES = {"storage": "ms-settings:storagesense", "startup": "ms-settings:startupapps", "tasks": "taskmgr.exe"}
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last: tuple[float, float, float, dict[int, dict[str, Any]]] | None = None
+        self._paths: dict[tuple[int, int], str] = {}
+        self._gpu: tuple[float, list[dict[str, Any]]] = (0.0, [])
+        self._busy: collections.deque[tuple[float, float]] = collections.deque(maxlen=60)
+        self._asked = 0.0
+
+    # -- looking
+    @staticmethod
+    def processes() -> dict[int, dict[str, Any]]:
+        """Every process with its own memory and the processor time it has used, in one question to Windows."""
+        size, got = 1 << 20, ctypes.c_ulong()
+        while True:
+            data = ctypes.create_string_buffer(size)
+            said = ctypes.WinDLL("ntdll").NtQuerySystemInformation(5, data, size, ctypes.byref(got)) & 0xFFFFFFFF
+            if said != 0xC0000004:  # too small
+                break
+            size = max(size * 2, got.value + 65536)
+        if said:
+            raise OSError(f"Windows did not list its programs ({said:#x})")
+        out, at, base = {}, 0, ctypes.addressof(data)
+        while True:
+            step, _, private = struct.unpack_from("<IIq", data, at)
+            made, user, kernel = struct.unpack_from("<qqq", data, at + 32)
+            length = struct.unpack_from("<H", data, at + 56)[0]
+            place = struct.unpack_from("<Q", data, at + 64)[0]
+            pid, session = struct.unpack_from("<Q", data, at + 80)[0], struct.unpack_from("<I", data, at + 100)[0]
+            if pid and base <= place < base + size:
+                out[pid] = {"pid": pid, "exe": ctypes.wstring_at(place, length // 2), "memory": max(0, private), "time": (user + kernel) / 1e7, "made": made, "session": session}
+            if not step:
+                return out
+            at += step
+
+    @staticmethod
+    def spent() -> tuple[float, float]:
+        """Seconds the processors have been idle, and all of them."""
+        idle, kernel, user = ctypes.c_ulonglong(), ctypes.c_ulonglong(), ctypes.c_ulonglong()
+        ctypes.WinDLL("kernel32").GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
+        return idle.value / 1e7, (kernel.value + user.value) / 1e7  # the kernel's time holds the idle time
+
+    @staticmethod
+    def memory() -> dict[str, int]:
+        data = ctypes.create_string_buffer(struct.pack("<IIQQQQQQQ", 64, 0, 0, 0, 0, 0, 0, 0, 0), 64)
+        ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(data)
+        _, _, whole, free, limit, left, *_ = struct.unpack("<IIQQQQQQQ", data.raw)
+        return {"total": whole, "used": whole - free, "promised": limit - left, "limit": limit}
+
+    @staticmethod
+    def drives() -> list[dict[str, Any]]:
+        out, k32 = [], ctypes.WinDLL("kernel32")
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            if k32.GetDriveTypeW(ctypes.c_wchar_p(letter + ":\\")) != 3:  # built in, not a stick or a network place that may sleep
+                continue
+            try:
+                whole, _, free = shutil.disk_usage(letter + ":\\")
+                out.append({"name": letter + ":", "total": whole, "free": free})
+            except OSError:
+                pass
+        return out
+
+    def graphics(self) -> list[dict[str, Any]]:
+        if time.monotonic() - self._gpu[0] > 5 or not self._gpu[0]:
+            cards, tool = [], shutil.which("nvidia-smi")
+            try:
+                said = subprocess.run([tool, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                                      timeout=5, creationflags=0x08000000).stdout if tool else ""
+                for line in said.splitlines():
+                    name, *numbers = (part.strip() for part in line.split(","))
+                    busy, used, whole, heat = (float(n) if re.fullmatch(r"[\d.]+", n) else None for n in numbers)
+                    cards.append({"name": name, "busy": busy, "used": used and used * 1048576, "total": whole and whole * 1048576, "heat": heat})
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            self._gpu = time.monotonic(), cards
+        return self._gpu[1]
+
+    @staticmethod
+    def windows() -> dict[int, list[tuple[int, bool]]]:
+        """{process: its windows that can be seen or are minimized, and whether each has stopped answering}"""
+        w, u32, out = ctypes.wintypes, ctypes.WinDLL("user32"), {}
+        proc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        for name in ("IsWindowVisible", "IsHungAppWindow", "GetWindowTextLengthW"):
+            getattr(u32, name).argtypes = [w.HWND]
+        u32.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+
+        def one(hwnd, _):
+            if u32.IsWindowVisible(hwnd) and u32.GetWindowTextLengthW(hwnd):
+                pid = w.DWORD()
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                out.setdefault(pid.value, []).append((int(hwnd), bool(u32.IsHungAppWindow(hwnd))))
+            return True
+        u32.EnumWindows(proc(one), 0)
+        return out
+
+    def path(self, p: dict[str, Any]) -> str:
+        key = (p["pid"], p["made"])
+        if key not in self._paths:
+            k32, w = ctypes.WinDLL("kernel32"), ctypes.wintypes
+            k32.OpenProcess.restype, k32.CloseHandle.argtypes = w.HANDLE, [w.HANDLE]
+            k32.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+            handle, text, n = k32.OpenProcess(0x1000, False, p["pid"]), ctypes.create_unicode_buffer(1024), w.DWORD(1024)
+            if handle:
+                if not k32.QueryFullProcessImageNameW(handle, 0, text, ctypes.byref(n)):
+                    text.value = ""
+                k32.CloseHandle(handle)
+            self._paths[key] = text.value
+        return self._paths[key]
+
+    def _own(self, group: dict[str, Any]) -> bool:
+        """Windows' own, PineSpeak's own, or this very process: left alone."""
+        stem = group["key"].rsplit(".", 1)[0] if group["key"].endswith(".exe") else group["key"]
+        return stem in self.SYSTEM or stem in self.OURS or os.getpid() in group["pids"] or not group["mine"]
+
+    def groups(self) -> tuple[list[dict[str, Any]], float]:
+        """The programs, the largest first, with the share of the whole computer's processors each of them takes."""
+        def sample():
+            idle, whole = self.spent()
+            return time.monotonic(), idle, whole, self.processes()
+        if self._last is None or time.monotonic() - self._last[0] > 30:
+            self._last = sample()
+            time.sleep(.6)
+        now, before = sample(), self._last
+        if now[0] - before[0] >= .5:
+            self._last = now
+        whole = max(.01, now[2] - before[2])
+        busy = max(0.0, min(100.0, 100 * (1 - (now[1] - before[1]) / whole)))
+        session = now[3].get(os.getpid(), {}).get("session")
+        out: dict[str, dict[str, Any]] = {}
+        for pid, p in now[3].items():
+            was = before[3].get(pid)
+            used = p["time"] - was["time"] if was and was["made"] == p["made"] else p["time"] if before[3] and p["time"] < whole else 0.0
+            key = p["exe"].lower() or "system"
+            g = out.setdefault(key, {"key": key, "name": "", "memory": 0, "busy": 0.0, "pids": [], "mine": False, "_big": -1, "_p": p})
+            g["memory"] += p["memory"]
+            g["busy"] += max(0.0, 100 * used / whole)
+            g["pids"].append(pid)
+            g["mine"] |= p["session"] == session
+            if p["memory"] > g["_big"]:
+                g["_big"], g["_p"] = p["memory"], p
+        self._paths = {k: v for k, v in self._paths.items() if k[0] in now[3]}
+        for g in out.values():
+            path = self.path(g["_p"])
+            g["name"] = (program_name(path) if path else "") or re.sub(r"\.exe$", "", g["_p"]["exe"], flags=re.I) or "System"
+            del g["_big"], g["_p"]
+        return sorted(out.values(), key=lambda g: -g["memory"]), busy
+
+    def look(self) -> dict[str, Any]:
+        with self._lock:
+            programs, busy = self.groups()
+            self._asked = time.monotonic()
+            seen, memory, drives, cards = self.windows(), self.memory(), self.drives(), self.graphics()
+            self._busy.append((time.monotonic(), busy))
+            for g in programs:
+                windows = [w for pid in g["pids"] for w in seen.get(pid, [])]
+                g["windows"], g["stuck"] = len(windows), any(stuck for _, stuck in windows)
+                own = self._own(g)
+                g["kind"], g["can"] = "windows" if own else "program", [] if own else [*(["close"] if windows else []), "gentle", "normal"]
+                g["count"] = len(g.pop("pids"))
+                del g["mine"]
+                g["busy"] = round(min(100.0, g["busy"]), 1)
+            up = ctypes.WinDLL("kernel32")
+            up.GetTickCount64.restype = ctypes.c_ulonglong
+            seconds = up.GetTickCount64() / 1000
+            recent = [b for at, b in self._busy if time.monotonic() - at < 15]
+            return {"at": time.time(), "computer": socket.gethostname(), "cores": os.cpu_count(), "busy": round(busy, 1), "memory": memory, "drives": drives, "graphics": cards, "up": seconds,
+                    "programs": programs, "findings": self.findings(programs, memory, drives, cards, sum(recent) / len(recent), seconds)}
+
+    @staticmethod
+    def findings(programs, memory, drives, cards, busy, up) -> list[dict[str, Any]]:
+        """What stands out, the most pressing first. Each says why, and what can be chosen."""
+        gb = lambda n: f"{n / 1073741824:.1f} GB"
+        out: list[dict[str, Any]] = []
+        add = lambda level, title, text, options=(), about=None: out.append({"level": level, "title": title, "text": text, "options": list(options), "program": about})
+        choose = lambda g: [{"do": d, "program": g["key"]} for d in g["can"] if d in ("close", "gentle")]
+        for g in programs:
+            if g["stuck"]:
+                add("high", f"{g['name']} does not answer", "Windows has had no answer from its window for some seconds. It may still be working; closing it can lose what was not saved.",
+                    [o for o in choose(g) if o["do"] == "close"], g["key"])
+        share = memory["used"] / max(1, memory["total"])
+        theirs = [g for g in programs if g["can"]]
+        if share > .85:
+            most = theirs[:3]
+            add("high" if share > .93 else "middle", f"Memory is {share:.0%} full", "Windows then uses the drive instead, and everything gets slower. " + (
+                "Most is used by " + ", ".join(f"{g['name']} ({gb(g['memory'])})" for g in most) + "." if most else ""), [o for g in most for o in choose(g) if o["do"] == "close"])
+        elif memory["promised"] / max(1, memory["limit"]) > .9:
+            add("middle", "Little memory can still be promised", f"Programs have reserved {gb(memory['promised'])} of {gb(memory['limit'])}. Past that, programs stop with an error. Closing the largest one helps.",
+                [o for g in theirs[:1] for o in choose(g) if o["do"] == "close"])
+        if busy > 85:
+            top = max(programs, key=lambda g: g["busy"])
+            add("middle", f"The processor is {busy:.0f}% busy", f"{top['name']} takes the largest part: {top['busy']:.0f}%. With a lower priority, other programs go first.", [o for o in choose(top) if o["do"] == "gentle"], top["key"])
+        else:
+            for g in sorted(theirs, key=lambda g: -g["busy"])[:2]:
+                if g["busy"] > 30:
+                    add("low", f"{g['name']} takes {g['busy']:.0f}% of the processor", "That is right when it is making something. If it is not, a lower priority lets other programs go first.", [o for o in choose(g) if o["do"] == "gentle"], g["key"])
+        for g in theirs[:3] if share <= .85 else ():
+            if g["memory"] > .25 * memory["total"]:
+                add("low", f"{g['name']} uses {gb(g['memory'])} of memory", "There is still room for it now.", [o for o in choose(g) if o["do"] == "close"], g["key"])
+        for d in drives:
+            part = d["free"] / max(1, d["total"])
+            if part < .1 and d["free"] < 100 * 1073741824:
+                add("high" if d["free"] < 10 * 1073741824 else "middle", f"Drive {d['name']} is almost full", f"{gb(d['free'])} of {gb(d['total'])} is free. Windows' storage page shows what takes the room.", [{"do": "open", "what": "storage"}])
+        for c in cards:
+            if c["total"] and c["used"] and c["used"] / c["total"] > .92:
+                add("middle", f"The memory of {c['name']} is {c['used'] / c['total']:.0%} full", f"{gb(c['used'])} of {gb(c['total'])}. Games and AI models then get slower or do not start.", [{"do": "open", "what": "tasks"}])
+            if c["heat"] and c["heat"] >= 85:
+                add("middle", f"{c['name']} is {c['heat']:.0f} \u00b0C", "It slows itself down to stay below its limit. Check that air can reach it.")
+        if up > 14 * 86400:
+            add("low", f"Windows has been on for {up / 86400:.0f} days", "A restart gives back memory that programs did not return, and finishes waiting updates.")
+        return sorted(out, key=lambda f: ("high", "middle", "low").index(f["level"]))
+
+    # -- doing, only when it was chosen
+    def do(self, asked: dict[str, Any]) -> dict[str, Any]:
+        what = asked.get("do")
+        if what == "open":
+            page = self.PAGES.get(str(asked.get("what")))
+            if not page:
+                raise ValueError("That cannot be opened")
+            os.startfile(page)
+            return {"said": "Opened"}
+        with self._lock:
+            group = next((g for g in self.groups()[0] if g["key"] == str(asked.get("program")).lower()), None)
+        if group is None:
+            raise ValueError("That program is not running any more")
+        if self._own(group):  # asked again here: a page could have been open for a long time
+            raise ValueError("Windows needs this, so it is left alone")
+        if what == "close":
+            if asked.get("sure") is not True:
+                raise ValueError("Confirm it first")
+            seen = self.windows()
+            hwnds = [hwnd for pid in group["pids"] for hwnd, _ in seen.get(pid, [])]
+            if not hwnds:
+                raise ValueError(f"{group['name']} has no window that can be closed")
+            for hwnd in hwnds:
+                self._close(hwnd)
+            log.info("Computer report: asked %s to close", group["key"])
+            return {"said": f"{group['name']} was asked to close. If something is not saved, it asks you."}
+        if what in ("gentle", "normal"):
+            done = sum(self._priority(pid, 0x4000 if what == "gentle" else 0x20) for pid in group["pids"])
+            if not done:
+                raise ValueError(f"Windows does not let PineLink change {group['name']}")
+            log.info("Computer report: %s now has %s priority", group["key"], what)
+            return {"said": f"{group['name']} now lets other programs go first" if what == "gentle" else f"{group['name']} has its normal priority again"}
+        raise ValueError("That cannot be done here")
+
+    @staticmethod
+    def _close(hwnd: int) -> None:
+        u32 = ctypes.WinDLL("user32")
+        u32.PostMessageW.argtypes = [ctypes.wintypes.HWND, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        u32.PostMessageW(hwnd, 0x0010, 0, 0)  # the same as its own X
+
+    @staticmethod
+    def _priority(pid: int, to: int) -> bool:
+        k32, w = ctypes.WinDLL("kernel32"), ctypes.wintypes
+        k32.OpenProcess.restype, k32.CloseHandle.argtypes, k32.SetPriorityClass.argtypes = w.HANDLE, [w.HANDLE], [w.HANDLE, w.DWORD]
+        handle = k32.OpenProcess(0x0200, False, pid)
+        if not handle:
+            return False
+        try:
+            return bool(k32.SetPriorityClass(handle, to))
+        finally:
+            k32.CloseHandle(handle)
+
+    # -- as a command that can be spoken
+    def show(self) -> None:
+        program = Path(__file__).resolve().parent / "window" / "PineSpeak.exe"
+        if not program.is_file():
+            raise ValueError("PineSpeak's window is not installed on this computer")
+        subprocess.Popen([str(program), "--report"], cwd=str(program.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x00000208)
+
+    def tools(self) -> dict[str, Any]:
+        return {"tools": [self.TOOL]}
+
+    def call(self, params: dict[str, Any]) -> dict[str, Any]:
+        if params.get("name") != self.TOOL["name"]:
+            raise ValueError("PineLink has no such command")
+        self.show()
+        r = self.look()
+        found = [f["title"] for f in r["findings"]]
+        words = f"The report is open on {r['computer']}. Memory {r['memory']['used'] / r['memory']['total']:.0%}, processor {r['busy']:.0f}%. " + (". ".join(found) + "." if found else "Nothing stands out.")
+        return {"content": [{"type": "text", "text": words}], "isError": False}
 
 
 def _program_pc() -> str:
@@ -3867,8 +4204,9 @@ class PineLinkService:
         self.library_backup = self._init_library_backup()
         self.exports = AppFetcher(self.spark, self._show_in_explorer)
         self.stagefright = StageFrightWords(self.spark, _localappdata_dir() / "vidBox" / "pinenote-outbox")
-        self.films = Films(self.spark, _appdata_dir() / "videoboard" / "stagefright-last-config.json", Path.home() / "Videos" / "vidBox" / "Stagefright")
-        self.programs = Programs(self.spark, self.config, self.win32.idle_seconds, pinelink_data_dir() / "programs")
+        self.films = Films(self.spark, _appdata_dir() / "videoboard" / "stagefright-last-config.json", Path.home() / "Videos" / "vidBox" / "Stagefright", _appdata_dir() / "videoboard" / "control-api.json")
+        self.report = ComputerReport() if self.win32.is_win else None
+        self.programs = Programs(self.spark, self.config, self.win32.idle_seconds, pinelink_data_dir() / "programs", report=self.report)
         self.sender = BoardSender(self.spark, self.events.publish, lambda: self.library_backup and self.library_backup.wake.set())
         try:
             write_extension(pinelink_data_dir() / "send-to-pine")
@@ -5682,7 +6020,9 @@ def make_handler(service: PineLinkService):
             if not service.spark.is_direct_pinespeak:
                 self._send_raw(503, b'{"detail":"PineLink is not connected directly to PineSpeak yet"}')
                 return
-            if path == "/notebook":
+            if path == "/report":
+                status, raw, kind = service.spark.fetch("GET", "/notebook/report", raw_path=True)
+            elif path == "/notebook":
                 status, raw, kind = service.spark.fetch("GET", "/notebook", raw_path=True)
                 raw = raw.replace(b'name="notebook-api" content=""', b'name="notebook-api" content="/notebook/api"')
             else:
@@ -5711,6 +6051,23 @@ def make_handler(service: PineLinkService):
                     except OSError:
                         raw = b"{}"
                     self._send_raw(200, raw)
+                    return
+                if sub == "/local/report":  # what the programs on this computer take; doing something about it is always a choice made there
+                    if service.report is None:
+                        self._send_raw(404, b'{"detail":"This is for Windows"}')
+                        return
+                    try:
+                        status, answer = 200, service.report.do(self._read_json()) if method == "POST" else service.report.look()
+                    except (ValueError, OSError) as exc:
+                        status, answer = 409, {"detail": str(exc)}
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
+                    return
+                if sub == "/local/report/open" and method == "POST":
+                    try:
+                        service.report.show()
+                        self._send_raw(200, b'{"ok":true}')
+                    except (ValueError, OSError, AttributeError) as exc:
+                        self._send_raw(409, json.dumps({"detail": str(exc)}).encode("utf-8"))
                     return
                 if sub == "/local/export":  # PineNote for a Mac, from the widget's menu
                     try:
@@ -6046,7 +6403,7 @@ def make_handler(service: PineLinkService):
                 self._send_json(payload)
                 return
 
-            if path == "/notebook" or path.startswith("/notebook/api/"):
+            if path in ("/notebook", "/report") or path.startswith("/notebook/api/"):
                 self._notebook("GET", path, parsed.query)
                 return
 
@@ -6185,6 +6542,7 @@ def make_handler(service: PineLinkService):
 
             if path == "/vendor/three.min.js":
                 candidates = [
+                    service.script_dir / "vendor" / "three.min.js",
                     service.script_dir / "three.min.js",
                     _localappdata_dir() / "PineLink" / "three.min.js",
                     _localappdata_dir() / "PineBoxDesktop" / "runner" / "desktop" / "vendor" / "three.min.js",

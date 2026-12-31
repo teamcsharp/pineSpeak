@@ -80,6 +80,9 @@ STARTERS = (
     dict(id="pinebox", name="Pine Box, ...", target="pinebox", template="{rest}", by_name=1, triggers=["pine box"]),
     dict(id="gbox", name="gBox, ...", target="gbox", template="{rest}", by_name=1, triggers=["g box"]),
 )
+# Opens on the computer that was used last. PineLink there does it.
+REPORT = dict(id="report", name="Computer report", target="pinelink", tool="computer_report", arguments="{}", template="{all}", max_age=600,
+              triggers=["btok show me a report", "b tok show me a report", "be tok show me a report", "b talk show me a report", "show me a report of my computer", "show me a report on my computer", "computer report"])
 BUILT_IN = {"ideas": "Idea board", "reminders": "Reminders", "djs": "Pine Box radio: the DJs", "radio": "Pine Box radio: next topic", "manager": "Pine Box radio: the manager upstairs", "callin": "Pine Box radio: a caller", "pinebox": "Pine Box: spoken command",
             "repair": "Pine Box: repair the station"}
 _ASKED = re.compile(r"^\W*(?:(?:so|alright|all right|well|also|and|hey|ok|okay|um|uh|please|(?:can|could|would|will) you|i (?:need|want) you to)\b\W*)+(?=remind me\b)", re.I)
@@ -153,6 +156,9 @@ def initialize(db):
                 merged = list(dict.fromkeys([*json.loads(row["triggers"]), *more]))
                 db.execute("UPDATE voice_commands SET triggers=? WHERE id=?", (json.dumps(merged), cid))
         db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_radio_v2','1')")
+    if not db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_report'").fetchone():
+        _seed(db, [REPORT])
+        db.execute("INSERT INTO library_metadata(key,value) VALUES('voice_commands_report','1')")
     if db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_seeded'").fetchone():
         return
     _seed(db, STARTERS)

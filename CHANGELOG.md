@@ -2,6 +2,14 @@
 
 ## December 31, 2026
 
+Say "bTok, show me a report" and a window opens on the computer you are using. Every program is a column: the taller it is, the more memory it uses, and the brighter, the more of the processor. Beside it is what stands out, such as a drive that is almost full or a program that does not answer, with buttons for what can be done. Nothing is closed or changed unless you choose it, and closing asks once more.
+
+StageFright sends one entry for a whole moment instead of one for each break, with a title of its own. Entries that are now part of a longer one are no longer listed separately. They are kept, and one you edited, filed or added a file to stays in the list.
+
+A StageFright recording dragged into a page is the whole moment in stereo, with vidBox's sound settings. If vidBox is closed, PineLink makes the video of that one recording itself, as before.
+
+Drums no longer play when the recording ends and transcription begins. The drumroll plays only right before the text drops.
+
 While a film, a sound or a recording plays, the bar at the bottom has Previous, Play or Pause, Next, and a list of all media on the page.
 
 Pictures and films below an entry in the list show a thumbnail. Double-click one there, or beside the page, to crop and edit it. The same window has a Thumbnail side: choose the moment of a film, and the part of it that is shown.

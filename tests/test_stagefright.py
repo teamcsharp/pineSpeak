@@ -1,4 +1,5 @@
 """What was said in StageFright's recordings: brought by PineLink, kept by Spark, in a list of its own."""
+import json
 import types
 
 from tests.test_board import app, config, link, pinelink  # noqa: F401
@@ -126,3 +127,74 @@ def test_a_long_one_is_named_by_all_of_it():
     text = "a" * 9000 + "MIDDLE" + "b" * 9000 + "THE END"
     short = titles.excerpt(text)
     assert len(short) < titles.MAX_NOTE + 20 and "MIDDLE" in short and short.endswith("THE END") and titles.excerpt("short") == "short"
+
+
+def moment(takes, text, title="", first=None):
+    key = f"sf-1798661696920-003adf-{first or takes[0]:04d}"
+    return f"---\nid: {key}\nvideo: moment.mkv\nrecorded: 2026-12-31T06:00:00-06:00\nduration: 300\ntakes: {', '.join(map(str, takes))}\n" + (f"title: {title}\n" if title else "") + f"---\n\n{text}\n", key + ".md"
+
+
+def test_a_moment_takes_in_its_recordings(pinelink, tmp_path):  # noqa: F811
+    box, spark = tmp_path / "out", pinelink.spark
+    r = link.StageFrightWords(spark, box)
+    listed = lambda view="stagefright": spark.get("/notebook/pages?view=" + view)[1]["items"]  # noqa: E731
+    for n, words in ((10, "the first part of what was said here today"), (11, "the second part of what was said here today"), (12, "the third part of what was said here today"), (13, "a thing of its own that was said much later")):
+        put(box, *moment([n], words))
+    r.look()
+    by = {i["text"].split()[1]: i["id"] for i in listed()}
+    assert len(by) == 4
+    spark.post("/notebook/pages/" + by["third"], {"page": "<p>My own third words that I changed by hand</p>"})
+    text = "the first part of what was said here today and the second part and the third part of it"
+    put(box, *moment([10, 11, 12], text, "pine board: three parts"))
+    r.look()
+    now = {i["id"]: i for i in listed()}
+    assert set(now) == {by["first"], by["third"], by["thing"]}  # the second is in the first; what was edited stays
+    assert now[by["first"]]["text"].startswith("The first part") and now[by["first"]]["text"].endswith("third part of it") and now[by["first"]]["title"] == "Pine board: three parts"
+    assert now[by["third"]]["text"].startswith("My own") and now[by["first"]]["seconds"] == 300
+    assert spark.get("/notebook/pages?q=second%20part")[1]["total"] == 1 and spark.get("/notebook/pages/" + by["second"])[0] == 200  # kept, not listed
+    put(box, *moment([10, 11, 12, 13], text + " and a thing of its own", "All of it"))
+    r.look()
+    assert {i["id"] for i in listed()} == {by["first"], by["third"]} and next(i for i in listed() if i["id"] == by["first"])["title"] == "All of it"
+    # Thrown away, it stays away, and its parts do not come back.
+    spark.post("/notebook/pages/" + by["first"], {"removed": True})
+    assert [i["id"] for i in listed()] == [by["third"]]
+
+
+def test_an_edited_moment_hides_nothing(pinelink, tmp_path):  # noqa: F811
+    box, spark = tmp_path / "out", pinelink.spark
+    r = link.StageFrightWords(spark, box)
+    put(box, *moment([20], "the first part of what was said here today"))
+    r.look()
+    first = spark.get("/notebook/pages?view=stagefright")[1]["items"][0]["id"]
+    spark.post("/notebook/pages/" + first, {"page": "<p>Words of my own that stay as they are</p>"})
+    put(box, *moment([21], "the second part of what was said here today"))
+    r.look()
+    put(box, *moment([20, 21], "the first and the second part of what was said"))
+    r.look()
+    assert spark.get("/notebook/pages?view=stagefright")[1]["total"] == 2
+
+
+def test_the_film_comes_from_vidbox_when_it_can(tmp_path):
+    import http.server
+    import threading
+    asked, film = [], tmp_path / "film.mp4"
+    film.write_bytes(b"whole moment")
+
+    class Box(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_POST(self):
+            asked.append((self.path, self.headers["Authorization"], json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            ok = asked[-1][2]["id"] == "sf-1-0001"
+            self.send_response(200 if ok else 500)
+            self.end_headers()
+            self.wfile.write(json.dumps({"ok": ok, "path": str(film), "name": "x", "seconds": 3}).encode())
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Box)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    api = tmp_path / "control-api.json"
+    films = link.Films(None, tmp_path / "none.json", tmp_path, api)
+    assert films.whole("sf-1-0001") is None  # vidBox is not running
+    api.write_text(json.dumps({"port": server.server_port, "token": "t"}))
+    assert films.whole("sf-1-0001") == b"whole moment" and asked == [("/v1/stagefright/film", "Bearer t", {"id": "sf-1-0001"})]
+    assert films.whole("sf-1-0002") is None
+    server.shutdown()
