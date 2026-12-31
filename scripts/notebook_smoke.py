@@ -2533,6 +2533,55 @@ def manual_folder(root):
     firmware.FirmwareLog._source = lambda self: ("1.0.8", folder)
 
 
+def people(page, app, shots):
+    """Words typed to a person: their picture and name in the list, on the page, under the clock and among the icons."""
+    sid, window = time.strftime("%Y%m%d%H%M%S", time.gmtime(time.time() - 60)), "@Kim Lee-Montgomery - Discord"
+    app.state.store.save_capture(sid, "clip", [("s", "See you at the pines tonight, bring the good microphone")], started_at=time.time() - 60)
+    with app.state.store.connection() as db:
+        pid = db.execute("SELECT id FROM prompts WHERE text LIKE 'See you%'").fetchone()[0]
+        db.execute("INSERT INTO dictation_traces(session_id,created_at,updated_at,target_app,client_name,delivery_mode,status) VALUES(?,1,1,?,'PineBox@DESK','inserted','delivered')", (sid, window))
+    page.evaluate("day = null; load()")
+    row = page.locator('#rows .row[data-id="' + pid + '"]')
+    until(lambda: row.locator("span.person").count() == 1 and row.locator(".whom").inner_text() == "Kim Lee-Montgomery", "a letter and the name in the list")
+    page.evaluate("""async () => { const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = c.height = 40; g.fillStyle = '#d95926'; g.fillRect(0, 0, 40, 40); g.fillStyle = '#ffe0b0'; g.beginPath(); g.arc(20, 17, 9, 0, 7); g.arc(20, 42, 15, 0, 7); g.fill();
+      await api('/notebook/people', {window: '@Kim Lee-Montgomery - Discord', icon: c.toDataURL('image/png').split(',')[1]}); await loadPeople(); }""")
+    until(lambda: row.locator("img.person").count() == 1, "the picture takes the letter's place")
+    row.click()
+    line = page.locator("#doc .whereto")
+    until(lambda: line.locator("img.person").count() == 1, "on the page")
+    assert " ".join(line.inner_text().split()) == "Typed to Kim Lee-Montgomery on Discord \u00b7 DESK", line.inner_text()
+    if shots:
+        page.wait_for_timeout(1500)
+        page.screenshot(path=shots[0])
+    # The outline under the mouse is whole on all four sides, also around the first icon at the edge of the clock.
+    signs = page.locator("#doc .when .wsigns > .opens")
+    until(lambda: signs.count() >= 2, "the icons under the clock")
+    until(lambda: page.evaluate("(n => n.moves?.length && n.moves.every(a => a.playState === 'finished' || a.playState === 'idle'))(document.querySelector('#doc .when'))"), "the clock has settled", 15)
+    page.wait_for_timeout(300)
+    for n in range(signs.count()):
+        b = signs.nth(n).bounding_box()
+        page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+        page.wait_for_timeout(150)
+        around = {"x": round(b["x"]) - 8, "y": round(b["y"]) - 8, "width": round(b["width"]) + 16, "height": round(b["height"]) + 16}
+        shot = page.screenshot(clip=around, **({"path": shots[0].replace(".png", f"-sign{n}.png")} if shots else {}))
+        lit = page.evaluate("""async src => { const i = new Image(); i.src = 'data:image/png;base64,' + src; await i.decode(); const c = document.createElement('canvas'), g = c.getContext('2d'), w = c.width = i.width, h = c.height = i.height; g.drawImage(i, 0, 0);
+          const d = g.getImageData(0, 0, w, h).data, on = (x, y) => d[(y * w + x) * 4 + 1] > 90, best = (from, to, at) => { let most = 0; for (let k = from; k < to; k++) most = Math.max(most, at(k)); return most; };
+          const col = x => { let n = 0; for (let y = 10; y < h - 10; y++) n += on(x, y); return n / (h - 20); }, row = y => { let n = 0; for (let x = 10; x < w - 10; x++) n += on(x, y); return n / (w - 20); };
+          return [best(0, 8, col), best(w - 8, w, col), best(0, 8, row), best(h - 8, h, row)]; }""", base64.b64encode(shot).decode())
+        assert min(lit) > .9, ("the outline of icon", n, "left, right, top, bottom", lit)
+    line.locator("button.person").click()
+    until(lambda: page.locator("#rows .row").count() == 1 and page.locator("#search").input_value() == 'person:"Kim Lee-Montgomery"', "everything said to them")
+    page.click("#unfind") if page.locator("#unfind").is_visible() else page.fill("#search", "")
+    page.click("#productBy")
+    page.click("#tags-all")
+    tile = page.locator('#pop .tile[title^="Kim Lee-Montgomery"]')
+    until(lambda: tile.locator("img.person").count() == 1, "among the icons")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-icons.png"))
+    tile.click()
+    until(lambda: page.locator("#rows .row").count() == 1 and page.locator("#productBy img.person").count() == 1, "only what was said to them")
+
+
 def own_words(page, app, shots):
     """Pendant > In my words: the requests as documentation, and the switch that has the robot write it another way."""
     words, wrote = app.state.ownwords, []
@@ -3296,6 +3345,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook pop-ups passed")
+                return
+            if "--people" in sys.argv:
+                people(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook people passed")
                 return
             if "--words" in sys.argv:
                 own_words(page, app, shots)

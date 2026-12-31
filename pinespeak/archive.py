@@ -267,7 +267,7 @@ def follows(db, spoken_at):
 
 
 # Part of a search: program:"Visual Studio Code" project:"vidBox" tab:"main.py" pc:"DESK". A quote inside has a \\ before it.
-_WENT = re.compile(r'(?<!\S)(program|project|tab|pc):"((?:[^"\\]|\\.)*)"', re.I)
+_WENT = re.compile(r'(?<!\S)(program|project|tab|pc|person):"((?:[^"\\]|\\.)*)"', re.I)
 
 
 # When and into what it was said: device:"Pendant" date:"Wednesday" date:"2026-12" time:"2026-12-30 15" time:"last 12 hours"
@@ -323,7 +323,7 @@ def _ready(db):
 
 AWAY = "*away"  # in place of a product: what the pendant heard while no computer took it
 # The same for everything else entries are tagged with: *program:Discord, *project:vidBox, *pc:DESK, *source:clip,watch
-_TAGGED = re.compile(r"\*(program|project|pc|source):(.+)", re.S)
+_TAGGED = re.compile(r"\*(program|project|pc|source|person):(.+)", re.S)
 
 
 def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False):
@@ -433,6 +433,19 @@ def program_key(window):
     return (window or "").strip() if name == "Other windows" else name
 
 
+# A conversation with one person, by the title of its window. PineLink has the same list (pinelink_service.py).
+PEOPLE = (("Discord", re.compile(r"(?:\(\d+\+?\) )?(?:\u2022 )?@(.+) - Discord")), ("Discord", re.compile(r"(?:\(\d+\+?\) )?(?:\u2022 )?Discord \| @(.+?)(?: [-\u2013\u2014] .+)?")),
+          ("Slack", re.compile(r"(?:[!*] )?(.+?) \(DM\) - .+ - Slack")), ("Microsoft Teams", re.compile(r"(?:\(\d+\) )?Chat \| (.+?) \| (?:.+ \| )?Microsoft Teams")))
+
+
+def person_in(window):
+    """(program, name) of the person a chat window is about, or None. A channel is no person."""
+    for app, title in PEOPLE:
+        if found := title.fullmatch((window or "").strip()):
+            return app, found[1].strip()
+    return None
+
+
 def where(item):
     """Where the words went: the program, its project when it works in one, the tab or window, and how they got there."""
     window, app = (item["app"] or "").strip(), app_name(item["app"])
@@ -460,8 +473,8 @@ def where(item):
             if len(split) > 1:
                 project, split = split[-1], split[:-2]
         tab = "".join(split)
-    how = item["delivered"] or ""
-    return {"app": app, "project": project, "tab": tab or None, "pc": pc,
+    how, person = item["delivered"] or "", person_in(window)
+    return {"app": app or person and person[0], "project": project, "tab": tab or None, "pc": pc, **({"person": person[1]} if person else {}),
             "how": "typed" if how.endswith("inserted") else "copied" if "clipboard" in how else None}
 
 
@@ -515,7 +528,7 @@ def kinds(db):
     """Which programs, projects, products, computers and devices have entries, the most used first: what a list can be narrowed to."""
     _ready(db)
     sql, args = _where()
-    programs, folders, products, pcs, sources = {}, {}, {}, {}, {}
+    programs, folders, products, pcs, sources, people = {}, {}, {}, {}, {}, {}
 
     def count(into, name):
         if name:
@@ -525,6 +538,7 @@ def kinds(db):
         went = where(row) or {}
         count(programs, went.get("app") or app_name(row["app"]))
         count(pcs, went.get("pc"))
+        count(people, went.get("person"))
         count(sources, row["source"])
         about = spoken_for(went)
         if not about:  # a project that is a product is found under the product
@@ -532,7 +546,7 @@ def kinds(db):
         for pid in dict.fromkeys([*([] if row["projects_set"] else about), *json.loads(row["projects"])]):
             count(products, pid)
     most = lambda found: [{"name": name, "count": n} for name, n in sorted(found.values(), key=lambda x: (-x[1], x[0].casefold()))]
-    return {"programs": most(programs), "projects": most(folders), "products": most(products), "pcs": most(pcs), "sources": most(sources),
+    return {"programs": most(programs), "projects": most(folders), "products": most(products), "pcs": most(pcs), "sources": most(sources), "people": most(people),
             "views": {v: db.execute("SELECT count(*)" + _where(v)[0]).fetchone()[0] for v in ("all", "ideas", "reminders", "requests", "commands", "board")}}
 
 

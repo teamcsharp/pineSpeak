@@ -26,6 +26,7 @@ svg{width:16px;height:16px;flex:none;fill:#a9beb1}button.at>svg:first-child{fill
 #name{position:absolute;top:44px;z-index:2;padding:3px 9px;background:#2c4a3a;border-radius:4px;white-space:nowrap;pointer-events:none}#name[hidden]{display:none}#name b{font-weight:400;color:#a9beb1;margin-left:8px}
 #foot{border-top:1px solid #33463b}#foot .lane{color:#e9f1eb}
 #none{padding:8px 12px;color:#a9beb1}
+.human{border-radius:50%!important;object-fit:cover!important;filter:none!important}span.human{display:inline-grid;place-items:center;width:18px;height:18px;background:#2d5d45;color:#edf7f1;font-size:10px;font-weight:650;vertical-align:middle}
 </style></head><body><div id="panel" role="menu" aria-label="Entries of PineNote"><div id="bar" hidden><button class="more left" aria-label="Show the icons before these" hidden></button><div id="kinds" role="toolbar" aria-label="Show only"></div><button class="more right" aria-label="Show more icons" hidden></button></div><div id="name" hidden></div><div id="rows"></div><div id="foot"></div></div>
 <script>
 'use strict';
@@ -47,11 +48,13 @@ const rows=document.getElementById('rows'),foot=document.getElementById('foot'),
 const el=(n,c,t)=>{const e=document.createElement(n);if(c)e.className=c;if(t!=null)e.textContent=t;return e;};
 const svg=n=>{const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 32 32');s.setAttribute('aria-hidden','true');s.innerHTML=I[n];return s;};
 const OWN={'PineSpeak':'pinespeak','PineNote':'pinespeak','PineSpeak Notebook':'pinespeak','On the go':'car'};
-let faces={programs:{},products:[]},at=null,moving=null,known='';
+let faces={programs:{},products:[],people:{}},at=null,moving=null,known='';
 const picture=src=>{const i=el('img');i.src=src;i.alt='';return i;};
+const human=name=>{const src=(faces.people||{})[name],n=src?picture('data:image/png;base64,'+src):el('span','',(/[\p{L}\d]/u.exec(name)||['?'])[0].toUpperCase());n.classList.add('human');return n;};
 // The icons of what the entry belongs to come first, then its words; a product named in them has its icon in front of it.
 function story(i){const n=el('span');
  if(i.app&&i.app!=='Other windows'){const p=OWN[i.app]?svg(OWN[i.app]):faces.programs[i.app]?picture('data:image/png;base64,'+faces.programs[i.app]):svg('window');n.append(p);}
+ if(i.person){n.append(human(i.person),el('b','',i.person));}
  for(const id of i.projects||[]){const p=faces.products.find(x=>x.id===id);if(p)n.append(p.icon?picture(p.icon):svg('folder'));}
  if(i.idea)n.append(svg('idea'));if(i.reminder)n.append(svg('remind'));
  const words=(i.text||'').replace(/\s+/g,' ').trim()||i.title||'',named=faces.products.filter(p=>p.icon&&p.name);
@@ -95,11 +98,12 @@ function kind(sign,name,n,k){const b=el('button');b.by=k;b.setAttribute('aria-la
  b.onmouseleave=()=>{label.hidden=true;};return b;}
 function drawKinds(k){if(!k)return;const v=k.views||{},one=(id,name,sign)=>kind(svg(sign),name,v[id]||0,id==='all'?null:{kind:'view',id});
  const groups=[[one('all','All entries','list'),one('ideas','Ideas','idea'),one('reminders','Reminders','remind'),one('requests','General requests','mail'),one('commands','Commands','bolt'),one('board','PineShare','board')],
+  (k.people||[]).map(p=>kind(human(p.name),p.name,p.count,{kind:'person',id:p.name})),
   k.programs.map(p=>kind(OWN[p.name]?svg(OWN[p.name]):faces.programs[p.name]?picture('data:image/png;base64,'+faces.programs[p.name]):svg('window'),p.name,p.count,{kind:'program',id:p.name})),
   k.products.map(p=>{const f=faces.products.find(x=>x.id===p.name);return f&&kind(f.icon?picture(f.icon):svg('folder'),f.name,p.count,{kind:'product',id:f.id});}).filter(Boolean),
   k.projects.map(p=>kind([svg('folder'),el('span','letter',[...p.name.replace(/[^\p{L}\d]/gu,'')||'?'][0].toUpperCase())],p.name,p.count,{kind:'project',id:p.name}))].filter(g=>g.length);
  const was=kindsBar.scrollLeft;kindsBar.replaceChildren(...groups.flatMap((g,n)=>n?[el('i'),...g]:g));bar.hidden=false;kindsBar.scrollLeft=was;pressed();}
-function draw(d){const icons=JSON.stringify([d.kinds,Object.keys(d.faces.programs),d.faces.products.length]),now=JSON.stringify(d.items);faces=d.faces;let lanes=[];
+function draw(d){const icons=JSON.stringify([d.kinds,Object.keys(d.faces.programs),Object.keys(d.faces.people||{}),d.faces.products.length]),now=JSON.stringify(d.items);faces=d.faces;let lanes=[];
  if(icons!==lead){lead=icons;drawKinds(d.kinds);}
  // What came in while the list was scrolled or narrowed waits for the next time it is opened.
  if(now!==known&&!by&&rows.scrollTop<34){known=now;turn++;busy=false;lanes=begin(d);rows.classList.toggle('few',d.end&&d.items.length<7);}

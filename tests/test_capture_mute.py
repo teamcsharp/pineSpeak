@@ -234,7 +234,7 @@ def test_only_a_listening_nabu_mutes_and_the_choice_is_saved(tmp_path, monkeypat
     mute = types.SimpleNamespace(enabled=False, hold=lambda k, s: calls.append(("hold", k)),
                                  release=lambda k: calls.append(("release", k)))
     mute.set_enabled = lambda v: setattr(mute, "enabled", v)
-    me = types.SimpleNamespace(capture_mute=mute, mic_mute=mute, snapshots=types.SimpleNamespace(on=False, then="paste", when="start", area=None, locked=lambda: None), stand_in=service.StandIn({}), config={}, win32=types.SimpleNamespace(is_win=True))
+    me = types.SimpleNamespace(capture_mute=mute, mic_mute=mute, snapshots=types.SimpleNamespace(on=False, then="paste", when="start", area=None, locked=lambda: None), stand_in=service.StandIn({}), config={}, win32=types.SimpleNamespace(is_win=True), _meet=lambda: None)
     ask = lambda body: service.PineLinkService.capture_mute_request(me, body)
     assert ask({})["enabled"] is False and calls == []
     assert ask({"enabled": True})["enabled"] is True
@@ -252,7 +252,7 @@ def test_only_a_listening_nabu_mutes_and_the_choice_is_saved(tmp_path, monkeypat
         return 200, {"ok": True, "nabu_mode": "dictation", "next_cursor": 1, "items": [],
                      "activity": step and {"seq": stop.n, "phase": step[0], "age": step[1]}}
     me = types.SimpleNamespace(
-        _stop=stop, spark=types.SimpleNamespace(configured=True, post=post), effective_client_instance="x",
+        _stop=stop, spark=types.SimpleNamespace(configured=True, post=post), effective_client_instance="x", _meet=lambda: None,
         capture_mute=mute, _ext_dictation_cursor=0, _nabu_activity_seq=0, _seen_ext_ids=set(), nabu_mode="dictation",
         events=types.SimpleNamespace(publish=lambda *a: None),
         win32=types.SimpleNamespace(idle_seconds=lambda: 0, can_insert=lambda: True))

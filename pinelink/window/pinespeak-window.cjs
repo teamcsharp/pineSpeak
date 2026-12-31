@@ -365,19 +365,19 @@ let first = {items: [], next: 0, end: true}, kinds = null, panel = null, chosen 
 const given = new Map();  // every entry the list was given, for copying
 const soon = (route, ms = 600) => Promise.race([ask(route).catch(() => null), new Promise(r => setTimeout(r, ms, null))]);
 let loaded = null;  // the list that is ready to be told something
-const send = () => { if (panel && !panel.isDestroyed() && loaded === panel) panel.webContents.send('list', {...first, kinds, faces: {programs: faces.programs, products: faces.products}}); };
-const NARROW = {view: id => '&view=' + encodeURIComponent(id), product: id => '&project=' + encodeURIComponent(id),
+const send = () => { if (panel && !panel.isDestroyed() && loaded === panel) panel.webContents.send('list', {...first, kinds, faces: {programs: faces.programs, products: faces.products, people: faces.people || {}}}); };
+const NARROW = {person: id => '&q=' + encodeURIComponent('person:"' + id.replace(/["\\]/g, '\\$&') + '"'), view: id => '&view=' + encodeURIComponent(id), product: id => '&project=' + encodeURIComponent(id),
   program: id => '&q=' + encodeURIComponent('program:"' + id.replace(/["\\]/g, '\\$&') + '"'), project: id => '&q=' + encodeURIComponent('project:"' + id.replace(/["\\]/g, '\\$&') + '"')};
 async function block(by, offset) {
   const got = await ask('/notebook/pages?limit=' + BLOCK + '&offset=' + offset + (by ? NARROW[by.kind](by.id) : ''));
-  const items = got.items.filter(i => !i.failed).map(i => ({id: i.id, title: i.title, text: i.text, app: i.where?.app || i.app, folder: i.where?.project || '', projects: i.projects, idea: !!i.idea, reminder: !!i.reminder}));
+  const items = got.items.filter(i => !i.failed).map(i => ({id: i.id, title: i.title, text: i.text, app: i.where?.app || i.app, person: i.where?.person || '', folder: i.where?.project || '', projects: i.projects, idea: !!i.idea, reminder: !!i.reminder}));
   for (const i of items) given.set(i.id, i);
   return {items, next: offset + got.items.length, end: !got.items.length || offset + got.items.length >= got.total};
 }
 async function refresh() {
   await Promise.all([block(null, 0).then(got => { first = got; }).catch(() => {}), ask('/notebook/kinds').then(k => { kinds = k; }).catch(() => {}),
-    Date.now() - faces.at < 300000 ? null : Promise.all([soon('/notebook/programs', 4000), soon('/notebook/projects', 4000)]).then(([programs, products]) => {
-      if (programs?.items && products?.items) faces = {programs: programs.items, products: products.items.map(p => ({id: p.id, name: p.name, icon: p.icon || ''})), at: Date.now()};
+    Date.now() - faces.at < 300000 ? null : Promise.all([soon('/notebook/programs', 4000), soon('/notebook/projects', 4000), soon('/notebook/people', 4000)]).then(([programs, products, people]) => {
+      if (programs?.items && products?.items) faces = {people: people?.items || faces.people || {}, programs: programs.items, products: products.items.map(p => ({id: p.id, name: p.name, icon: p.icon || ''})), at: Date.now()};
     })].map(p => p?.then(send)));
 }
 const LIST = path.join(__dirname, 'pinespeak-menu.html');

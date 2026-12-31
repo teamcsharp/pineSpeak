@@ -282,6 +282,24 @@ public static class PineSpeakLiveInput {
             if (Char.IsControl(c) || c=='\u2028' || c=='\u2029') return false;
         return true;
     }
+    // Where a window shows square pictures and what they are called, to find the one of the person a chat is with.
+    static object Pictures(IntPtr window) {
+        var found=new List<object>();
+        if (window==IntPtr.Zero) return new {ok=false, pictures=found};
+        AutomationElement root=AutomationElement.FromHandle(window);
+        var cache=new CacheRequest(); cache.Add(AutomationElement.NameProperty); cache.Add(AutomationElement.BoundingRectangleProperty);
+        cache.AutomationElementMode=AutomationElementMode.None;
+        using (cache.Activate()) {
+            foreach (AutomationElement e in root.FindAll(TreeScope.Descendants,
+                     new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Image))) {
+                var r=e.Cached.BoundingRectangle; string name=e.Cached.Name ?? "";
+                if (r.IsEmpty || name.Length==0 || name.Length>200 || r.Width<16 || r.Width>400 || Math.Abs(r.Width-r.Height)>r.Width*0.15) continue;
+                found.Add(new {name=name, left=(int)Math.Round(r.X), top=(int)Math.Round(r.Y), width=(int)Math.Round(r.Width), height=(int)Math.Round(r.Height)});
+                if (found.Count>=600) break;
+            }
+        }
+        return new {ok=true, pictures=found};
+    }
     static object Run(Dictionary<string,object> command) {
         string op=command.ContainsKey("op") ? Convert.ToString(command["op"]) : "";
         if (op=="selftest") return SelfTest();
@@ -291,6 +309,7 @@ public static class PineSpeakLiveInput {
                 return No(pasteReason,pasteCode);
             return new {ok=true, editable=true, target=pasteTarget, app=WindowTitle(win), point=new {x=px,y=py}};
         }
+        if (op=="pictures") return Pictures(command.ContainsKey("window")?new IntPtr(Convert.ToInt64(command["window"])):IntPtr.Zero);
         if (op=="paste") return Paste(command.ContainsKey("target")?Convert.ToString(command["target"]):"",
             command.ContainsKey("text")?Convert.ToString(command["text"]):"");
         IntPtr window; string reason, code; AutomationElement element=Focus(out window,out reason,out code);

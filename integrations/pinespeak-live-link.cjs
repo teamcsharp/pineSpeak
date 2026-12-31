@@ -1201,7 +1201,7 @@ function createWidget(options){
   let screen=null,ready=false,destroyed=false,pendingPoint=null;
   let win=null,timer=null,lastState=null,point=null,visible=false,historyOpen=false,historyPoint=null,historyEpoch=0;
   let windowShown=false,searchFocused=false,lastBounds=null;
-  let playing=null,playingTimer=null;
+  let playing=null,playingTimer=null,person=null;
   let nabu=null,nabuTimer=null,nabuHidden=false,menuOpen=false,menuTimer=null;
   let historyReads=0,copyBusy=false,insertBusy=false,historyInsertAbort=null,historyEnableAbort=null,enableBusy=false,dismissed=false,dismissedGeneration=null,historyGuard=null;
   const own=event=>{
@@ -1562,7 +1562,7 @@ function createWidget(options){
       if(!created.isDestroyed()){created.hide();created.destroy();}
     });
     created.webContents.once('did-finish-load',()=>{
-      loaded=true;loadedWindows.add(created);teach(created);if(playing)tellPlaying(created);
+      loaded=true;loadedWindows.add(created);teach(created);if(playing)tellPlaying(created);if(person)tellPerson(created);
       if(prewarm&&!created.isDestroyed())try{onWindowReady(created);}catch{}
       if(spare===created){dropRetired();notifySpare();return;}
       if(historyOpen&&historyGuard&&!historyGuard()){releaseHistory();notifyHistory();update(lastState||getStatus());return;}
@@ -1594,6 +1594,17 @@ function createWidget(options){
     // PineLink may go away in the middle of a recording.
     if(playing){playingTimer=schedule(()=>showPlaying(null),900000);playingTimer?.unref?.();}
     tellPlaying(win);tellPlaying(spare);position();
+  }
+  // Who the words are typed to, when a chat with one person is in front.
+  function tellPerson(target){
+    if(!target||target.isDestroyed()||!loadedWindows.has(target))return;
+    try{Promise.resolve(target.webContents.executeJavaScript?.('setPerson('+JSON.stringify(person)+')')).catch(()=>{});}catch{}
+  }
+  function showPerson(data){
+    if(destroyed)return;
+    const name=typeof data?.name==='string'?data.name.trim().slice(0,200):'';
+    person=name?{name,app:String(data.app||'').slice(0,60),icon:typeof data.icon==='string'&&/^[A-Za-z0-9+/=]+$/.test(data.icon)?data.icon:''}:null;
+    tellPerson(win);tellPerson(spare);
   }
   // How loud it is, in bands from low to high, many times a second.
   function showLevel(data){
@@ -2148,6 +2159,7 @@ function install(options){
   const stopNabu=usePineLinkFastPath&&widget?listenToPineLink(pineLinkBase+'/events',(name,data)=>{
     if(name==='voice.level')widget.showLevel(data);
     if(name==='voice.playing')widget.showPlaying(data);
+    if(name==='voice.person')widget.showPerson(data);
     if(name==='nabu.activity')widget.showNabu(String(data?.phase||''),data?.text);
     // Three taps start with two, which opened History. What the third does replaces it.
     if(name==='notebook.open'||name==='history.close')widget.closeHistory();

@@ -163,6 +163,12 @@ class Transition(BaseModel):
     parts: MoveParts
 
 
+class Portrait(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    window: str = Field(min_length=1, max_length=400)
+    icon: str = Field(min_length=40, max_length=200_000)
+
+
 class ProgramIcon(BaseModel):
     model_config = ConfigDict(extra="forbid")
     window: str = Field(min_length=1, max_length=400)
@@ -826,6 +832,29 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                 icons[name] = req.icon
                 keep(db, "program_icons", dict(list(icons.items())[-200:]))
         return {"name": name}
+
+    @app.get(base + "/notebook/people")
+    def people(client=read):
+        """The pictures of the people words were typed to, by their names as in archive.where."""
+        with store.connection() as db:
+            return {"items": {name: p["icon"] for name, p in kept(db, "people", {}).items()}}
+
+    @app.post(base + "/notebook/people")
+    def portrait(req: Portrait, client=write):
+        try:
+            png = base64.b64decode(req.icon, validate=True)
+        except binascii.Error:
+            png = b""
+        person = archive.person_in(req.window)
+        if not person or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(422, "That is not a person's picture")
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            known = kept(db, "people", {})
+            known.pop(person[1], None)
+            known[person[1]] = {"icon": req.icon, "app": person[0], "at": time.time()}
+            keep(db, "people", dict(list(known.items())[-300:]))
+        return {"name": person[1]}
 
     @app.get(base + "/notebook/transition")
     def transition(client=read):

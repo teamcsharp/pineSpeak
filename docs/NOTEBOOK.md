@@ -181,6 +181,12 @@ Spark records every new build by itself. A new version appears at once with its 
 
 The box above the list searches all pages, or all files; the words found are marked. Links lead from page to page, and **Back to ...** returns. The manual and the source are read from the firmware's folder on Spark, so they always belong to the version on the pendant.
 
+## Who the words went to
+
+When the window in front is a chat with one person, the entry carries that person's name and picture. The name comes from the window's title: Discord ("@Name - Discord"), Slack ("Name (DM) - ...") and Teams ("Chat | Name | ..."). A channel or a group is no person. PineLink asks Windows where the window shows the picture with that name, cuts it out, and sends it to Spark (`/notebook/people`), at most once a day for each person. Until there is one, the first letter of the name stands there. Search with `person:"Name"`.
+
+WhatsApp, Telegram and Signal do not put the name into the title of their window, so nothing is recorded for them.
+
 ## The documentation in my own words
 
 **Pendant > In my words** tells how PineSpeak was made with the sentences it was asked for with (`pinespeak/ownwords.py`).

@@ -142,6 +142,31 @@ def window_name(info: dict[str, Any], limit: int = 300) -> str:
     return title
 
 
+# A conversation with one person, by the title of its window: the same list as in pinespeak/archive.py.
+PEOPLE = (("Discord", re.compile(r"(?:\(\d+\+?\) )?(?:\u2022 )?@(.+) - Discord")), ("Discord", re.compile(r"(?:\(\d+\+?\) )?(?:\u2022 )?Discord \| @(.+?)(?: [-\u2013\u2014] .+)?")),
+          ("Slack", re.compile(r"(?:[!*] )?(.+?) \(DM\) - .+ - Slack")), ("Microsoft Teams", re.compile(r"(?:\(\d+\) )?Chat \| (.+?) \| (?:.+ \| )?Microsoft Teams")))
+
+
+def person_in(window: str) -> tuple[str, str] | None:
+    for app, title in PEOPLE:
+        found = title.fullmatch((window or "").strip())
+        if found:
+            return app, found[1].strip()
+    return None
+
+
+def portrait_of(name: str, pictures: list[dict[str, Any]], top: int) -> dict[str, Any] | None:
+    """The largest picture that is called after this person; else the only profile picture in the chat's header."""
+    who = name.casefold()
+    called = lambda p: re.split(r", |'s |\u2019s ", str(p.get("name") or "").casefold())
+    mine = [p for p in pictures if who in called(p) or str(p.get("name") or "").casefold().endswith(" of " + who)]
+    if not mine:
+        mine = [p for p in pictures if p["top"] - top < 130 and re.search(r", (?:online|idle|do not disturb|offline|invisible|streaming)$", str(p.get("name") or ""), re.I)]
+        if len(mine) != 1:
+            return None
+    return max(mine, key=lambda p: p["width"])
+
+
 _WEB_WINDOWS = {"msedge.exe": "Edge", "chrome.exe": "Chrome", "brave.exe": "Brave"}
 
 
@@ -647,6 +672,16 @@ class Win32Bridge:
                     except Exception:
                         pass
             return {"ok": False, "code": "helper_failed"}
+
+    def pictures_in(self, window: int) -> list[dict[str, Any]]:
+        """Asked in a process of its own, so that no words wait for it."""
+        exe = self._find_or_compile_helper()
+        if not exe:
+            return []
+        done = subprocess.run([str(exe)], input=(json.dumps({"op": "pictures", "window": window}) + "\n").encode(), capture_output=True, timeout=12,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        got = json.loads(done.stdout.decode("utf-8", errors="replace") or "{}")
+        return got.get("pictures") or [] if got.get("ok") else []
 
     def probe_paste_target(self) -> dict[str, Any]:
         return self._helper_request({"op": "probe_paste"}, timeout=4.0)
@@ -2754,6 +2789,8 @@ class PineLinkService:
         self._nabu_activity_seq: int | None = None
         self._seen_ext_ids: set[str] = set()
         self._programs_shown: set[tuple[str, str]] = set()
+        self._people: dict[str, dict[str, Any]] = {}  # name: their picture, and when it was last looked for
+        self._speaking_to: str | None = None
 
         self._threads: list[threading.Thread] = []
 
@@ -2801,13 +2838,91 @@ class PineLinkService:
             body["target_app"] = name
             if same:
                 self.show_program(front, name)
+                self.show_person(front, name)
 
     def _went_to(self, front: dict[str, Any]) -> str | None:
         """The name of the window words went to. Its program's icon is added to the library on the side."""
         name = window_name(front) or None
         if name:
             self.show_program(front, name)
+            self.show_person(front, name)
         return name
+
+    # ---- who the words are for
+    LOOK_AGAIN, LOOK_SOON = 86400.0, 60.0  # seconds until a picture is taken anew, or looked for again when there was none
+
+    def _meet(self, front: dict[str, Any] | None = None) -> None:
+        """Somebody began to speak: the bubble says to whom, with their picture as soon as there is one."""
+        try:  # whatever goes wrong here, the recording goes on as it is
+            front = front or self.win32.foreground_info()
+            title = window_name(front)
+            person = person_in(title)
+            name = person[1] if person else None
+            if name != self._speaking_to:
+                self._speaking_to = name
+                self._tell_person(person)
+            if person:
+                self.show_person(front, title)
+        except Exception as exc:
+            log.debug("Who this is for is not known: %s", type(exc).__name__)
+
+    def _tell_person(self, person: tuple[str, str] | None) -> None:
+        self.events.publish("voice.person", {"name": person[1], "app": person[0], "icon": (self._people.get(person[1]) or {}).get("icon")} if person else {"name": ""})
+
+    def show_person(self, front: dict[str, Any], title: str) -> None:
+        """Cut the picture of the person out of the chat window and give it to the library, about once a day."""
+        person = person_in(title)
+        if not person or not front.get("hwnd"):
+            return
+        app, name = person
+        known = self._people.setdefault(name, {"icon": None, "next": 0.0})
+        now = time.monotonic()
+        if now < known["next"]:
+            return
+        known["next"] = now + self.LOOK_SOON
+
+        def look() -> None:
+            try:
+                if not known["icon"]:  # taken on another day, or by the other computer
+                    status, got = self.spark.get("/notebook/people", timeout=5.0)
+                    known["icon"] = (got.get("items") or {}).get(name) if status == 200 and isinstance(got, dict) else None
+                    if known["icon"] and self._speaking_to == name:
+                        self._tell_person(person)
+                png = None
+                for wait in (0.0, 0.8, 1.5):  # a program may only begin to say what it shows when it is asked
+                    time.sleep(wait)
+                    png = self._portrait(int(front["hwnd"]), title, name)
+                    if png:
+                        break
+                if not png:
+                    return
+                icon = base64.b64encode(png).decode()
+                if self.spark.post("/notebook/people", {"window": title, "icon": icon}, timeout=8.0)[0] == 200:
+                    known["next"] = time.monotonic() + self.LOOK_AGAIN
+                fresh, known["icon"] = icon != known["icon"], icon
+                if fresh and self._speaking_to == name:
+                    self._tell_person(person)
+            except Exception as exc:
+                log.debug("No picture of who this is for: %s", type(exc).__name__)
+
+        threading.Thread(target=look, daemon=True).start()
+
+    def _portrait(self, window: int, title: str, name: str) -> bytes | None:
+        u32, r = ctypes.WinDLL("user32"), ctypes.wintypes.RECT()
+        _whole_pixels(u32)
+        u32.GetWindowRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
+        if not u32.GetWindowRect(window, ctypes.byref(r)):
+            return None
+        spot = portrait_of(name, self.win32.pictures_in(window), r.top)
+        if not spot:
+            return None
+        _, _, wide, high, raw = grab_window({"hwnd": window, **{k: spot[k] for k in ("left", "top", "width", "height")}})
+        now = ctypes.create_unicode_buffer(512)
+        u32.GetWindowTextW(ctypes.wintypes.HWND(window), now, 512)
+        # Another chat may have been opened meanwhile, and a window may draw nothing at all for others.
+        if (person_in(now.value) or ("", ""))[1] != name or min(wide, high) < 16 or len(set(raw[k:k + 3] for k in range(0, len(raw), 4 * 7))) < 2:
+            return None
+        return screen_png(wide, high, raw)
 
     def show_program(self, front: dict[str, Any], name: str) -> None:
         """Give the library the icon of a program, once for each program while PineLink runs."""
@@ -3213,6 +3328,7 @@ class PineLinkService:
             save_config_values({"stand_in": self.stand_in.settings})
         if body.get("recording") is True:
             self.capture_mute.hold("pinebox", 6.0)  # Pine Box repeats this every 2 s
+            self._meet()
         elif body.get("recording") is False:
             self.capture_mute.release("pinebox")
         return {"ok": True, "enabled": self.capture_mute.enabled, "microphone": self.mic_mute.enabled,
@@ -3519,6 +3635,8 @@ class PineLinkService:
                     # An old step is not news: PineLink or this PC was away.
                     if activity.get("phase") and float(activity.get("age") or 0) < 5:
                         self.events.publish("nabu.activity", {"phase": str(activity["phase"])})
+                        if activity["phase"] == "listening":
+                            self._meet()
 
                 notebook = res.get("notebook")
                 if isinstance(notebook, dict):
