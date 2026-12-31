@@ -1,0 +1,106 @@
+"""PineNote for the other devices in the house: let in once with a code, remembered, and shut out again."""
+import asyncio
+import json
+import time
+
+import httpx
+import pytest
+
+from pinespeak.api import create_app
+from pinespeak.qr import matrix
+from pinespeak.share import Share
+from test_service import auth, config  # noqa: F401 (config is a fixture)
+
+BASE = "/api/v1/pinespeak/notebook"
+
+
+@pytest.fixture
+def app(config):  # noqa: F811
+    app = create_app(config, start_worker=False, mount_mcp=False)
+    app.state.share.port, app.state.share.announce, app.state.share.address = 0, False, "127.0.0.1"
+    return app
+
+
+def test_a_device_is_let_in_with_the_code_and_shut_out_again(app, config):  # noqa: F811
+    async def go():
+        share = app.state.share
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://computer:8179", headers=auth("write-test-token")) as computer:
+            assert (await computer.get(BASE + "/share")).json()["on"] is False
+            assert (await computer.post(BASE + "/share/code", json={})).status_code == 409
+            assert (await computer.post(BASE + "/share", json={"on": True})).json()["open"] is True
+            await asyncio.sleep(0.2)
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{share.port_now}") as phone:
+                page = await phone.get("/")
+                assert 'name="notebook-api"' in page.text and (await phone.get(BASE + "/share")).status_code == 401
+                assert (await phone.get(BASE + "/share/join")).json() == {"known": False}
+                shown = (await computer.post(BASE + "/share/code", json={})).json()
+                assert len(shown["code"]) == 6 and shown["link"].startswith("http://pine.local/#join=") and len(shown["dots"]) >= 25
+                assert (await phone.post(BASE + "/share/join", json={"code": "nothing"})).status_code == 403
+                assert (await phone.post(BASE + "/share/join", json={"code": shown["code"]}, headers={"Origin": "http://elsewhere"})).status_code == 403
+                spaced = shown["code"][:3] + " " + shown["code"][3:]
+                joined = await phone.post(BASE + "/share/join", json={"code": spaced, "name": "iPad"})
+                assert joined.status_code == 200 and "HttpOnly" in joined.headers["set-cookie"] and "SameSite=strict" in joined.headers["set-cookie"]
+                assert (await phone.get(BASE + "/share/join")).json() == {"known": True}
+                mine = (await phone.get(BASE + "/share")).json()
+                assert mine["mine"] == mine["devices"][0]["id"] and mine["devices"][0]["name"] == "iPad"
+                assert (await phone.post(BASE + "/share/join", json={"code": shown["code"]})).status_code == 403  # used once
+                assert (await phone.get("/mcp")).status_code == 401
+                # It may use PineNote, not let others in or switch it off.
+                assert (await phone.post(BASE + "/share", json={"on": False})).status_code == 403
+                assert (await phone.post(BASE + "/share/code", json={})).status_code == 403
+                assert (await phone.post(BASE + "/share", json={"on": False}, headers={"Origin": "http://elsewhere"})).status_code == 403
+                kept = (config.data_dir / "share.json").read_text()
+                assert phone.cookies["pinenote"].split(".", 1)[1] not in kept
+                did = mine["mine"]
+                assert (await computer.post(f"{BASE}/share/devices/{did}/remove", json={})).json()["devices"] == []
+                assert (await phone.get(BASE + "/share")).status_code == 401
+            assert (await computer.post(BASE + "/share", json={"on": False})).json()["open"] is False
+            with pytest.raises(httpx.ConnectError):
+                await httpx.AsyncClient().get(f"http://127.0.0.1:{share.port_now}/")
+    asyncio.run(go())
+
+
+def test_codes_run_out_and_cannot_be_guessed(tmp_path):
+    share = Share(tmp_path, "127.0.0.1", 0, announce=False)
+    share.kept["on"] = True
+    good = {"typed": "123456", "scanned": "abcdefghijkl", "until": time.time() + 60, "wrong": 0}
+    share.code = dict(good, until=time.time() - 1)
+    with pytest.raises(ValueError):
+        share.join("123456", "")
+    share.tries.clear()
+    share.code = dict(good)
+    for n in range(5):
+        with pytest.raises(ValueError):
+            share.join(f"00000{n}", "")
+    with pytest.raises(ValueError):  # five wrong ones, and the code itself is gone
+        share.join("123456", "")
+    share.tries[:] = [time.time()] * 10
+    share.code = dict(good)
+    with pytest.raises(ValueError, match="minute"):
+        share.join("123456", "")
+    share.tries.clear()
+    device, key = share.join("abcdefghijkl", "  Phone\n ")
+    assert device["name"] == "Phone" and share.known(key)["device"] == device["id"]
+    assert share.known(key + "x") is None and share.known("") is None and share.known("a.b") is None
+    again = Share(tmp_path, "127.0.0.1", 0, announce=False)
+    assert again.known(key)
+    again.kept["on"] = False
+    assert again.known(key) is None
+    assert json.loads((tmp_path / "share.json").read_text())["devices"][0]["name"] == "Phone"
+
+
+def test_a_port_that_is_taken_is_said(tmp_path):
+    import socket
+    with socket.socket() as other:
+        other.bind(("0.0.0.0", 0))
+        other.listen()
+        share = Share(tmp_path, "127.0.0.1", other.getsockname()[1], announce=False)
+        asyncio.run(share.switch(True))
+        assert not share.open and share.view()["error"]
+
+
+def test_the_picture_to_scan():
+    dots = matrix("http://pine.local/#join=aB3dE5gH1jK2mN4p")
+    assert len(dots) == len(dots[0]) == 29 and dots[0][:8] == [True] * 7 + [False]
+    with pytest.raises(ValueError):
+        matrix("x" * 90)

@@ -15,8 +15,9 @@ from typing import Annotated, Any, Literal
 
 import httpx
 import time
+from urllib.parse import urlsplit
 from fastapi import HTTPException, Path as RoutePath, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import archive, board, camera, clips, commands, devices, learning, product_icons, references, rewrite
@@ -25,6 +26,7 @@ from . import words as spoken
 from . import fonts as font_library
 from .casual import Casual
 from .live_link import LiveError
+from .share import COOKIE as SHARE_COOKIE, YEAR as SHARE_YEAR, NotAllowed as ShareNotAllowed
 from .pendant_screen import FRAME, MAX_FRAMES, NotNow
 from .store import StoreConflict
 
@@ -191,6 +193,17 @@ class PageChange(BaseModel):
     due: float | None = Field(default=None, ge=0, le=32503680000)
     done: bool = False
     seen: float | None = Field(default=None, ge=0)  # when the window last had this page
+
+
+class ShareSwitch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    on: bool
+
+
+class ShareJoin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=6, max_length=40)
+    name: str = Field("", max_length=200)
 
 
 class NewClip(BaseModel):
@@ -366,7 +379,7 @@ class Words(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
-def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", ""), rewriter=None, parts=None, firmware=None):
+def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", ""), rewriter=None, parts=None, firmware=None, share=None):
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -1121,6 +1134,56 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         if code is None:
             raise HTTPException(404, "The code of that version was not kept")
         return {"code": code}
+
+    # PineNote on the other devices in the house. They can use it, but only a computer with a key of its own lets others in.
+    def host(client):
+        if client.get("device"):
+            raise HTTPException(403, "This is done in PineNote on the computer")
+
+    @app.get(base + "/notebook/share")
+    def share_view(client=read):
+        return share.view() | {"mine": client.get("device")}
+
+    @app.post(base + "/notebook/share")
+    async def share_switch(req: ShareSwitch, client=write):
+        host(client)
+        await share.switch(req.on)
+        return share.view()
+
+    @app.post(base + "/notebook/share/code")
+    def share_code(client=write):
+        host(client)
+        try:
+            return share.new_code()
+        except ShareNotAllowed as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post(base + "/notebook/share/devices/{did}/remove")
+    def share_remove(did: str = RoutePath(pattern=r"^[0-9a-f]{12}$"), client=write):
+        if client.get("device") != did:  # a device may sign itself out
+            host(client)
+        if not share.remove(did):
+            raise HTTPException(404, "That device is not known")
+        return share.view()
+
+    @app.get(base + "/notebook/share/join")
+    def share_known(request: Request):
+        """Whether this device was let in before, so that the page knows if it has to ask for the code."""
+        return {"known": bool(share.known(request.cookies.get(SHARE_COOKIE)))}
+
+    @app.post(base + "/notebook/share/join")
+    def share_join(req: ShareJoin, request: Request):
+        origin = request.headers.get("origin")
+        if origin and urlsplit(origin).netloc != request.headers.get("host"):
+            raise HTTPException(403, "Origin not allowed")
+        try:
+            device, key = share.join(req.code, req.name)
+        except ShareNotAllowed as exc:
+            raise HTTPException(403, str(exc)) from exc
+        store.audit("device-" + device["id"], "share.joined", request.client.host if request.client else "")
+        answer = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+        answer.set_cookie(SHARE_COOKIE, key, max_age=SHARE_YEAR, httponly=True, samesite="strict", path="/")
+        return answer
 
     # The maker's manual and the firmware's source, read from the folder the pendant's version was built from.
     @app.get(base + "/notebook/manual")

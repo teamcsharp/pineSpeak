@@ -1,0 +1,15 @@
+[Unit]
+Description=Names for PineNote on the devices in the house (pine.note)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/pinespeak-names.conf --pid-file=
+Restart=on-failure
+RestartSec=10
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

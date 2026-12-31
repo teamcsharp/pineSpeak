@@ -8,6 +8,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 from fastapi import BackgroundTasks,FastAPI,HTTPException,Request,Depends,Query,Body,Path as RoutePath
 from fastapi.responses import FileResponse,HTMLResponse,StreamingResponse,JSONResponse,Response
 from pydantic import BaseModel,Field,ConfigDict,field_validator,StrictBool
@@ -30,6 +31,7 @@ from . import notebook
 from .casual import Casual
 from .pendant_buttons import PendantButtons
 from .firmware import FirmwareLog
+from .share import Share, address_of
 from .pendant_screen import PendantScreen
 from .devices import Devices,listen
 from .fonts import Library as FontLibrary
@@ -220,6 +222,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     nabu.reminders=Due(store)
     worker.nabu_router=nabu
     extraction=LatestExtraction(worker)
+    share=Share(config.data_dir,address_of(config.public_url))
     lock_handle=None
     mcp=None
     if mount_mcp:
@@ -245,6 +248,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             worker.task=asyncio.create_task(worker.run())
             screen.kick()
             titles.start()
+            await share.start()
         try:
             if mcp:
                 async with mcp.session_manager.run():
@@ -252,6 +256,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             else:
                 yield
         finally:
+            await share.close()
             await titles.close()
             await plans.close()
             await screen.close()
@@ -268,7 +273,8 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     app.state.live_link=live
     app.state.button_link=button
     app.state.extraction=extraction
-    app.add_middleware(AuthMiddleware,config=config,store=store)
+    app.state.share,share.app=share,app
+    app.add_middleware(AuthMiddleware,config=config,store=store,share=share)
 
     def allow(scope,audit=True):
         def dependency(request:Request):
@@ -316,7 +322,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                      gadgets,device,buttons,screen,watch,nabu.dictate_to_page,config.data_dir/"board",
                      lambda req:ink.read(config.ollama_url,config.title_model,req),plans,
                      (config.pinecam_url,config.pinecam_status_dir),Rewriter(plans,config.vllm_url),parts=worker.parts,
-                     firmware=FirmwareLog(store,config.data_dir/"firmware",config.clip_url))
+                     firmware=FirmwareLog(store,config.data_dir/"firmware",config.clip_url),share=share)
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 
@@ -329,7 +335,9 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         return JSONResponse({"detail":str(exc)},400)
 
     @app.get("/",response_class=HTMLResponse)
-    def index():
+    def index(request:Request):
+        if request.scope["server"][1]!=urlsplit(config.public_url).port:  # pine.local opens PineNote
+            return HTMLResponse((Path(__file__).parent/"static/notebook.html").read_text(encoding="utf-8"),headers={"Cache-Control":"no-cache"})
         return (Path(__file__).parent/"static/index.html").read_text(encoding="utf-8")
 
     @app.get("/healthz")

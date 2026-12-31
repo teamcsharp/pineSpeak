@@ -2996,6 +2996,74 @@ def written_again(page, app, shots):
 SHOTS = [a for a in sys.argv[1:] if a.endswith(".png")]
 
 
+def other_devices(browser, playwright, app, port, shots, problems):
+    """The computer symbol in the title bar, then a tablet that types the code and a phone that scans it."""
+    share = app.state.share
+    share.port, share.announce, share.address = 0, False, "127.0.0.1"
+    pc = browser.new_context(viewport={"width": 1400, "height": 860}).new_page()
+    pc.set_default_timeout(8000)
+    pc.on("pageerror", lambda e: problems.append(str(e)))
+    pc.add_init_script("window.pineWindow={switchWidget:async()=>({on:true}),widget:async()=>({on:true}),onWidget(){},widgetAtStart:async()=>({})}")
+    pc.goto(f"http://127.0.0.1:{port}/notebook")
+    pc.fill("#token", "t" * 20)
+    pc.click("#connect button")
+    pc.locator("#rows .row").first.wait_for()
+    centres = pc.evaluate("['net','micTop'].map(n=>{const r=document.getElementById(n).getBoundingClientRect();return r.left+r.width/2})")
+    assert centres[0] == centres[1], centres
+    assert pc.locator("#net").get_attribute("aria-pressed") == "false" and not share.open
+    pc.click("#net")
+    pc.locator(".netqr svg").wait_for()
+    assert share.open and pc.locator("#net").get_attribute("aria-pressed") == "true"
+    code, at = pc.locator(".netcode").inner_text(), f"http://pine.local:{share.port_now}/"
+    if shots:
+        pc.screenshot(path=shots[0])
+    for name, device in (("iPad", "iPad Pro 11"), ("iPhone", "iPhone 13")):
+        how = {k: v for k, v in playwright.devices[device].items() if k != "default_browser_type"}
+        context = browser.new_context(**how)
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        rows = page.locator("#rows .row")
+        if name == "iPad":
+            page.goto(at)
+            assert not page.evaluate("isSecureContext")
+            page.fill("#token", "000 000")
+            page.tap("#connect button")
+            until(lambda: "not right" in page.locator("#connectWrong").inner_text(), "a wrong code is said")
+            page.fill("#token", code)
+            page.tap("#connect button")
+        else:
+            page.goto(at + "#" + pc.evaluate("api('/notebook/share/code',{})")["link"].split("#")[1])
+        rows.first.wait_for()
+        assert page.url == at, page.url
+        assert page.evaluate("[innerWidth,document.documentElement.scrollWidth]") == [how["viewport"]["width"]] * 2
+        rows.nth(1).tap()
+        page.locator("#doc .sec .title").wait_for()
+        page.wait_for_timeout(400)
+        assert page.locator("#doc .sec").bounding_box()["height"] < 1500
+        if shots:
+            page.screenshot(path=shots[0].replace(".png", f"-{name}.png"))
+        if name == "iPhone":
+            assert not rows.first.is_visible()
+            page.tap("#toList")
+        box, finger = rows.nth(2).bounding_box(), context.new_cdp_session(page)
+        finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": box["x"] + 40, "y": box["y"] + 12}]})
+        page.locator("#menu").wait_for()
+        finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(300)
+        assert page.locator("#menu").is_visible(), "Letting go closed the menu"
+        page.reload()
+        rows.first.wait_for()
+        until(lambda n=name: pc.locator(".netdevs .netline", has_text=n).count() == 1, name + " in the list")
+    pc.locator(".netdevs .netline", has_text="iPhone").locator("button").click()
+    until(lambda: pc.locator(".netdevs .netline").count() == 1, "one device left")
+    page.reload()
+    page.locator("#connect").wait_for()
+    pc.click("#dialog >> text=Switch off")
+    until(lambda: not share.open, "the door is closed")
+    assert pc.locator("#net").get_attribute("aria-pressed") == "false"
+
+
 def main():
     shots = [a for a in sys.argv[1:] if a.endswith(".png")]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, socket.socket() as probe:
@@ -3028,7 +3096,7 @@ def main():
             time.sleep(.02)
         problems = []
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            browser = p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--host-resolver-rules=MAP pine.local 127.0.0.1", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
             context = browser.new_context(viewport={"width": 1400, "height": 860}, permissions=["clipboard-read", "clipboard-write", "microphone"])
             page = context.new_page()
             page.set_default_timeout(8000)
@@ -3053,6 +3121,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook quick board passed")
+                return
+            if "--devices" in sys.argv:
+                other_devices(browser, p, app, port, shots, problems)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook on other devices passed")
                 return
             if "--remind" in sys.argv:
                 reminders_and_clipboard(page, app, shots)

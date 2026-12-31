@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+PineNote opens on the phones, tablets and other computers in the house. The computer symbol in the middle of the title bar switches it on and shows the address, http://pine.local, with a code to scan or six digits to type. Each device is let in once, remembered, and can be removed there. On a tablet or phone, pressing and holding is the right-click, and on a phone the list and the page take turns. http://pine.note works too on devices that ask Spark for names.
+
 The F for fonts appears only while the mouse is in the title or in the text, and each has its own. When words are selected there, the copy icon takes its place, also in titles.
 
 The pendant's documentation is part of PineNote: Pendant > Documentation, and a Pendant section under Help. It starts with what your own firmware can do, followed by the maker's whole manual with its pictures, and the source code of the firmware, file by file. All of it can be searched.

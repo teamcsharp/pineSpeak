@@ -1,20 +1,32 @@
 """Scoped Bearer authentication shared by REST, audio, events and MCP."""
 import hmac
 import json
+from http.cookies import CookieError, SimpleCookie
 from starlette.responses import JSONResponse
 from urllib.parse import urlsplit
 
 PAIR_PATH="/api/v1/pinespeak/pinelink/pair"
+JOIN_PATH="/api/v1/pinespeak/notebook/share/join"  # checks the code shown on the computer
 
 class AuthMiddleware:
-    def __init__(self,app,config,store):
-        self.app,self.config,self.store=app,config,store
+    def __init__(self,app,config,store,share=None):
+        self.app,self.config,self.store,self.share=app,config,store,share
+
+    def device(self,headers):
+        """A device in the house that was let in with a code, known by its cookie."""
+        if not self.share or "cookie" not in headers:
+            return None
+        try:
+            kept=SimpleCookie(headers["cookie"]).get("pinenote")
+        except CookieError:
+            return None
+        return self.share.known(kept.value) if kept else None
 
     async def __call__(self,scope,receive,send):
         if scope["type"]!="http":
             return await self.app(scope,receive,send)
         path=scope.get("path","")
-        if path==PAIR_PATH:
+        if path in (PAIR_PATH,JOIN_PATH):
             # Checks its own credential: the Pine Box sign-in, not a PineSpeak token.
             return await self.app(scope,receive,send)
         if path in ("/","/notebook","/healthz","/docs","/openapi.json","/docs/oauth2-redirect","/.well-known/pinespeak.json"):
@@ -35,6 +47,8 @@ class AuthMiddleware:
             if expected and token and hmac.compare_digest(token.encode(),expected.encode()):
                 matched={"name":name,"scopes":client.get("scopes",["read"])}
                 break
+        if not matched and not auth and path.startswith("/api/"):
+            matched=self.device(headers)
         if not matched:
             return await JSONResponse({"detail":"Unauthorized"},401,
                 headers={"WWW-Authenticate":"Bearer"})(scope,receive,send)

@@ -181,6 +181,21 @@ Spark records every new build by itself. A new version appears at once with its 
 
 The box above the list searches all pages, or all files; the words found are marked. Links lead from page to page, and **Back to ...** returns. The manual and the source are read from the firmware's folder on Spark, so they always belong to the version on the pendant.
 
+## On your phone, tablet and other computers
+
+Press the computer symbol in the middle of PineNote's title bar. It switches PineNote on for the devices in the house (the symbol turns green) and shows:
+
+- **The code to scan.** Point the device's camera at it, and PineNote opens. Or open http://pine.local on the device and type the six digits. A code lets in one device and changes after ten minutes. The device is then remembered.
+- **The addresses.** `pine.local` works at once on iPhone, iPad, Mac and Windows. Spark's own address works everywhere on the network.
+- **The devices that may open it**, each with a trash can that shuts it out at once.
+- **Switch off** closes the address for everyone. The devices are remembered for next time.
+
+`pine.note` works on a device that asks Spark for names, because `.note` is not an ending the internet knows. On an iPhone or iPad: Settings, Wi-Fi, the i beside your network, Configure DNS, Manual, and only Spark's address. Type it as `http://pine.note` the first time. That device then needs Spark to be running to find anything on that Wi-Fi.
+
+On a touch screen, press and hold for the right-click menu. On a phone, "All entries" goes back to the list. The camera, recording with the device's own microphone, and copying pictures need PineNote on the computer, because browsers allow them only on encrypted pages; what is said to the pendant, the Nabu and the Pine Box arrives as always. The connection inside the house is not encrypted, and only a computer with PineLink can let devices in or remove them.
+
+On Spark, PineSpeak itself opens port 80 while it is on (`pinespeak/share.py`, state in `data/share.json`), and `pinespeak-names.service` (dnsmasq, `/etc/pinespeak-names.conf`) answers for `pine.note`.
+
 ## Watch mode
 
 Three presses put the pendant in watch mode; three more, or holding the button, end it. It then listens all the time, but keeps nothing until it hears one of your words: "idea", a product's name, the start of a voice command, or words of your own (**Pendant > Watch mode**). From that word on it saves what you say, with its sound, until you pause for 4 seconds, for at most 3 minutes. After a bare "idea" or product name it waits 12 seconds for the rest. The pendant buzzes and shows "Got It" when it caught a word.
