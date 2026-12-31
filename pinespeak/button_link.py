@@ -1057,7 +1057,7 @@ class ButtonLink:
                      "text": text.strip()}
             commands = getattr(self.worker, "commands", None)
             command = commands.held("recording:" + rid) if commands else None
-            if failed.kind(text) in ("silence", "sound"):
+            if failed.kind(text) in ("silence", "sound") or len(text) > failed.LONGEST and failed.kind(text) == "repeat" or self.worker.store.is_noise(rid):
                 final["text"] = ""  # a noise is never typed
             if command:
                 # Spark is carrying these words out; the PC must not type or copy them.

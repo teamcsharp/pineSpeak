@@ -20,6 +20,7 @@ from .commands import ON_AIR, initialize as initialize_commands, filed, own_word
 from .product_icons import product_id, words
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS mostly_noise (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS prompts (
  seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, source TEXT NOT NULL,
  original TEXT NOT NULL, library_text TEXT, text TEXT NOT NULL, page TEXT, title TEXT,
@@ -357,7 +358,7 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
         clauses.append("prompts.source!='stagefright'")
     # Clear noises have a list of their own. Searching still finds them everywhere.
     if not failures and not q.strip() and view not in ("failed", "removed", "board", "updated", "stagefright", "short"):
-        clauses.append("NOT (" + " AND ".join(["failed_sure(text)", *failed.WHERE]) + ")")
+        clauses.append("NOT (" + " AND ".join(["(failed_sure(text) OR " + failed.NOISE + ")", *failed.WHERE]) + ")")
     # Words spoken into a page are part of it. Should the page go, they are listed again.
     if not failures and not inline and not q.strip() and not book and view in ("all", "requests", "projects"):
         clauses.append("NOT EXISTS(SELECT 1 FROM prompts host WHERE host.id=prompts.inline_in AND host.removed_at IS NULL)")
@@ -423,7 +424,7 @@ _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'at',saved_at,'by',by,'look',(SELECT chosen_at FROM file_looks l WHERE l.file=id))) FROM (SELECT f.*,a.by FROM prompt_files f JOIN prompt_added a ON a.file=f.id "
             "WHERE f.page=prompts.id AND prompts.board=0 ORDER BY f.saved_at DESC LIMIT 100)) AS added,"
             "(SELECT video FROM stagefright s WHERE s.prompt=prompts.id) AS video,(SELECT seconds FROM stagefright s WHERE s.prompt=prompts.id) AS video_seconds,"
-            "(SELECT at FROM prompt_touched WHERE page=prompts.id) AS touched_at,"
+            "(SELECT at FROM prompt_touched WHERE page=prompts.id) AS touched_at," + failed.NOISE + " AS noise,"
             "(SELECT count(*) FROM page_conflicts WHERE prompt_id=prompts.id AND state='open') AS conflicts,"
             "(SELECT count(*) FROM page_proposals WHERE prompt_id=prompts.id AND state='open') AS proposals,"
             "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,"
@@ -535,7 +536,7 @@ def _view(row):
             "people": [n for n in people_in(item["text"]) if n.casefold() != ((went or {}).get("person") or "").casefold()],
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
-            "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "short": failed.words(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]), "added": json.loads(item["added"]), "touched": item["touched_at"], "conflicts": item["conflicts"], "proposals": item["proposals"],
+            "whole": bool(item["whole"]), "failed": "noise" if item["noise"] else failed.kind(item["text"]), "short": failed.words(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]), "added": json.loads(item["added"]), "touched": item["touched_at"], "conflicts": item["conflicts"], "proposals": item["proposals"],
             "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"] if item["source"] != "stagefright" else item["video_seconds"], "video": item["video"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]) or (went or {}).get("app"), "where": went,
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
@@ -784,6 +785,7 @@ def delete(db, pid):
     db.execute("UPDATE prompts SET parent=?,updated_at=? WHERE parent=?", (row["parent"], now, pid))
     for table in ("prompt_revisions", "prompt_variants", "prompt_book_pages", "command_runs", *versions.TABLES):
         db.execute(f"DELETE FROM {table} WHERE prompt_id=?", (pid,))
+    db.execute("DELETE FROM mostly_noise WHERE id=?", (pid,))
     references.forget_page(db, pid)
     db.execute("DELETE FROM prompts WHERE id=?", (pid,))
     return True

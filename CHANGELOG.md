@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+A recording that holds no real words, such as one started by accident while a game was playing, no longer fills your list with one sentence over and over. When the words look doubtful, Spark listens again in short pieces and keeps only what was clearly heard. A recording that is mostly noise goes to Failed captures, with its sound, and is not typed. The same second look brings back words in a real dictation where the transcriber got stuck.
+
 What Others Hear Instead has Random: another sound for every recording. All of them have their turn, your songs and the sounds from links too, before one comes again.
 
 A link to a video of almost any site, such as niconico, shows its picture and title in the page and plays there. Right-click it, or press Extract below it, to put the video or only its sound into the page or into Downloads. For a site that is not recognised, right-click the link and choose Show It as a Video.

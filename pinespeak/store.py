@@ -1054,7 +1054,11 @@ class Store:
                        (state,error,time.time(),time.time()+delay,int(refund_attempt),jid))
             self.event(db,"job."+state,{"job_id":jid,"error":error})
 
-    def finish_transcript(self, job, text, model, language):
+    def is_noise(self, recording_id):
+        with self.connection() as db:
+            return db.execute("SELECT 1 FROM mostly_noise WHERE id=?", ("recording:"+recording_id,)).fetchone() is not None
+
+    def finish_transcript(self, job, text, model, language, noise=False):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT * FROM recordings WHERE id=?",(job["recording_id"],)).fetchone()
@@ -1068,6 +1072,7 @@ class Store:
             merged_tags = self.merge_auto_tags(self._parse_tags_json(row["tags"]), text, rules)
             db.execute("UPDATE recordings SET machine_text=?,model=?,language=?,tags=?,version=version+1 WHERE id=?",
                        (text,model,language,json.dumps(merged_tags),row["id"]))
+            db.execute("INSERT OR IGNORE INTO mostly_noise(id) VALUES(?)" if noise else "DELETE FROM mostly_noise WHERE id=?",("recording:"+row["id"],))
             self.archive(db,"recording:"+row["id"])
             db.execute("UPDATE jobs SET state='completed',error=NULL,updated_at=? WHERE id=?",(time.time(),job["id"]))
             updated = db.execute("SELECT * FROM recordings WHERE id=?", (row["id"],)).fetchone()

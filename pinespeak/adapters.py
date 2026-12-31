@@ -5,7 +5,7 @@ import re
 import tempfile
 from pathlib import Path
 import httpx
-from . import phantom
+from . import phantom, sense
 
 def session_id(value):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",value):
@@ -214,7 +214,7 @@ class Whisper:
         if not isinstance(result,dict) or not isinstance(result.get("text"),str):
             raise ValueError("Whisper returned no text field")
         result["text"]=format_dialogue(await self._really_said(result["text"],buffer.getvalue()))
-        return result
+        return await self._sensible(result,buffer.getvalue())
 
     async def word_times(self,wav):
         """(word, start, end) for everything heard in a short WAV."""
@@ -222,6 +222,26 @@ class Whisper:
             data={"response_format":"verbose_json","language":self.config.language,"max_len":"1","split_on_word":"true","token_timestamps":"true"})
         response.raise_for_status()
         return [(s["text"],float(s["start"]),float(s["end"])) for s in response.json()["segments"]]
+
+    async def _sensible(self,result,wav):
+        """Words in a loop, or hardly any for the time, are what Whisper makes of noise. It then listens again in short
+        pieces, which know nothing of each other, and only what was clearly heard is kept."""
+        try:
+            seconds=sense.length(wav)
+            if not sense.doubtful(result["text"],seconds):
+                return result
+            parts=[]
+            for piece in await asyncio.to_thread(sense.pieces,wav):
+                response=await self.client.post("/inference",files={"file":("piece.wav",piece,"audio/wav")},timeout=60,
+                    data={"response_format":"verbose_json","language":self.config.language,"no_context":"true","no_language_probabilities":"true"})
+                response.raise_for_status()
+                parts.append(sense.heard(response.json()["segments"]))
+            if parts:
+                text,noise=sense.judge(result["text"],parts,seconds)
+                result={**result,"text":format_dialogue(text),"noise":noise}
+        except Exception:
+            pass  # never lose words over this check
+        return result
 
     async def _really_said(self,text,wav):
         """Whisper writes "Thank you." for silence. Such an ending stays only when it is also heard without the silence."""
@@ -266,4 +286,4 @@ class Whisper:
         if not isinstance(result,dict) or not isinstance(result.get("text"),str):
             raise ValueError("Whisper returned no text field")
         result["text"]=format_dialogue(await self._really_said(result["text"],wav_bytes))
-        return result
+        return await self._sensible(result,wav_bytes)

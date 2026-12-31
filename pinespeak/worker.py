@@ -805,15 +805,16 @@ class Worker:
                         raise ValueError("Recording changed during transcription")
                     final_text=self.store.apply_saved_vocabulary(words_only(provider_result["text"]))
                     result={"text":final_text,"provider_response":provider_result,"digest":row["digest"],
-                            "model":used_model,"language":self.config.language}
+                            "model":used_model,"language":self.config.language,"noise":provider_result.get("noise") is True}
                     await asyncio.to_thread(atomic_json,artifact,result)
                 if result.get("digest")!=row["digest"]:
                     raise ValueError("Saved result belongs to another audio revision")
                 # Claimed before the words are released, so a command is never typed into a text box.
-                command=await self.commands.consider("recording:"+row["id"],result["text"],self.recording_ended(row))
-                self.store.finish_transcript(job,result["text"],result["model"],result["language"])
+                noise=result.get("noise") is True  # stray words over noise are no command either
+                command=None if noise else await self.commands.consider("recording:"+row["id"],result["text"],self.recording_ended(row))
+                self.store.finish_transcript(job,result["text"],result["model"],result["language"],noise)
                 self.commands.start(command)
-                if getattr(self,"parts",None):
+                if getattr(self,"parts",None) and not noise:
                     self.parts.begin(row,command)
                 self.last_transcribed=time.time()
                 txt_clean=str(result.get("text") or "").strip()

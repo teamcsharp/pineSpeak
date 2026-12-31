@@ -2,8 +2,11 @@
 import re
 from functools import lru_cache
 
-KINDS = ("silence", "sound", "one", "two", "cut", "repeat")
-LONGEST = 400  # letters; anything longer was said on purpose
+from . import sense
+
+KINDS = ("silence", "sound", "one", "two", "cut", "repeat", "noise")
+NOISE = "EXISTS(SELECT 1 FROM mostly_noise z WHERE z.id=prompts.id)"  # found out from the sound, not from the words
+LONGEST = 400  # letters; anything longer was said on purpose, unless it is the same words all along
 _MARKED = re.compile(r"\*[^*]{1,60}\*|\[[^\]]{1,60}\]|\([^)]{1,60}\)")
 _WORD = re.compile(r"[^\W_]+(?:['\u2019-][^\W_]+)*")
 _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]")  # words are not set apart in these
@@ -18,10 +21,21 @@ def hums(said):
     return all(_SOUND.fullmatch(part) for word in said for part in re.split(r"['\u2019-]", word))
 
 
+def _loops(text):
+    """A transcriber that got stuck over noise writes one sentence over and over. Fewer than 60 words besides that are strays."""
+    said = [w.lower() for w in _WORD.findall(text)]
+    if len(said) < 60 or len(set(said)) > min(85, len(said) / 2):  # quick, as nearly every text ends here
+        return False
+    share = sense.stuck(text)
+    return share >= .6 and len(said) * (1 - share) < 60
+
+
 @lru_cache(maxsize=20000)
 def kind(text):
     """Which kind of failed capture this is, or None for something that was said."""
     text = (text or "").strip()
+    if len(text) > LONGEST and _loops(text):
+        return "repeat"
     if len(text) > LONGEST or _NO_SPACES.search(text) or "://" in text:
         return None
     said = [w.lower() for w in _WORD.findall(_MARKED.sub(" ", text))]
@@ -76,6 +90,6 @@ def use(db):
 
 
 # Never what someone wrote, changed, tagged, filed or kept, nor an idea or a command.
-WHERE = ["length(text)<=%d" % LONGEST, "failed_kind(text) IS NOT NULL", "whole=0", "board=0", "source!='note'", "page IS NULL", "title IS NULL", "tags='[]'",
+WHERE = ["(failed_kind(text) IS NOT NULL OR " + NOISE + ")", "whole=0", "board=0", "source!='note'", "page IS NULL", "title IS NULL", "tags='[]'",
          "idea=0", "reminder=0", "awaiting_idea=0", "projects_set=0", "parent IS NULL", "filed_day IS NULL", "place IS NULL", "run.id IS NULL", "NOT EXISTS(SELECT 1 FROM prompt_files f WHERE f.page=prompts.id)",
          "NOT EXISTS(SELECT 1 FROM prompt_book_pages b WHERE b.prompt_id=prompts.id)", "NOT EXISTS(SELECT 1 FROM prompts c WHERE c.parent=prompts.id AND c.removed_at IS NULL)"]
