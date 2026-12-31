@@ -125,6 +125,8 @@ def test_pages_can_be_ordered_nested_moved_and_copied(store):
         move(b, parent=d)
     with pytest.raises(ValueError, match="under itself"):
         move(a, parent=d)
+    with store.connection() as db:  # what the media beside a page asks for
+        assert [i["id"] for i in archive.below(db, a)] == [c, d] and archive.below(db, b) == []
     move(a, day="2026-12-01")  # its subpages go with it, two levels down
     assert [page(store, i)["day"] for i in (a, b, c, d)] == ["2026-12-01", "2026-12-10", "2026-12-01", "2026-12-01"]
     copies = move(a, c, copy=True, day="2026-12-10", anchor=b, side="earlier")

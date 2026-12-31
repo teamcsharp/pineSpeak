@@ -755,6 +755,15 @@ def delete(db, pid):
     return True
 
 
+def below(db, pid):
+    """The sub pages of a page, and theirs, in the order of the list."""
+    out = []
+    for row in db.execute(f"SELECT id FROM prompts WHERE parent=? AND removed_at IS NULL ORDER BY {PLACE},seq", (pid,)).fetchall():
+        if len(out) < 200:
+            out += [get(db, row["id"]), *below(db, row["id"])]
+    return out
+
+
 def _below(db, pid):
     """Every page under this one, with how deep it is."""
     return db.execute("WITH RECURSIVE below(id,depth) AS (SELECT id,1 FROM prompts WHERE parent=? UNION "

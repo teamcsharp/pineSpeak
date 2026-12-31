@@ -1,5 +1,13 @@
 # Changelog
 
+## December 31, 2026
+
+Below the clock of a page is a second gizmo, **Media**: every picture, film and sound of the page and its sub pages, in equal sizes, to scroll through. Films and sounds play right there, with play, start over, volume, slow motion, 0.5×, 1×, 1.5× and 2×. The top left corner of each has a copy button, and a click on a picture goes to it on the page. Double-click the gizmo to fold it into a line; click the line to open it.
+
+Files listed below a page in the list show their whole name, with the time below it.
+
+A picture you have selected stays selected when a change arrives from another computer, and a crop is no longer undone on the screen by such a change.
+
 ## December 30, 2026
 
 Every page has a version history, like Git. The clock on a page (**Versions**) shows who changed what and when, compares any two versions side by side with the words that differ marked, and brings back a whole version, a section, a line or single words. Bringing something back adds a version; nothing is taken out of the history.

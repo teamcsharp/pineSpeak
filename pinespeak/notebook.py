@@ -1578,6 +1578,12 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             raise HTTPException(404, "Page not found")
         return row
 
+    @app.get(base + "/notebook/pages/{pid}/below")
+    def pages_below(pid: str = RoutePath(pattern=archive.ID), client=read):
+        """The sub pages, for the media shown beside the page above them."""
+        with store.connection() as db:
+            return {"items": archive.below(db, pid)}
+
     @app.get(base + "/notebook/news")
     async def news_wait(since: float | None = None, asks: str | None = Query(None, max_length=200), client=read):
         """Answers the moment anything changes, or after twenty seconds: what a window shows is never older than that takes."""

@@ -35,7 +35,7 @@ def until(check, what, seconds=8):
             if "context was destroyed" not in str(exc):
                 raise
         time.sleep(.05)
-    raise AssertionError("Timed out: " + (what() if callable(what) else what))
+    raise AssertionError("Timed out: " + str(what() if callable(what) else what))
 
 
 def renamed(data):
@@ -3644,6 +3644,149 @@ def copying(browser, port, share, problems):
     assert page.locator(".byhand").count() == 0 and pasted() == [320, 200]
 
 
+def reel(browser, port, shots, problems):
+    """The media gizmo below the clock: pictures, films and sounds of a page and its sub pages, with their controls."""
+    import base64
+    import io
+    import subprocess
+    import urllib.parse
+
+    from PIL import Image
+    folder = Path(tempfile.mkdtemp())
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=6", "-f", "lavfi", "-i", "sine=440:duration=6", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                    "-c:a", "aac", "-movflags", "+faststart", str(folder / "film.mp4")], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=300:duration=4", str(folder / "tune.mp3")], check=True)
+
+    def picture(colour, size=(400, 260)):
+        out = io.BytesIO()
+        Image.new("RGB", size, colour).save(out, "PNG")
+        return base64.b64encode(out.getvalue()).decode()
+    page = browser.new_context(viewport={"width": 1400, "height": 860}).new_page()
+    page.set_default_timeout(8000)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(f"http://127.0.0.1:{port}/notebook")
+    page.fill("#token", "t" * 20)
+    page.click("#connect button")
+    page.locator("#rows .row").first.wait_for()
+    wait = lambda check, what, seconds=8: until(lambda: (page.wait_for_timeout(50), check())[1], what, seconds)
+    first, second = (page.locator("#rows .row").nth(n).get_attribute("data-id") for n in (1, 2))
+    row = lambda pid: page.locator(f'#rows .row[data-id="{pid}"]')
+    paste = """files => { const d = new DataTransfer(); for (const [n, t, b] of files) d.items.add(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], n, {type: t}));
+        const b = document.querySelector('#doc .body'); b.focus(); getSelection().selectAllChildren(b); getSelection().collapseToEnd(); b.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); }"""
+    data = lambda name: base64.b64encode((folder / name).read_bytes()).decode()
+    tiles = page.locator("#reel .mtile")
+    names = lambda: page.evaluate("[...document.querySelectorAll('#reel .mtile')].map(n => n.title)")
+    row(second).click()
+    wait(lambda: page.locator("#doc .when").count() == 1, "the clock")
+    assert page.locator("#reel .mbox").count() == 0  # nothing to show, so nothing is there
+    page.evaluate(paste, [["below.png", "image/png", picture("purple", (200, 500))]])
+    wait(lambda: names() == ["below.png"], names)
+    row(first).click()
+    page.evaluate(paste, [[f"shot {n}.png", "image/png", picture(c)] for n, c in enumerate(("red", "teal", "orange", "navy"))])
+    wait(lambda: len(names()) == 4, names)
+    page.evaluate(paste, [["film.mp4", "video/mp4", data("film.mp4")]])
+    wait(lambda: len(names()) == 5, names, 15)
+    page.evaluate("([id, b]) => toBoard({files: [[new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], 'tune.mp3', {type: 'audio/mpeg'}), 'tune.mp3']], folders: [], text: '', html: ''}, id)", [first, data("tune.mp3")])
+    wait(lambda: len(names()) == 6 and names()[-1] == "tune.mp3", names, 15)
+    # A page below it: its media come after, under its name.
+    page.evaluate("async ([a, b]) => { await place([b], {parent: a}); }", [first, second])
+    wait(lambda: names()[-1] == "below.png" and page.locator("#reel .msub").count() == 1, names)
+    page.wait_for_timeout(700)
+    boxes = page.evaluate("[...document.querySelectorAll('#reel .mpic')].map(n => { const r = n.getBoundingClientRect(); return [r.width, r.height]; })")
+    assert len({tuple(round(x) for x in b) for b in boxes}) == 1, ("all the same size", boxes)
+    assert abs(boxes[0][0] / boxes[0][1] - 4 / 3) < .02, boxes
+    clock, box, text = (page.locator(x).first.bounding_box() for x in ("#doc .when", "#reel .mbox", "#doc .body"))
+    assert abs(clock["x"] - box["x"]) < 1.5 and abs(clock["width"] - box["width"]) < 1.5 and abs(tiles.first.bounding_box()["width"] - clock["width"]) < 1.5 and box["y"] > clock["y"] + clock["height"] and box["x"] + box["width"] < text["x"], (clock, box, text)
+    assert box["y"] + box["height"] <= page.evaluate("$('page').getBoundingClientRect().bottom") + 1, box
+    if shots:
+        page.screenshot(path=shots[0])
+    # It scrolls by itself, not the page.
+    page.mouse.move(box["x"] + 100, box["y"] + 100)
+    page.mouse.wheel(0, 500)
+    wait(lambda: page.evaluate("document.querySelector('.mlist').scrollTop") > 300, "scrolled")
+    assert page.evaluate("$('page').scrollTop") == 0
+    # The film: play, speeds, volume, start over, position.
+    film = page.locator("#reel .mtile.video")
+    film.scroll_into_view_if_needed()
+    state = lambda: film.locator("video").evaluate("v => ({on: !v.paused, at: v.currentTime, rate: v.playbackRate, volume: v.volume, muted: v.muted, long: v.duration})")
+    wait(lambda: state()["long"] > 5, "read")
+    film.get_by_role("button", name="Play").click()
+    wait(lambda: state()["on"] and state()["at"] > .3, state)
+    for label, rate in (("Slow motion, a quarter of the speed", .25), ("Half the speed", .5), ("One and a half times the speed", 1.5), ("Twice the speed", 2), ("Normal speed", 1)):
+        film.get_by_role("button", name=label).click()
+        wait(lambda: state()["rate"] == rate, state)
+        assert film.locator(".speeds [aria-pressed=true]").count() == 1
+    slide = lambda name, value: film.get_by_role("slider", name=name).evaluate("(n, v) => { n.value = v; n.dispatchEvent(new Event('input', {bubbles: true})); n.dispatchEvent(new Event('change', {bubbles: true})); }", value)
+    slide("Volume", 30)
+    wait(lambda: abs(state()["volume"] - .3) < .01, state)
+    film.get_by_role("button", name="Mute").click()
+    wait(lambda: state()["muted"], state)
+    film.get_by_role("button", name="Sound on").click()
+    slide("Position in film.mp4", 500)
+    wait(lambda: 2.8 < state()["at"] < 4.2 and not state()["muted"], state)
+    if shots:
+        page.wait_for_timeout(250)
+        page.screenshot(path=shots[1])
+    # Typing, and a change from elsewhere, leave it playing.
+    page.evaluate("async id => { const i = await api(path(id)); await api(path(id), {page: i.page + '<p>From elsewhere</p>'}); }", first)
+    wait(lambda: "From elsewhere" in page.locator("#doc .body").first.inner_text(), "changed")
+    film.get_by_role("button", name="Start over").click()
+    wait(lambda: state()["on"] and state()["at"] < 1.5, state)
+    page.evaluate("async id => { const i = await api(path(id)); await api(path(id), {page: i.page + '<p>Once more</p>'}); }", first)
+    wait(lambda: "Once more" in page.locator("#doc .body").first.inner_text(), "changed")
+    assert state()["on"], "it went on"
+    # One at a time.
+    page.locator("#reel .mtile.audio").get_by_role("button", name="Play").click()
+    wait(lambda: not state()["on"] and page.locator("#reel audio").evaluate("a => !a.paused"), "the other one stops")
+    # The button in the left corner.
+    page.evaluate("""() => { window.taken = []; navigator.clipboard.write = async list => { for (const i of list) taken.push(i.types.join()); }; }""")
+    page.evaluate("document.querySelector('.mlist').scrollTop = 0")
+    shot, copy = tiles.first, tiles.first.locator(".mcopy button")
+    at = shot.bounding_box()
+    page.mouse.move(at["x"] + at["width"] - 20, at["y"] + at["height"] - 20)
+    wait(lambda: copy.evaluate("n => getComputedStyle(n).opacity") == "0", "only in the corner")
+    page.mouse.move(at["x"] + 20, at["y"] + 20)
+    wait(lambda: copy.evaluate("n => getComputedStyle(n).opacity") == "1", "in the corner")
+    copy.click()
+    wait(lambda: page.evaluate("taken") == ["image/png"], lambda: page.evaluate("taken"))
+    # A click goes there; a double click folds it into a line, and a click brings it back.
+    tiles.nth(3).locator(".mpic").click()
+    wait(lambda: page.locator("#doc .body img.found").count() == 1, "found on the page")
+    page.evaluate("$('page').scrollTop = 0")
+    tiles.first.locator(".mpic").dblclick()
+    wait(lambda: page.locator("#reel .folded").count() == 1 and page.locator("#reel .mbox").bounding_box()["height"] < 32, "a line")
+    page.wait_for_timeout(600)
+    assert page.locator("#reel .folded").count() == 1
+    if shots:
+        page.screenshot(path=shots[2])
+    page.locator("#reel .mhead2").click()
+    wait(lambda: page.locator("#reel .folded").count() == 0 and tiles.count() == 7, "open again")
+    page.locator("#reel .mhead2").dblclick()
+    wait(lambda: page.locator("#reel .folded").count() == 1, "a line again")
+    page.locator("#reel .mhead2").dblclick()
+    page.wait_for_timeout(500)
+    assert page.locator("#reel .folded").count() == 0, "a double click opens it too"
+    # Scrolled down, it stays beside the text and gets the whole height.
+    page.evaluate("$('page').scrollTop = 500")
+    wait(lambda: abs(page.locator("#reel .mbox").bounding_box()["y"] - page.evaluate("$('page').getBoundingClientRect().top") - 12) < 2, lambda: page.locator("#reel .mbox").bounding_box())
+    # Several pages at once: each has its own, none on top of the next clock.
+    row(first).click()
+    page.locator("#rows .row").nth(0).click(modifiers=["Control"])
+    wait(lambda: page.locator("#doc .sec").count() == 2, "two pages")
+    page.wait_for_timeout(500)
+    over = page.evaluate("(() => { const a = [...document.querySelectorAll('#reel .mbox,#doc .when')].map(n => n.getBoundingClientRect()).sort((x, y) => x.top - y.top); return a.some((r, k) => k && a[k - 1].bottom > r.top + 1); })()")
+    assert not over, "one on top of another"
+    # A narrow window: a row above the text.
+    row(first).click()
+    page.set_viewport_size({"width": 900, "height": 800})
+    wait(lambda: page.locator("#reel .across").count() == 1, "across")
+    page.wait_for_timeout(400)
+    b, body = page.locator("#reel .mbox").bounding_box(), page.locator("#doc .body").first.bounding_box()
+    assert b["y"] + b["height"] <= body["y"] + 1, (b, body)
+    if shots:
+        page.screenshot(path=shots[3])
+
+
 def past_asks(browser, port, shots, problems, share):
     """A device without the digits asks, and the computer allows it or turns it away."""
     pc = browser.new_context(viewport={"width": 1300, "height": 860}).new_page()
@@ -4005,6 +4148,11 @@ def main():
                 assert not problems, problems
                 print("notebook", "copying" if "--copying" in sys.argv else "asks", "passed")
                 asyncio.run_coroutine_threadsafe(share.close(), loop).result(20)
+                return
+            if "--reel" in sys.argv:
+                reel(browser, port, shots, problems)
+                assert not problems, problems
+                print("notebook reel passed")
                 return
             if "--past" in sys.argv:
                 past(browser, port, shots, problems)
