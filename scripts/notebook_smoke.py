@@ -4786,7 +4786,9 @@ def main():
             if "--draw" in sys.argv:
                 page.evaluate("saveWhen({...structuredClone(WHEN), on: false})")  # the words keep their full width
                 films_and_learning(page, app, shots)
+                page.set_viewport_size({"width": 1700, "height": 860})  # room to draw beside the clock
                 draw_tab(page, app, shots)
+                page.set_viewport_size({"width": 1400, "height": 860})
                 browser.close()
                 server.should_exit = True
                 thread.join(10)
