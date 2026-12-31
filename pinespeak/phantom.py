@@ -21,11 +21,16 @@ _SOUND = re.compile(r"(?<![\w*])\*{1,2}(?! )[^*\n]{1,80}(?<! )\*{1,2}(?![\w*])|\
                     r"|\((?=[^()\n]*\b(?:" + _HEARD + r")\b)[^()\n]{1,50}\)", re.I)
 
 
+# "Things like *sad music*" was said, and only marked as if it were a sound.
+_NAMED = re.compile(r"(\b(?:like|as|say|says|said|saying|words?|called|the|an?|of|for|and|or)\s+)\*{1,2}(?! )([^*\n]{1,80})(?<! )\*{1,2}(?![\w*])", re.I)
+
+
 def words_only(text):
     """The spoken words, without descriptions of sounds. Empty when there was nothing else."""
-    left, found = _SOUND.subn(" ", text)
+    plain = _NAMED.sub(r"\1\2", text)
+    left, found = _SOUND.subn(" ", plain)
     if not found:
-        return text
+        return plain
     left = re.sub(r"[ \t]{2,}", " ", re.sub(r"(?m)^[\s.,;:!?\u2026-]+", "", left)).strip()
     left = re.sub(r"([.!?\u2026,;:])\s+[.,;:](?=\s|$)", r"\1", left)
     return left if re.search(r"\w", left) else ""

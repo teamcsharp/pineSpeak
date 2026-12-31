@@ -18,7 +18,7 @@ import pinelink_service as service  # noqa: E402
 @pytest.mark.parametrize("heard,said", [
     ("*Sad music* So I'm seeing this.", "So I'm seeing this."), ("*sad music*", ""), ("[Music]", ""), ("(soft music playing) Hello there.", "Hello there."),
     ("Open the door. *BANG* Then close it.", "Open the door. Then close it."), ("\u266a la la la \u266a Good morning.", "Good morning."), ("Stop it. *Sigh*.", "Stop it."),
-    ("[BLANK_AUDIO]", ""), ("**laughs** Yes.", "Yes.")])
+    ("Picked up for things like *sad music* and that.", "Picked up for things like sad music and that."), ("[BLANK_AUDIO]", ""), ("**laughs** Yes.", "Yes.")])
 def test_sounds_are_not_words(heard, said):
     assert format_dialogue(heard) == said
 
