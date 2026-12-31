@@ -42,6 +42,8 @@ RestartSec=5
 TimeoutStopSec=30
 UMask=0077
 NoNewPrivileges=true
+# Port 80, for PineNote at http://pine.local
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
@@ -50,6 +52,8 @@ ReadWritePaths=/home/ehm_eckx/pineSpeak/data -/home/ehm_eckx/services/reSpeaker_
 [Install]
 WantedBy=multi-user.target
 """
+
+ROOT_UNIT = Path(__file__).resolve().parents[1] / "services/pinespeak.service"
 
 
 class ControlError(Exception):

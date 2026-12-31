@@ -99,6 +99,11 @@ def test_a_port_that_is_taken_is_said(tmp_path):
         assert not share.open and share.view()["error"]
 
 
+def test_the_restart_command_knows_the_service_file():
+    from pinespeak.service_control import ROOT_UNIT, UNIT_TEXT
+    assert ROOT_UNIT.read_text(encoding="utf-8") == UNIT_TEXT
+
+
 def test_the_picture_to_scan():
     dots = matrix("http://pine.local/#join=aB3dE5gH1jK2mN4p")
     assert len(dots) == len(dots[0]) == 29 and dots[0][:8] == [True] * 7 + [False]
