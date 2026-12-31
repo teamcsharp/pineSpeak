@@ -174,6 +174,18 @@ def test_the_button_ends_it_without_a_sound(tmp_path):
     assert cues == [("play", .5), ("stop", .5)] and a.over  # pressed while it played: no last sound either
 
 
+def test_a_weak_link_does_not_play_it_after_the_button(tmp_path):
+    """The button is held for a second and ends the recording, but that is heard of only nine seconds later."""
+    a, cues = made(tmp_path)
+    a.change({"wait": 2.0})
+    a.feed({"step": "listening"}, 0)
+    for at in range(1, 46):  # until then the last silence that was heard of stands still
+        a.feed({"step": "pause", "quiet": min(at * .2, 1.8), "left": 1.0}, at * .2)
+    a.feed({"step": "transcribing", "ran_out": False}, 9.2)
+    a.feed({"step": "done", "ran_out": False}, 11)
+    assert not cues and a.over
+
+
 def test_a_silence_that_is_broken_off_by_a_noise_does_not_play_it_twice(tmp_path):
     a, cues = made(tmp_path)
     run(a, ("listening", 2, {}), *[("pause", .8, {}), ("listening", .2, {})] * 8, ("pause", 2, {}))

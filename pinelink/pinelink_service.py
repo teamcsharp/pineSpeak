@@ -2203,7 +2203,10 @@ class AnxietySound:
                 if self.burst >= 0.35:  # shorter is a click, or the music itself
                     self.talked += self.burst
                 self.burst = 0.0
-            quiet = max(now - self.quiet_at, pendant.get("quiet") or 0.0)
+            # Its own count is what holds: it stands still while a weak link brings nothing. The button may have ended the
+            # recording long before that is heard of here, and then nothing may play.
+            told = pendant.get("quiet")
+            quiet = float(told) if isinstance(told, (int, float)) and not isinstance(told, bool) else now - self.quiet_at
             # Long pauses are for thinking, and speech goes on after them more often: at least half of the silence is waited for.
             if quiet >= max(self.settings["wait"], (quiet + (pendant.get("left") or 0.0)) / 2) - 0.01:
                 self._play(pendant)

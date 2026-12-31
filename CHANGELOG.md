@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+The anxiety sound no longer starts after you ended a recording with the pendant's button over a weak link. The computer went on counting silence while nothing arrived; now its count stands still until the pendant is heard again.
+
 Pendant firmware 1.0.10: away from home the pendant saves its recording every 15 seconds instead of every 5 minutes, so a crash or a sudden loss of power can no longer cost more than that.
 
 Hold Shift and turn the wheel over the widget to go through everything in PineShare, with its pictures. A click copies what is shown: the words, the files, or a picture that can be pasted anywhere. Ctrl goes through your ideas and Alt through your reminders. What the wheel does alone and with each key is chosen under Options in the widget's right-click menu.
