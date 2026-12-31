@@ -12,6 +12,8 @@ PIECE, EASY = 28 * RATE, 8 * RATE  # Whisper hears 30 seconds at a time; a piece
 FRAME = RATE // 20
 SURE = -0.7  # mean log probability of the words. Speech lies between 0 and -0.5, words made up from noise at -0.8 and below
 DENSE, RATE_OF_TALK = 25, 20  # words in one piece, or a minute over all of it: somebody was dictating
+LONG, STRAY = 120, 8  # seconds, and words a minute
+_QUIET = re.compile(r"silence|blank|quiet", re.I)
 _WORD = re.compile(r"[^\W_]+(?:['\u2019-][^\W_]+)*")
 
 
@@ -88,10 +90,21 @@ def heard(segments):
     return "" if stuck(text) >= 0.5 else text
 
 
-def judge(text, parts, seconds):
+def noisy(segments):
+    """Whether a piece holds sounds or guesses instead of words. A quiet room is no noise."""
+    for s in segments:
+        said, clear = s.get("text") or "", phantom.words_only(s.get("text") or "").strip()
+        if _QUIET.search(said):
+            continue
+        if _WORD.search(said) and not _WORD.search(clear) or _WORD.search(clear) and float(s.get("avg_logprob", 0)) < SURE:
+            return True
+    return False
+
+
+def judge(text, parts, seconds, loud=0):
     """The words to keep of a doubtful text, and whether it is mostly noise, given what was clearly heard in each piece."""
     clear = " ".join(p for p in parts if p)
-    if stuck(text) == 0:
-        return text, not clear
     many = [len(_WORD.findall(p)) for p in parts]
+    if stuck(text) == 0:  # minutes of noise with a stray word now and then, or nothing clear at all
+        return text, not clear or seconds >= LONG and max(many) < DENSE and sum(many) * 60 < STRAY * seconds and loud * 2 >= len(parts)
     return clear, max(many, default=0) < DENSE and sum(many) * 60 < RATE_OF_TALK * seconds

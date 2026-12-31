@@ -230,14 +230,16 @@ class Whisper:
             seconds=sense.length(wav)
             if not sense.doubtful(result["text"],seconds):
                 return result
-            parts=[]
+            parts,loud=[],0
             for piece in await asyncio.to_thread(sense.pieces,wav):
                 response=await self.client.post("/inference",files={"file":("piece.wav",piece,"audio/wav")},timeout=60,
                     data={"response_format":"verbose_json","language":self.config.language,"no_context":"true","no_language_probabilities":"true"})
                 response.raise_for_status()
-                parts.append(sense.heard(response.json()["segments"]))
+                segments=response.json()["segments"]
+                parts.append(sense.heard(segments))
+                loud+=not parts[-1] and sense.noisy(segments)
             if parts:
-                text,noise=sense.judge(result["text"],parts,seconds)
+                text,noise=sense.judge(result["text"],parts,seconds,loud)
                 result={**result,"text":format_dialogue(text),"noise":noise}
         except Exception:
             pass  # never lose words over this check

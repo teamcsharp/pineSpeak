@@ -66,6 +66,14 @@ def test_only_doubtful_words_are_listened_to_again():
     assert listen("Peas brothers.", [("Peas brothers.", -.9)])[:2] == ("Peas brothers.", True)
 
 
+def test_stray_words_in_minutes_of_noise():
+    stray, thunder, quiet = [("I love this video, dude.", -.2)], [("*thunder*", -.3)], [("[BLANK_AUDIO]", -.3)]
+    said = "I love this video, dude."
+    assert listen(said, stray, thunder, thunder, [("Slow brothers", -.9)], thunder, seconds=130)[:2] == (said, True)
+    assert listen(said, stray, quiet, quiet, quiet, quiet, seconds=130)[:2] == (said, False)  # one thought, and then a quiet room
+    assert listen(said, stray, thunder, thunder, seconds=60)[:2] == (said, False)
+
+
 @pytest.mark.parametrize("change", [None, {"title": "Kept"}])
 def test_noise_has_its_own_place_until_somebody_cares(tmp_path, change):
     store = Store(tmp_path / "book.sqlite")
