@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+In the pendant's documentation and source code, the whole column beside the text stays in place while you scroll. The link to the page on the web used to slide under the list above it.
+
 Words can become an entry of their own: select them on a page and drag them to the list, or right-click and choose Make It an Entry of Its Own. The new entry has the time, device and program of the first, and a title. What was spoken into a document gets its own header and recording back. With Ctrl the words also stay in the page.
 
 What others hear while you dictate is chosen in the microphone's menu itself. The names of your projects, programs and tags, and words you corrected, are never underlined as misspelled. Descriptions of sounds, such as "*sad music*", are no longer written down. Mute While Recording silences every output of the computer, also the audio jack, not only the one Windows uses.

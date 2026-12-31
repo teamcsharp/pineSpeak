@@ -2538,6 +2538,17 @@ def manual(page, shots):
     chron, rows, real = page.locator("#chron"), page.locator("#chronList .vers"), bool(os.environ.get("NOTEBOOK_FIRMWARE"))
     title = lambda t: until(lambda: chron.locator("h1").count() == 1 and t in chron.locator("h1").inner_text(), t)
     shoot = lambda name: shots and (page.wait_for_timeout(500), page.screenshot(path=shots[0].replace(".png", f"-{name}.png")))
+
+    def stays(what):
+        """The column beside the text stays whole while the text scrolls: nothing in it overlaps or is cut off."""
+        for down in (0, 60, 200, 700):
+            page.evaluate("y => { $('chron').scrollTop = y; }", down)
+            page.wait_for_timeout(60)
+            parts, room = page.evaluate("""[[...document.querySelectorAll('#chron .chronside > *')].map(n => { const r = n.getBoundingClientRect(); return [r.top, r.bottom]; }),
+              (r => [r.top, r.bottom])($('chron').getBoundingClientRect())]""")
+            assert len(parts) > 1 and all(a[1] <= b[0] + 1 for a, b in zip(parts, parts[1:])), (what, down, parts)
+            assert parts[0][0] >= room[0] - 1 and parts[-1][1] <= room[1] + 1, (what, down, parts, room)
+        page.evaluate("() => { $('chron').scrollTop = 0; }")
     page.click('#tabs >> text="Pendant"')
     page.click("#manual")
     title("What your pendant can do")
@@ -2559,6 +2570,7 @@ def manual(page, shots):
             title(name)
             page.evaluate("Promise.all([...document.querySelectorAll('#chron img')].map(i => { i.loading = 'eager'; return i.decode().catch(() => {}); }))")
             assert page.evaluate("[...document.querySelectorAll('#chron img')].every(i => i.naturalWidth > 0)"), name
+            stays(name)
             shoot(name.split()[0].lower())
         page.fill("#chronFind", "dereverberation")
         until(lambda: 0 < rows.count() < 20, "found in some")
@@ -2572,6 +2584,7 @@ def manual(page, shots):
         chron.locator("a", has_text="Wi-Fi").click()
         title("Wi-Fi")
         until(lambda: page.evaluate("$('chron').scrollTop > 500"), "down at the heading")
+        stays("Wi-Fi")
         assert chron.locator("td code").inner_text() == "on|off" and chron.locator("td img").count() == 0 and "onerror" in chron.locator("td").nth(1).inner_text()
         assert chron.locator("ol > li").count() == 2 and chron.locator("ol > li > ul > li").inner_text() == "deeper"
         assert chron.locator("pre.sample").inner_text() == "int a;\n\nint b;" and chron.locator("blockquote").inner_text().strip() == "A note"
