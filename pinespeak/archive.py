@@ -414,10 +414,10 @@ _TRACE = "(SELECT t.@ FROM dictation_traces t WHERE t.session_id=" + _SESSION + 
 _PC, _APP, _HOW = (_TRACE.replace("@", name) for name in ("client_name", "target_app", "delivery_mode"))
 _PC = "coalesce((SELECT pc FROM stagefright s WHERE s.prompt=prompts.id)," + _PC + ")"
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
-            "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'count',n)) FROM (SELECT min(id) AS id,CASE top WHEN '' THEN name ELSE top END AS name,"
+            "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'count',n,'look',(SELECT chosen_at FROM file_looks l WHERE l.file=id))) FROM (SELECT min(id) AS id,CASE top WHEN '' THEN name ELSE top END AS name,"
             "CASE top WHEN '' THEN kind ELSE 'Folders' END AS kind,sum(size) AS size,count(*) AS n,top='' AS loose "
             "FROM prompt_files f WHERE f.page=prompts.id GROUP BY top,CASE top WHEN '' THEN id END ORDER BY loose,2 COLLATE NOCASE)) AS files,"
-            "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'at',saved_at,'by',by)) FROM (SELECT f.*,a.by FROM prompt_files f JOIN prompt_added a ON a.file=f.id "
+            "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'at',saved_at,'by',by,'look',(SELECT chosen_at FROM file_looks l WHERE l.file=id))) FROM (SELECT f.*,a.by FROM prompt_files f JOIN prompt_added a ON a.file=f.id "
             "WHERE f.page=prompts.id AND prompts.board=0 ORDER BY f.saved_at DESC LIMIT 100)) AS added,"
             "(SELECT video FROM stagefright s WHERE s.prompt=prompts.id) AS video,(SELECT seconds FROM stagefright s WHERE s.prompt=prompts.id) AS video_seconds,"
             "(SELECT at FROM prompt_touched WHERE page=prompts.id) AS touched_at,"

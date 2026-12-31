@@ -406,3 +406,41 @@ def test_one_picture_of_the_screen_for_the_page(pinelink, monkeypatch):
     monkeypatch.setattr(link, "grab_region", fails)
     status, said, _ = ask(pinelink, "POST", "/local/snip", json.dumps(region).encode())
     assert status == 409 and "could not be read" in said.decode()
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_film_has_a_thumbnail_and_the_frame_can_be_chosen(app, tmp_path):
+    import io
+
+    from PIL import Image
+    film, colours = tmp_path / "f.mp4", ("red", "blue")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *[a for c in colours for a in ("-f", "lavfi", "-i", f"color={c}:size=320x180:rate=24:duration=2")],
+                    "-filter_complex", "[0][1]concat=n=2:v=1", "-pix_fmt", "yuv420p", "-c:v", "libx264", str(film)], check=True)
+
+    def seen(answer):
+        assert answer.status_code == 200 and answer.headers["content-type"] == "image/jpeg"
+        with Image.open(io.BytesIO(answer.content)) as p:
+            r, _, b = p.convert("RGB").getpixel((p.width // 2, p.height // 2))
+            return p.size, "red" if r > b else "blue"
+    with TestClient(app) as web:
+        page = web.post(PUT, params={"name": "f.mp4"}, content=film.read_bytes(), headers=WRITER).json()
+        fid, look = page["files"][0]["id"], BASE + "/notebook/files/" + page["files"][0]["id"] + "/look"
+        assert page["files"][0]["look"] is None
+        assert seen(web.get(look, headers=READER)) == ((320, 180), "red")
+        assert web.post(look, json={"seconds": 3}, headers=READER).status_code == 403
+        after = web.post(look, json={"seconds": 3, "crop": [.5, 0, .25, 1]}, headers=WRITER).json()
+        assert after["files"][0]["look"] and after["updated_at"] > page["updated_at"]
+        assert seen(web.get(look, headers=READER)) == ((80, 180), "blue")
+        assert web.get(look + "/choice", headers=READER).json() == {"seconds": 3.0, "crop": [.5, 0, .25, 1]}
+        assert seen(web.post(look, json={"seconds": 99}, headers=WRITER) and web.get(look, headers=READER))[1] == "red"  # past its end: its first frame
+        assert web.post(look, json={"crop": [.9, 0, .5, 1]}, headers=WRITER).status_code == 422
+        assert web.post(look, json={}, headers=WRITER).json()["files"][0]["look"] is None
+        assert seen(web.get(look, headers=READER))[1] == "red"
+        web.post(BASE + "/notebook/files/" + fid + "/delete", json={}, headers=WRITER)
+        assert web.get(look, headers=READER).status_code == 404
+        out = io.BytesIO()
+        Image.new("RGB", (1300, 650), "blue").save(out, "PNG")
+        page = web.post(PUT, params={"name": "p.png"}, content=out.getvalue(), headers=WRITER).json()
+        assert seen(web.get(BASE + "/notebook/files/" + page["files"][0]["id"] + "/look", headers=READER)) == ((640, 320), "blue")
+        page = web.post(PUT, params={"name": "a.txt"}, content=b"words", headers=WRITER).json()
+        assert web.get(BASE + "/notebook/files/" + page["files"][0]["id"] + "/look", headers=READER).status_code == 415

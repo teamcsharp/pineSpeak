@@ -4011,11 +4011,12 @@ def reel(browser, port, shots, problems):
     wait(lambda: copy.evaluate("n => getComputedStyle(n).opacity") == "1", "in the corner")
     copy.click()
     wait(lambda: page.evaluate("taken") == ["image/png"], lambda: page.evaluate("taken"))
-    # A click goes there; a double click folds it into a line, and a click brings it back.
+    # A click goes there; a double click on the heading folds it into a line, and a click brings it back.
     tiles.nth(3).locator(".mpic").click()
     wait(lambda: page.locator("#doc .body img.found").count() == 1, "found on the page")
     page.evaluate("$('page').scrollTop = 0")
-    tiles.first.locator(".mpic").dblclick()
+    media_bar_and_thumbnails(page, first, tiles, wait, shots)
+    page.locator("#reel .mhead2").dblclick()
     wait(lambda: page.locator("#reel .folded").count() == 1 and page.locator("#reel .mbox").bounding_box()["height"] < 32, "a line")
     page.wait_for_timeout(600)
     assert page.locator("#reel .folded").count() == 1
@@ -4047,6 +4048,90 @@ def reel(browser, port, shots, problems):
     assert b["y"] + b["height"] <= body["y"] + 1, (b, body)
     if shots:
         page.screenshot(path=shots[3])
+
+
+def media_bar_and_thumbnails(page, first, tiles, wait, shots):
+    """The bar at the bottom while something plays, the pictures in the list, and which frame stands for a film."""
+    bar, film = page.locator("#airbar"), page.locator("#reel .mtile.video")
+    on = lambda kind: page.locator(f"#reel {kind}").evaluate("m => !m.paused")
+    button = lambda name: bar.get_by_role("button", name=name, exact=True)
+    assert bar.is_visible() and on("audio")  # the sound still plays
+    button("Pause").click()
+    wait(lambda: not on("audio") and button("Play").count() == 1, "paused from the bar")
+    page.wait_for_timeout(1200)
+    assert bar.is_visible(), "it stays while it can go on"
+    button("Previous").click()
+    wait(lambda: on("video") and not on("audio"), "the film before it")
+    button("Next").click()
+    wait(lambda: on("audio") and not on("video"), "the sound after it")
+    b, days, gadgets = bar.bounding_box(), page.locator("#focusDay").bounding_box(), page.locator("#gadgets").bounding_box()
+    assert days["x"] + days["width"] < b["x"] and b["x"] + b["width"] <= gadgets["x"] + 1, (days, b, gadgets)
+    button("Media on this page").click()
+    items = page.locator("#pop.airlist button")
+    wait(lambda: items.count() == 7 and page.locator("#pop.airlist .thumb img").count() == 6, "all of it, with pictures")
+    assert page.locator("#pop.airlist [aria-current=true]").inner_text() == "tune.mp3"
+    if shots:
+        page.wait_for_timeout(200)
+        page.screenshot(path=shots[0].replace(".png", "-bar.png"))
+    items.filter(has_text="film.mp4").click()
+    wait(lambda: on("video") and page.locator("#pop").is_hidden(), "played from the list")
+    button("Pause").click()
+    # The list shows them. The words stay where those of other files are.
+    rows = page.locator("#rows .extra.seen")
+    if page.get_by_text("that were added").count():
+        page.get_by_text("that were added").first.click()
+    wait(lambda: rows.filter(has_text="film.mp4").locator(".thumb img").count() == 1, "a thumbnail in the list")
+    pic, words = rows.filter(has_text="film.mp4").locator(".thumb").bounding_box(), rows.filter(has_text="film.mp4").locator(".t").bounding_box()
+    assert pic["width"] == 44 and pic["x"] + pic["width"] < words["x"], (pic, words)
+    src = lambda: rows.filter(has_text="film.mp4").locator(".thumb img").get_attribute("src")
+    before, poster = src(), page.locator('#doc .body img[alt="film.mp4"]').get_attribute("src")
+    # Two clicks in the list open the editor; the thumbnail is its second side.
+    rows.filter(has_text="film.mp4").locator(".thumb").dblclick()
+    page.locator("#dialog .modes").wait_for()
+    assert page.locator("#dialog .touchstage").count() == 1 and page.get_by_role("button", name="Crop and Edit").get_attribute("aria-pressed") == "true"
+    page.get_by_role("button", name="Thumbnail", exact=True).click()
+    page.locator("#dialog .momentline").wait_for()
+    page.locator("#dialog .momentline input").evaluate("n => { n.value = 4; n.dispatchEvent(new Event('input', {bubbles: true})); }")
+    wait(lambda: "0:04.0 / 0:06" in page.locator("#dialog .told").inner_text(), "the moment")
+    assert page.locator("#dialog .momentline svg *").count() == 2
+    page.locator("#dialog canvas.touch").focus()
+    page.keyboard.press("Shift+ArrowLeft")
+    wait(lambda: "0:03.0" in page.locator("#dialog .told").inner_text(), "a second back")
+    c = page.locator("#dialog canvas.touch").bounding_box()
+    page.mouse.move(c["x"] + c["width"] * .25, c["y"] + c["height"] * .25)
+    page.mouse.down()
+    page.mouse.move(c["x"] + c["width"] * .75, c["y"] + c["height"] * .75, steps=5)
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-thumb.png"))
+    page.get_by_role("button", name="Use as Thumbnail").click()
+    wait(lambda: page.locator("#dialog").is_hidden() and rows.filter(has_text="film.mp4").locator(".thumb img").count() == 1 and src() != before, "the new one in the list")
+    choice = page.evaluate("async () => { const f = [...items.values()].flatMap(i => i.files || []).find(f => f.name === 'film.mp4'); return [await api('/notebook/files/' + f.id + '/look/choice'), !!f.look]; }")
+    assert abs(choice[0]["seconds"] - 3) < .05 and abs(choice[0]["crop"][0] - .25) < .02 and abs(choice[0]["crop"][2] - .5) < .02 and choice[1], choice
+    wait(lambda: page.locator('#doc .body img[alt="film.mp4"]').get_attribute("src") != poster, "the film in the text too")
+    wait(lambda: (film.locator("video").get_attribute("poster") or "").startswith("blob:"), "and beside the page")
+    # Two clicks beside the page, and back to what is chosen by itself. A picture has the same two sides.
+    film.locator(".mpic").dblclick()
+    page.get_by_role("button", name="Thumbnail", exact=True).click()
+    wait(lambda: "0:03.0" in page.locator("#dialog .told").inner_text(), "it remembers")
+    page.get_by_role("button", name="As It Was").click()
+    wait(lambda: page.locator("#dialog").is_hidden() and not film.locator("video").get_attribute("poster"), "chosen by itself again")
+    tiles.nth(2).locator(".mpic").dblclick()
+    page.get_by_role("button", name="Thumbnail", exact=True).click()
+    page.locator("#dialog .thumbtry").wait_for()
+    assert page.locator("#dialog .momentline").count() == 0
+    page.keyboard.press("Escape")
+    wait(lambda: page.locator("#dialog").is_hidden(), "closed")
+    if shots:
+        page.wait_for_timeout(400)
+        page.screenshot(path=shots[0].replace(".png", "-list.png"))
+    # Another page: nothing plays there, so the bar goes.
+    page.locator("#rows .row").nth(0).click()
+    wait(lambda: bar.is_hidden(), "gone with the page")
+    page.locator(f'#rows .row[data-id="{first}"]').click()
+    wait(lambda: tiles.count() == 7, "back")
+    page.evaluate("$('page').scrollTop = 0")
 
 
 def past_asks(browser, port, shots, problems, share):

@@ -2,6 +2,10 @@
 
 ## December 31, 2026
 
+While a film, a sound or a recording plays, the bar at the bottom has Previous, Play or Pause, Next, and a list of all media on the page.
+
+Pictures and films below an entry in the list show a thumbnail. Double-click one there, or beside the page, to crop and edit it. The same window has a Thumbnail side: choose the moment of a film, and the part of it that is shown.
+
 A recording from the pendant is never forgotten when listening moves to another computer or Spark restarts. It is fetched by its own name and appears in PineNote.
 
 The pendant lists 200 recordings at most, so newer ones were missing from its list. When it holds more than 120, those whose words were already used leave it after 2 hours instead of 24. Spark keeps its copies.

@@ -398,3 +398,11 @@ Casual speak can be on for every device, only for Nabu, or only for the pendant:
 VidBox's icon lists what was said in StageFright's recordings. These entries are kept apart from the requests; a search over everything finds them too.
 
 VidBox writes one Markdown file per recording to `%LOCALAPPDATA%\vidBox\pinenote-outbox`. PineLink sends it to Spark and removes it from the outbox once Spark has it. While Spark is away the files wait. The `id` in the file decides which entry it is: sent again it is not doubled, and words edited in PineNote are not written over. Deleting a video, or VidBox's own copy of the text, does not touch the entry.
+
+## Media in the bar, and thumbnails
+
+While something plays, the bar at the bottom has Previous, Play or Pause, Next, and the media of the open pages. Previous starts it over first when more than three seconds have played. The bar stays while what was paused can still be seen.
+
+Pictures and films below an entry show a thumbnail. Two clicks on it, or on the tile beside the page, open the editor. Its **Thumbnail** side chooses the moment of a film (arrow keys go one frame, with Shift one second) and the part that is shown. **As It Was** lets PineNote choose again. The film in the text shows the chosen moment too. Two clicks on the word MEDIA fold the tiles into a line.
+
+Spark makes the thumbnails with ffmpeg and keeps them in the table `file_looks`: `GET` and `POST /notebook/files/{id}/look`.

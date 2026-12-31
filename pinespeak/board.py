@@ -8,16 +8,21 @@ import json
 import mimetypes
 import re
 import subprocess
+import threading
 import time
 import uuid
 from array import array
 from pathlib import Path
+
+from . import pictures
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prompt_files (
  id TEXT PRIMARY KEY, page TEXT NOT NULL, blob TEXT NOT NULL, top TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
  size INTEGER NOT NULL, sha256 TEXT NOT NULL, saved_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS prompt_files_page ON prompt_files(page);
+CREATE TABLE IF NOT EXISTS file_looks (
+ file TEXT PRIMARY KEY, seconds REAL, crop TEXT, jpeg BLOB NOT NULL, chosen_at REAL);
 """
 ID = r"^[0-9a-f]{32}$"
 MAX_FILE = 8 * 1024 ** 3
@@ -106,6 +111,7 @@ def remove(db, rows):
     now, unused = time.time(), []
     for row in rows:
         db.execute("DELETE FROM prompt_files WHERE id=?", (row["id"],))
+        db.execute("DELETE FROM file_looks WHERE file=?", (row["id"],))
         db.execute("INSERT INTO prompt_erased(id,file,erased_at) VALUES(?,NULL,?)", ("file:" + row["id"], now))
         db.execute("UPDATE prompts SET updated_at=? WHERE id=?", (now, row["page"]))
         if not db.execute("SELECT 1 FROM prompt_files WHERE blob=?", (row["blob"],)).fetchone():
@@ -153,6 +159,28 @@ def shared(db):
         items.append({"id": row["id"], "path": shared_path(row["id"].split(":")[1], name, what, row["logged_at"]),
                       "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)})
     return items
+
+
+_STILL = {"png": "png_pipe", "jpeg": "jpeg_pipe", "webp": "webp_pipe", "gif": "gif", "bmp": "bmp_pipe", "tiff": "tiff_pipe"}
+_drawing = threading.Semaphore(2)  # a long list asks for many at once
+
+
+def look(path, name, seconds=None, crop=None, ffmpeg="ffmpeg"):
+    """A small JPEG that stands for a picture or a film: the frame at `seconds`, and of it the part `crop` (x, y, width, height from 0 to 1)."""
+    film = kind(name) == "Videos"
+    how = _READ.get(ending(name)) if film else _STILL.get(pictures.format_of(path) or ending(name))
+    if not how or kind(name) not in ("Pictures", "Videos"):
+        return None
+    x, y, w, h = crop or (0, 0, 1, 1)
+    shape = f"crop=w='max(2,iw*{w:.6f})':h='max(2,ih*{h:.6f})':x='iw*{x:.6f}':y='ih*{y:.6f}'," if crop else ""
+    # Near its end a film has no further frame, and a very short one has none at half a second.
+    for at in dict.fromkeys([.5, 0.0] if seconds is None else [seconds, max(0.0, seconds - .25), 0.0]) if film else [None]:
+        with _drawing:
+            made = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-f", how, *(["-ss", f"{at:.3f}"] if at else []), "-i", str(path), "-an", "-frames:v", "1",
+                                   "-vf", shape + "scale=w='min(640,iw)':h=-2,format=yuvj420p", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"], capture_output=True, timeout=60)
+        if made.stdout[:3] == b"\xff\xd8\xff":
+            return made.stdout
+    return None
 
 
 def can_hear(name):

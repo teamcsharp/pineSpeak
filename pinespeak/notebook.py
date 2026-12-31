@@ -43,6 +43,12 @@ PARTS |= {name: f"integrations/{name}" for name in ("pinespeak-local-asr.py", "p
 View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated", "stagefright", "short"]
 
 
+class FileLook(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seconds: float | None = Field(default=None, ge=0, le=360000, allow_inf_nan=False)
+    crop: tuple[Annotated[float, Field(ge=0, le=1)], Annotated[float, Field(ge=0, le=1)], Annotated[float, Field(ge=.005, le=1)], Annotated[float, Field(ge=.005, le=1)]] | None = None
+
+
 class PlanAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=1, max_length=2000)
@@ -896,6 +902,45 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         row, path = stored(fid)
         return FileResponse(path, media_type=board.media_type(row["name"]), filename=row["name"],
                             headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
+
+    @app.get(base + "/notebook/files/{fid}/look")
+    def board_look(fid: str = RoutePath(pattern=board.ID), client=read):
+        """What stands for a picture or a film in the list: the frame that was chosen, or one from its beginning."""
+        with store.connection() as db:
+            had = db.execute("SELECT jpeg FROM file_looks WHERE file=?", (fid,)).fetchone()
+        if had is None:
+            row, path = stored(fid)
+            jpeg = board.look(path, row["name"])
+            if not jpeg:
+                raise HTTPException(415, "This file has no picture")
+            with store.connection() as db:
+                db.execute("INSERT OR IGNORE INTO file_looks(file,jpeg) SELECT id,? FROM prompt_files WHERE id=?", (jpeg, fid))
+        return Response(had["jpeg"] if had else jpeg, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
+
+    @app.post(base + "/notebook/files/{fid}/look")
+    def board_look_choose(req: FileLook, fid: str = RoutePath(pattern=board.ID), client=write):
+        """Choose that frame, and the part of it. Without either, it is chosen automatically again."""
+        row, path = stored(fid)
+        if req.crop and (req.crop[0] + req.crop[2] > 1.0001 or req.crop[1] + req.crop[3] > 1.0001):
+            raise HTTPException(422, "The frame is outside the picture")
+        own = req.seconds is not None or req.crop is not None
+        jpeg = board.look(path, row["name"], req.seconds, req.crop) if own else None
+        if own and not jpeg:
+            raise HTTPException(415, "This file has no picture")
+        now = time.time()
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM file_looks WHERE file=?", (fid,))
+            if own:
+                db.execute("INSERT INTO file_looks VALUES(?,?,?,?,?)", (fid, req.seconds, json.dumps(req.crop) if req.crop else None, jpeg, now))
+            db.execute("UPDATE prompts SET updated_at=? WHERE id=?", (now, row["page"]))
+            return archive.get(db, row["page"])
+
+    @app.get(base + "/notebook/files/{fid}/look/choice")
+    def board_look_choice(fid: str = RoutePath(pattern=board.ID), client=read):
+        with store.connection() as db:
+            had = db.execute("SELECT seconds,crop FROM file_looks WHERE file=? AND chosen_at IS NOT NULL", (fid,)).fetchone()
+        return {"seconds": had["seconds"], "crop": json.loads(had["crop"]) if had["crop"] else None} if had else {"seconds": None, "crop": None}
 
     @app.post(base + "/notebook/files/{fid}/delete")
     def board_file_delete(fid: str = RoutePath(pattern=board.ID), client=write):
