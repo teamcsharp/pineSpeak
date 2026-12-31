@@ -14,9 +14,27 @@ import pinelink_service as service  # noqa: E402
 
 def test_only_sensible_choices_are_kept():
     s = service.StandIn({"style": "nonsense", "volume": 9, "follow": "yes", "mic": 4, "other": 1})
-    assert s.settings == {"style": "off", "volume": 1.0, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": s.SONGS, "file": ""}
+    assert s.settings == {"style": "off", "volume": 1.0, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": s.SONGS, "file": "", "tune": s.TUNES}
     s.change({"style": "wah", "volume": 0.25, "folder": ' "D:\\Songs" '})
     assert (s.settings["style"], s.settings["volume"], s.settings["folder"]) == ("wah", 0.25, "D:\\Songs")
+
+
+def test_a_sound_is_adjusted_and_plays_while_its_settings_are_open():
+    s = service.StandIn({"style": "violin", "tune": {"violin": {"speed": 9, "drums": .8, "tone": "x", "other": 1}, "wah": {"speed": 1}}})
+    assert s.settings["tune"]["violin"] == {**s.TUNES["violin"], "speed": 1.6, "drums": .8}
+    s.change({"tune": {"violin": {"room": 0}, "lofi": {"drums": .2}}})
+    assert s.settings["tune"]["violin"]["drums"] == .8 and s.settings["tune"]["violin"]["room"] == 0 and s.settings["tune"]["lofi"] == {"speed": 1.0, "drums": .2}
+    assert service.StandIn(s.settings).settings == s.settings  # it is still so after a restart
+    s.change({"tune": {"violin": None}})
+    assert s.settings["tune"]["violin"] == s.TUNES["violin"] and s.TUNES["lofi"]["drums"] == 1.0
+    assert s.wait("", 0)["trying"] is False
+    s.change({"trying": True})
+    assert s.wait("", 0)["trying"] is True
+    s._trying -= 9  # the window vanished without a word
+    assert s.wait("", 0)["trying"] is False
+    s.change({"trying": True})
+    s.change({"trying": False})
+    assert s.wait("", 0)["trying"] is False and "trying" not in s.settings
 
 
 def test_a_recording_is_told_at_once_and_ends_by_itself(tmp_path):

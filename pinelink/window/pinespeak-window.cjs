@@ -232,8 +232,8 @@ async function followRecording(w) {
       if (!r.ok) throw Error('PineLink answered ' + r.status);
       const m = await r.json(); misses = 0;
       if (mine !== voiceTurn || w.isDestroyed()) return;
-      if (m.settings?.style === 'off' && !m.preview && !heard.trying) { w.close(); return; }
-      known = m.known; w.webContents.send('voice', {recording: m.recording, settings: m.settings, preview: m.preview});
+      if (m.settings?.style === 'off' && !m.preview && !m.trying && !heard.trying) { w.close(); return; }
+      known = m.known; w.webContents.send('voice', {recording: m.recording, settings: m.settings, preview: m.preview, trying: m.trying});
     } catch {
       // Without PineLink nothing says that a recording ended: your own voice comes back.
       if (++misses === 2 && !w.isDestroyed()) w.webContents.send('voice', {recording: false});
@@ -350,7 +350,7 @@ function chooser(press) {
     {label: 'Voice commands', submenu: spoken.length ? spoken : [{label: 'No voice commands yet', enabled: false}]}];
 }
 const taskName = t => t.do === 'command' ? t.text : TASKS.find(x => x[0] === t.do)?.[1] || '';
-const STANDINS = [['off', 'Off'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['chorus', 'Ambient chorus'], ['tinkle', 'Tinkle'], ['chord', 'HiChord'], ['lofi', 'Lo-fi beat'], ['hiphop', 'Hip-hop beat'], ['dubstep', 'Dubstep beat'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
+const STANDINS = [['off', 'Off'], ['radio', 'Pine Box DJ'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['chorus', 'Ambient chorus'], ['tinkle', 'Tinkle'], ['chord', 'HiChord'], ['lofi', 'Lo-fi beat'], ['hiphop', 'Hip-hop beat'], ['dubstep', 'Dubstep beat'], ['violin', 'Somber violin'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
 // An entry of PineNote on the clipboard: its words, or its files.
 async function copyEntry(item) {
   if (item.text?.trim()) clipboard.writeText(item.text);
@@ -618,6 +618,24 @@ ipcMain.on('stand:level', (e, bars) => {
   levelling = true;
   void ask('/local/voice/level', {bars}).catch(() => {}).finally(() => { levelling = false; });
 });
+// Pine Box radio, straight from the station. The connection stays open while it is the chosen sound, so that it is there at once.
+let tuned = null;
+ipcMain.on('stand:radio', (e, on) => {
+  if (!from(e, voice)) return;
+  if (!on) { tuned?.abort(); tuned = null; return; }
+  if (!tuned) void hearRadio(voice, tuned = new AbortController());
+});
+async function hearRadio(w, mine) {
+  while (tuned === mine && !w.isDestroyed()) {
+    try {
+      const r = await fetch(API + '/notebook/radio/live', {signal: mine.signal});
+      if (!r.ok || !r.body) throw Error('The station answered ' + r.status);
+      for await (const part of r.body) { if (tuned !== mine || w.isDestroyed()) break; w.webContents.send('radio', part); }
+    } catch { /* tried again below */ }
+    if (tuned === mine) await new Promise(r => setTimeout(r, 1000));
+  }
+  mine.abort(); if (tuned === mine) tuned = null;
+}
 ipcMain.handle('stand:song', async e => {
   if (!from(e, voice)) return null;
   const s = await ask('/local/voice/song');

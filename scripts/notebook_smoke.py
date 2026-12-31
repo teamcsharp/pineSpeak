@@ -1542,7 +1542,7 @@ def into_the_document(page, app, shots):
 
 def what_others_hear(page, shots):
     """The chosen sound, and only that one, has an alarm clock box that adds the tinkling."""
-    page.evaluate("""() => { window.wasApi = api; window.voice = {supported: true, ready: true, virtual: 'Virtual', hearing: [], others: [], everywhere: true, status: {live: true, mics: []}, settings: {style: 'chorus', volume: .5, follow: true, everywhere: true, talkback: false, tinkle: false, mic: '', folder: '', file: ''}};
+    page.evaluate("""() => { window.wasApi = api; window.voice = {supported: true, ready: true, virtual: 'Virtual', hearing: [], others: [], everywhere: true, status: {live: true, mics: []}, settings: {style: 'chorus', volume: .5, follow: true, everywhere: true, talkback: false, tinkle: false, mic: '', folder: '', file: '', tune: {chorus: {speed: 1}, tinkle: {speed: 1}, violin: {speed: 1, drums: .35, vibrato: .5, tone: .45, room: .55}}}};
         api = async (p, b) => { if (!p.startsWith('/local/voice')) return wasApi(p, b); if (b) Object.assign(voice.settings, b); return structuredClone(voice); }; return standIn(); }""")
     box = page.locator("#dialog .mod input")
     until(lambda: box.count() == 1, "one alarm clock")
@@ -1553,9 +1553,27 @@ def what_others_hear(page, shots):
         page.locator("#dialog").screenshot(path=shots[0].replace(".png", "-tinkle.png"))
     assert page.evaluate("voice.settings.style") == "chorus"
     page.locator("#dialog .standpicks button", has_text="Tinkle").click()
-    until(lambda: page.locator("#dialog .mod").count() == 0 and page.evaluate("voice.settings.style") == "tinkle", "Tinkle has it built in")
+    until(lambda: page.locator("#dialog .mod input").count() == 0 and page.evaluate("voice.settings.style") == "tinkle", "Tinkle has it built in")
     page.locator("#dialog .standpicks button", has_text="HiChord").click()
     until(lambda: "HiChord" in page.locator("#dialog .standpick.mods").inner_text(), "the box moves with the choice")
+    assert page.locator("#dialog .mod .tune").count() == 0
+    # The violin's settings are a window of their own. It plays for as long as that is open, and a slider counts at once.
+    page.locator("#dialog .standpicks button", has_text="Somber violin").click()
+    page.locator("#dialog .mod .tune").click()
+    until(lambda: page.locator(".tunes input").count() == 5 and page.evaluate("voice.settings.trying") is True, "it plays while it is adjusted")
+    page.locator(".tunes input").nth(1).fill("0.8")
+    until(lambda: page.evaluate("voice.settings.tune.violin.drums") == .8 and page.evaluate("voice.settings.tune.violin.speed") == 1, "more drums")
+    assert page.locator(".tunes output").nth(1).inner_text() == "80 %"
+    if shots:
+        page.wait_for_timeout(300)
+        page.screenshot(path=shots[0].replace(".png", "-violin.png"))
+    a, b = (page.locator("#dialog .mod " + n).bounding_box() for n in ("label svg", ".tune svg"))
+    assert abs(a["y"] + a["height"] / 2 - b["y"] - b["height"] / 2) < 1, "the clock and the sliders are level"
+    page.mouse.click(5, 5)
+    until(lambda: page.locator(".tunes").count() == 0 and page.evaluate("voice.settings.trying") is False, "it ends with its window")
+    assert page.evaluate("document.querySelector('#dialog').open")
+    if shots:
+        page.locator("#dialog").screenshot(path=shots[0].replace(".png", "-sounds.png"))
     page.evaluate("() => { document.querySelector('#dialog').close(); api = wasApi; }")
 
 
@@ -2171,7 +2189,7 @@ def quick_board(browser, port, root, shots, problems):
     import types
     copied = []
     link.pinelink_data_dir = lambda: root / "pc"
-    service = types.SimpleNamespace(spark=link.SparkClient(f"http://127.0.0.1:{port}", "t" * 20, "/api/v1/pinespeak"), config={}, library_backup=None, asr=types.SimpleNamespace(ready=False, loading=False, model="", provider="", execution_providers=[], ms_per_audio_sec=0, error="", snapshot=dict, discover_all=list), capture_mute_request=lambda body: {"ok": True, "enabled": True, "microphone": True, "supported": True},
+    service = types.SimpleNamespace(spark=link.SparkClient(f"http://127.0.0.1:{port}", "t" * 20, "/api/v1/pinespeak"), config={}, library_backup=None, asr=types.SimpleNamespace(ready=False, loading=False, model="", provider="", execution_providers=[], ms_per_audio_sec=0, error="", snapshot=dict, discover_all=list), voice_request=lambda *a: (200, {"supported": False}), capture_mute_request=lambda body: {"ok": True, "enabled": True, "microphone": True, "supported": True},
                                     _files_to_clipboard=lambda paths: copied.append(paths) or True,
                                     _safe_part=link.PineLinkService._safe_part, _long=link.PineLinkService._long)
     for name in ("copy_board_files", "_fetch_board_file"):

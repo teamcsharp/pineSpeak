@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+What others hear while you dictate has two new sounds. Pine Box DJ is the radio itself: what the station is playing right now, straight from Spark, whether or not Pine Box is muted on this computer. Somber violin is a lone violin, slow and sad, over low strings and a soft down-tempo beat. The violin, the beats and the ambient music have settings: the sliders on the chosen sound open a window, and the sound plays on this computer until you close it, so that every change is heard at once.
+
 Words typed to a person say so. In a private chat on Discord, Slack or Teams, the entry shows the person's profile picture and name, in the list, on the page, under the clock, beside the widget and in its list, and everything said to them opens with a click. The notification reads "To" and the name, with the picture, while you speak. PineLink cuts the picture out of the chat's window; it stays on your own network.
 
 The outline around an icon under the page's clock is no longer cut off at the left.

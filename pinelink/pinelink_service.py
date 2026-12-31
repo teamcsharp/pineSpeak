@@ -1543,18 +1543,22 @@ class StandIn:
     PineSpeak's window program passes your microphone on to a virtual one, which Discord listens to, and swaps
     the sound during a recording. This keeps the choices, says when something is recorded, and hands out songs."""
 
-    STYLES = ("off", "wah", "brr", "robot", "melody", "chorus", "tinkle", "chord", "lofi", "hiphop", "dubstep", "songs", "file", "silence")
+    STYLES = ("off", "radio", "wah", "brr", "robot", "melody", "chorus", "tinkle", "chord", "lofi", "hiphop", "dubstep", "violin", "songs", "file", "silence")
+    # What can be adjusted about a sound, and how it is until somebody does. 1 is the speed it was made for.
+    TUNES = {"melody": {"speed": 1.0}, "chorus": {"speed": 1.0}, "tinkle": {"speed": 1.0},
+             "lofi": {"speed": 1.0, "drums": 1.0}, "hiphop": {"speed": 1.0, "drums": 1.0}, "dubstep": {"speed": 1.0, "drums": 1.0},
+             "violin": {"speed": 1.0, "drums": 0.35, "vibrato": 0.5, "tone": 0.45, "room": 0.55}}
     SONGS = r"\\10.89.1.125\QuickSwap\PineBoxRecordings\Live Events"
     VIRTUAL = re.compile(r"steam streaming microphone|vb-audio|voicemeeter", re.I)
     KINDS = {".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac"}
 
     def __init__(self, saved: Any, launch: Any = None) -> None:
-        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": self.SONGS, "file": ""})
+        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": self.SONGS, "file": "", "tune": self.TUNES})
         self.real = ""  # the microphone Windows had as its default before the virtual one took that place
         self.launch = launch
         self._change = threading.Condition()
         self._holds: dict[str, float] = {}
-        self._turn, self._preview = 1, 0
+        self._turn, self._preview, self._trying = 1, 0, 0.0
         self.status: dict[str, Any] = {}
         self.seen_at = self._launched = 0.0
         self._songs: tuple[str, float, list[str]] = ("", 0.0, [])
@@ -1576,6 +1580,15 @@ class StandIn:
             if isinstance(asked.get(key), str):
                 new[key] = asked[key].strip().strip('"')[:500]
         new["folder"] = new["folder"] or cls.SONGS
+        tune = asked.get("tune") if isinstance(asked.get("tune"), dict) else {}
+        new["tune"] = {style: dict(values) for style, values in old["tune"].items()}
+        for style, usual in cls.TUNES.items():
+            if style in tune and tune[style] is None:  # as it was made
+                new["tune"][style] = dict(usual)
+            for key, value in (tune[style].items() if isinstance(tune.get(style), dict) else ()):
+                if key in usual and isinstance(value, (int, float)) and not isinstance(value, bool) and value == value:
+                    low, high = (0.5, 1.6) if key == "speed" else (0.0, 1.0)
+                    new["tune"][style][key] = round(min(high, max(low, float(value))), 3)
         return new
 
     def change(self, asked: dict[str, Any]) -> None:
@@ -1584,8 +1597,10 @@ class StandIn:
             self._turn += 1
             if asked.get("preview") is True:
                 self._preview = self._turn
+            if isinstance(asked.get("trying"), bool):  # the settings of a sound are open, and it plays until they close
+                self._trying = time.monotonic() + 8 if asked["trying"] else 0.0
             self._change.notify_all()
-        self.keep_running(asked.get("preview") is True)
+        self.keep_running(asked.get("preview") is True or asked.get("trying") is True)
 
     # The same calls as CaptureMute, which passes every recording on.
     def hold(self, source: str, seconds: float) -> None:
@@ -1617,7 +1632,7 @@ class StandIn:
                 ends = max(self._holds.values(), default=0) if on else until
                 self._change.wait(max(0.01, min(until, ends) - time.monotonic()))
             preview = self._preview == self._turn and turn != str(self._turn)
-            return {"known": f"{self._turn}-{int(on)}", "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real}, "preview": preview}
+            return {"known": f"{self._turn}-{int(on)}", "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real}, "preview": preview, "trying": self._trying > time.monotonic()}
 
     def told(self, status: dict[str, Any]) -> None:
         opened = status.get("live") is True and self.status.get("live") is not True
@@ -3232,8 +3247,10 @@ class PineLinkService:
             return 200, self.voice_state()
         if sub == "/local/voice":
             if method == "POST":
+                before = s.settings
                 s.change(body)
-                save_config_values({"stand_in": s.settings})
+                if s.settings != before:
+                    save_config_values({"stand_in": s.settings})
             return 200, self.voice_state()
         return 404, {"detail": "Not found"}
 
@@ -4527,7 +4544,7 @@ def make_handler(service: PineLinkService):
                     status, answer = service.voice_request(sub, method, query, self._read_json() if method == "POST" else {})
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
-                if sub == "/notebook/camera/live" and method == "GET":
+                if sub in ("/notebook/camera/live", "/notebook/radio/live") and method == "GET":
                     self._live(sub + ("?" + query if query else ""))
                     return
                 if sub == "/local/log" and method == "GET":
@@ -4590,7 +4607,7 @@ def make_handler(service: PineLinkService):
             self._send_raw(200, json.dumps(answer).encode("utf-8"))
 
         def _live(self, route: str) -> None:
-            """A camera's moving picture, each part handed on the moment it is there."""
+            """A camera's moving picture or the radio, each part handed on the moment it is there."""
             self.close_connection = True
             try:
                 resp = service.spark.stream("GET", route, None, {"X-Pine-Live": "1"}, timeout=20.0)
@@ -4606,7 +4623,7 @@ def make_handler(service: PineLinkService):
                 while part := resp.read1(1 << 16):
                     self.wfile.write(part)
             except (http.client.HTTPException, OSError):
-                pass  # the window closed the camera
+                pass  # the window closed it
             finally:
                 resp.connection.close()
 

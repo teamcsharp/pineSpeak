@@ -540,6 +540,32 @@ class CommandCenter:
         if not claimed:
             raise CommandError("Pine Box did not recognise this as something to export")
 
+    async def radio(self):
+        """What the station plays right now, as an endless mp3. It ends when the listener goes."""
+        target = self.targets().get("pinebox")
+        if not target:
+            raise CommandError("Pine Box is not set up")
+        client = httpx.AsyncClient(timeout=httpx.Timeout(15, connect=4), trust_env=False)
+        try:
+            answer = await client.send(client.build_request("GET", target["url"].rstrip("/") + "/stream.mp3", headers={**self._headers(target), "User-Agent": "PineSpeak"}), stream=True)
+            if answer.status_code != 200:
+                await answer.aclose()
+                raise CommandError("Pine Box radio is not on the air")
+        except (httpx.HTTPError, CommandError) as exc:
+            await client.aclose()
+            raise CommandError(str(exc) if isinstance(exc, CommandError) else "Pine Box is not answering") from exc
+
+        async def parts():
+            try:
+                async for part in answer.aiter_raw():
+                    yield part
+            except httpx.HTTPError:
+                return
+            finally:
+                await answer.aclose()
+                await client.aclose()
+        return parts()
+
     async def _topic_arrived(self, text, since):
         """Whether an earlier try did reach the DJs, although its answer was lost."""
         target = self.targets().get("pinebox") or {}

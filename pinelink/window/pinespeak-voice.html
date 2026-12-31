@@ -6,22 +6,25 @@
 // What others hear on the virtual microphone: the real one as it is, and while the pendant or Nabu records, something else.
 const DSP=`
 const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;
+// A saw without the harshness of its jump: p is where it is, d how far it goes with each sample.
+const saw=(p,d)=>2*p-1-(p<d?2*p/d-p*p/(d*d)-1:p>1-d?(p-1)*(p-1)/(d*d)+2*(p-1)/d+1:0);
 class Voice extends AudioWorkletProcessor{
- constructor(){super();this.set={style:'wah',volume:.5,follow:true};this.on=false;this.w=0;this.from=0;this.gone=0;this.len=.012;this.last=0;this.heat=0;this.loud=0;this.usual=0;this.talked=0;this.beatAt=0;this.beat=0;this.kick=0;this.kickP=0;this.snare=0;this.snareP=0;this.hat=0;this.hatFall=30;this.noise=0;this.body=0;this.sub=0;this.subP=0;this.subF=55;this.growl=0;this.growlP=0;this.growlLfo=0;this.gl=0;this.gb=0;this.ep=[];this.duck=0;this.fill=false;this.tapeP=0;this.mix=0;this.env=0;this.slow=0;this.peak=.05;this.ph=0;this.lp=0;this.bp=0;this.lfo=0;this.wob=0;this.f=150;this.want=150;
+ constructor(){super();this.pace=1;this.drums=1;this.set={style:'wah',volume:.5,follow:true};this.on=false;this.w=0;this.from=0;this.gone=0;this.len=.012;this.last=0;this.heat=0;this.loud=0;this.usual=0;this.talked=0;this.beatAt=0;this.beat=0;this.kick=0;this.kickP=0;this.snare=0;this.snareP=0;this.hat=0;this.hatFall=30;this.noise=0;this.body=0;this.sub=0;this.subP=0;this.subF=55;this.growl=0;this.growlP=0;this.growlLfo=0;this.gl=0;this.gb=0;this.ep=[];this.duck=0;this.fill=false;this.tapeP=0;this.mix=0;this.env=0;this.slow=0;this.peak=.05;this.ph=0;this.lp=0;this.bp=0;this.lfo=0;this.wob=0;this.f=150;this.want=150;
   this.mono=new Float32Array(1024);this.mn=0;this.dec=0;this.dc=0;this.grain=Math.round(sampleRate*.11);this.a=new Float32Array(this.grain);this.b=new Float32Array(this.grain);this.g=0;this.hold=0;this.hn=0;this.ring=0;this.st=0;
   this.notes=[];this.next=0;this.step=4;this.seen=.75;this.count=0;this.pads=[];this.padAt=0;this.padN=0;this.warm=0;this.warm2=0;this.room=new Float32Array(8192);this.rw=0;this.sway=0;this.swell=0;this.keys=[];this.keyN=0;this.rest=1;this.since=9;this.kl=0;this.kb=0;this.wow=0;this.flut=0;this.hiss=0;this.pop=0;this.low=0;this.lowF=0;this.bright=0;this.bells=[];this.bellAt=0;this.run=6;this.tone=0;this.air=new Float32Array(16384);this.aw=0;
-  this.port.onmessage=e=>{const d=e.data;if(d.set)this.set=d.set;if('on' in d){if(d.on&&!this.on){this.beat=0;this.beatAt=0;this.last=0;this.run=6;this.tone=0;this.bellAt=0;}if(!d.on&&this.on)this.close();this.on=d.on;}};}
+  this.vm=74;this.vf=0;this.vgo=0;this.va=0;this.vp=[0,0];this.vage=0;this.vhold=0;this.vlfo=0;this.vup=0;this.vlow=[];this.vlp=0;this.vlq=0;this.body3=[[283,.9],[487,.8],[1180,.55],[2750,.4]].map(([f,g])=>({k:2*Math.sin(Math.PI*f/sampleRate),g,l:0,b:0}));this.hall=[3203,3907,4481,5417].map(n=>({x:new Float32Array(n),n:0,l:0}));this.haze=[467,1201].map(n=>({x:new Float32Array(n),n:0}));this.vk=0;
+  this.port.onmessage=e=>{const d=e.data;if(d.set)this.set=d.set;if('on' in d){if(d.on&&!this.on){this.vhold=0;this.beat=0;this.beatAt=0;this.last=0;this.run=6;this.tone=0;this.bellAt=0;}if(!d.on&&this.on)this.close();this.on=d.on;}};}
  // The end of a recording: music comes to rest on a last quiet chord and dies away, and the bells run down once.
- close(){const s=this.set,own=['chorus','tinkle','chord','melody','lofi','hiphop','dubstep'].includes(s.style),bells=s.style==='tinkle'||s.tinkle;this.gone=0;this.from=this.w;this.last=1;this.len=['off','silence'].includes(s.style)?.012:own?4.6:bells?3.6:['songs','file'].includes(s.style)?1.8:.012;this.padAt=0;this.padN=2;this.beatAt=Math.round(sampleRate*.12);this.next=Math.round(sampleRate*.3);this.run=12;this.tone=11;this.bellAt=Math.round(sampleRate*.25);}
+ close(){const s=this.set,own=['chorus','tinkle','chord','melody','lofi','hiphop','dubstep','violin'].includes(s.style),bells=s.style==='tinkle'||s.tinkle;this.gone=0;this.from=this.w;this.last=1;this.len=['off','silence'].includes(s.style)?.012:own?4.6:bells?3.6:['radio','songs','file'].includes(s.style)?1.8:.012;this.padAt=0;this.padN=2;this.beatAt=Math.round(sampleRate*.12);this.next=Math.round(sampleRate*.3);this.run=12;this.tone=11;this.bellAt=Math.round(sampleRate*.25);}
  pitch(){const x=this.mono,n=1024,sr=sampleRate/4;let e=0;for(let i=0;i<n;i++)e+=x[i]*x[i];if(e/n<1e-6)return;let best=0,at=0;const lo=Math.floor(sr/340),hi=Math.floor(sr/75);
   for(let l=lo;l<=hi;l++){let s=0;for(let i=0;i<n-hi;i+=2)s+=x[i]*x[i+l];if(s>best){best=s;at=l;}}
   if(at&&best>e*.16)this.want=clamp(sr/at,85,320);}
- melody(){const T=sampleRate,end=!this.on;if(this.next--<=0&&!(end&&this.gone>2.6)){this.next=Math.round(T*(end?.5+.18*this.gone:Math.random()<.25?.84:.42));const scale=[0,2,4,7,9,12,14,16,19];this.step=end?this.gone>1.6?0:Math.max(0,Math.min(this.step,5)-1):clamp(this.step+Math.round(Math.random()*4-2),0,8);if(this.notes.length>7)this.notes.shift();this.notes.push({f:261.63*Math.pow(2,scale[this.step]/12),p:0,a:1});}
+ melody(){const T=sampleRate,end=!this.on;if(this.next--<=0&&!(end&&this.gone>2.6)){this.next=Math.round(T*(end?.5+.18*this.gone:Math.random()<.25?.84:.42)/this.pace);const scale=[0,2,4,7,9,12,14,16,19];this.step=end?this.gone>1.6?0:Math.max(0,Math.min(this.step,5)-1):clamp(this.step+Math.round(Math.random()*4-2),0,8);if(this.notes.length>7)this.notes.shift();this.notes.push({f:261.63*Math.pow(2,scale[this.step]/12),p:0,a:1});}
   let y=0;for(const n of this.notes){n.p+=n.f/T;y+=(Math.sin(TAU*n.p)+.28*Math.sin(TAU*2*n.p)*n.a+.1*Math.sin(TAU*4.01*n.p)*n.a*n.a)*n.a;n.a*=1-1.9/T;}return y*.2;}
  // the sound three times over, each a little late and drifting
  spread(x,deep){const T=sampleRate,r=this.room,w=this.rw;r[w]=x;this.sway+=.31/T;let y=x*.6;for(let k=0;k<3;k++){const d=(.013+.006*k+deep*Math.sin(TAU*(this.sway*(1+.37*k)+k/3)))*T,at=w-d+8192,a=Math.floor(at),q=at-a;y+=(r[a&8191]*(1-q)+r[(a+1)&8191]*q)*.45;}this.rw=(w+1)&8191;return y;}
  // slow chords as from an old tape: they drift, sound muffled, hiss a little and crackle
- chorus(){const T=sampleRate;if(this.padAt--<=0){this.padAt=Math.round(T*5.5);const c=[[45,52,59,60,64],[41,48,57,60,67],[48,55,59,64,67],[43,50,57,59,62]][this.padN++%4];for(const p of this.pads)p.go=0;this.pads=this.pads.filter(p=>p.a>.001).slice(-10);
+ chorus(){const T=sampleRate;if(this.padAt--<=0){this.padAt=Math.round(T*5.5/this.pace);const c=[[45,52,59,60,64],[41,48,57,60,67],[48,55,59,64,67],[43,50,57,59,62]][this.padN++%4];for(const p of this.pads)p.go=0;this.pads=this.pads.filter(p=>p.a>.001).slice(-10);
    for(const m of c)this.pads.push({f:440*Math.pow(2,(m-69)/12),p:[Math.random(),Math.random(),Math.random()],a:0,go:1});}
   this.wow+=.55/T;this.flut+=6.3/T;const tape=1+.0055*Math.sin(TAU*this.wow)+.0011*Math.sin(TAU*this.flut);let y=0;for(const n of this.pads){n.a+=(n.go-n.a)/(T*(n.go?.9:1.6));let v=0;for(let k=0;k<3;k++){n.p[k]+=n.f*tape*(1+(k-1)*.0038)/T;if(n.p[k]>=1)n.p[k]-=1;v+=4*Math.abs(n.p[k]-.5)-1+.35*(2*n.p[k]-1);}y+=v*n.a;}
   const k=TAU*(720+220*Math.sin(TAU*this.sway*.4))*(this.on?1:1-.55*Math.min(1,this.gone/3))/T;this.warm+=(y*.055-this.warm)*k;this.warm2+=(this.warm-this.warm2)*k;this.hiss+=((Math.random()*2-1)-this.hiss)*.25;if(Math.random()<7/T)this.pop=(Math.random()*2-1)*.16;this.pop*=.93;
@@ -43,7 +46,7 @@ class Voice extends AudioWorkletProcessor{
  feel(quiet){const T=sampleRate;this.loud+=(this.env-this.loud)/(T*(this.env>this.loud?.15:.5));if(!quiet&&this.loud>.0025){this.talked=Math.min(45,this.talked+1/T);this.usual=Math.max(.004,this.usual+(this.loud-this.usual)/(T*Math.min(this.usual<this.loud?45:30,.15+this.talked)));}
   const goal=quiet||this.talked<.8?0:clamp(.35+.5*Math.log2(this.loud/this.usual+1e-6),0,1);this.heat+=(goal-this.heat)/(T*(goal>this.heat?1.1:3.2));}
  // A beat that is built from what the voice does: chords and a soft pulse always, then drums, bass and more on top as it gets more intense.
- rhythm(style,follow){const T=sampleRate,end=!this.on,h=end?0:follow?this.heat:.55,B=style==='lofi'?{bpm:78,swing:.16,dust:1}:style==='hiphop'?{bpm:90,swing:.09,dust:.4}:{bpm:140,swing:0,dust:0},six=60/B.bpm/4;
+ rhythm(style,follow){const T=sampleRate,end=!this.on,h=end?0:follow?this.heat:.55,B=style==='lofi'?{bpm:78,swing:.16,dust:1}:style==='hiphop'?{bpm:90,swing:.09,dust:.4}:{bpm:140,swing:0,dust:0},six=60/(B.bpm*this.pace)/4;
   const chords={lofi:[[50,57,60,64,65],[43,53,59,64,69],[48,55,59,64,67],[45,55,60,64,67]],hiphop:[[45,57,60,64],[41,57,60,65],[38,57,62,65],[40,56,59,64]],dubstep:[[41,56,60,63],[37,56,60,65],[44,55,60,63],[39,55,58,63]]}[style];
   if(this.beatAt--<=0&&!(end&&!this.last)){const k=this.beat%16,bar=Math.floor(this.beat/16),half=style==='dubstep',c=end?chords[0]:chords[(half?Math.floor(bar/2):bar)%4];
    const hit=(m,a,late)=>{if(this.ep.length>23)this.ep.shift();this.ep.push({f:440*Math.pow(2,(m-69)/12),p:0,a,g:0,wait:Math.round(T*late)});};
@@ -67,9 +70,36 @@ class Voice extends AudioWorkletProcessor{
   // the growling bass of dubstep: only with force, and it wobbles faster the harder it gets
   let growl=0;const force=style==='dubstep'?clamp((h-.38)/.4,0,1):0;this.growl+=(force-this.growl)/(T*.25);if(this.growl>.001){this.growlP+=this.subF*2/T;if(this.growlP>=1)this.growlP-=1;this.growlLfo+=B.bpm/60*(h>.85?4:h>.62?3:2)/T;const w=.5-.5*Math.cos(TAU*this.growlLfo),cut=2*Math.sin(Math.PI*(160+2300*w*w*(.4+.6*h))/T),saw=2*this.growlP-1+(this.growlP<.5?.7:-.7);this.gl+=cut*this.gb;this.gb+=cut*(saw-this.gl-.42*this.gb);growl=Math.tanh(this.gl*2.2+this.gb)*this.growl;}
   if(B.dust){this.hiss+=(white-this.hiss)*.25;if(Math.random()<6*B.dust/T)this.pop=(Math.random()*2-1)*.14;this.pop*=.93;}
-  const room=1-.45*this.duck*(.4+.6*h),drums=boom*.85+crack*(style==='lofi'?.3:.42)+tick*.3;
+  const room=1-.45*this.duck*(.4+.6*h),drums=(boom*.85+crack*(style==='lofi'?.3:.42)+tick*.3)*this.drums;
   return Math.tanh((this.spread(keys*.105,.002)*room*(1.25-.3*h)+deep*.3*room+growl*.42*room+drums*(.55+.55*h)+(B.dust?this.hiss*.006+this.pop*.4:0))*(.85+.4*h));}
- process(ins,outs){const m=ins[0]?.[0],song=ins[1],dry=outs[0][0],wet=outs[1][0],n=dry.length,T=sampleRate,s=this.set,fade=1/(T*.012);
+ // A lone violin, slow and sad: long bowed notes that sigh downwards and slide into each other, over low strings, in a hall.
+ // Below it a slow beat, as much of it as is wanted.
+ violin(q){const T=sampleRate,end=!this.on,six=60/(58*this.pace)/4,minor=[62,64,65,67,69,70,72,74,76,77,79,81,82],chords=[[50,57,62,65],[46,53,58,65],[43,50,58,62],[45,52,57,61],[50,57,62,65],[41,53,57,60],[43,50,58,62],[45,55,57,61]];
+  if(this.beatAt--<=0&&!(end&&!this.last)){const k=this.beat%16,bar=Math.floor(this.beat/16),c=end?chords[0]:chords[bar%8];
+   if(k===0||end){for(const n of this.vlow)n.go=0;this.vlow=this.vlow.filter(n=>n.a>.002).slice(-8);for(const m of c.slice(0,3))this.vlow.push({f:440*Math.pow(2,(m-69)/12),p:Math.random(),q:Math.random(),a:0,go:1});}
+   if(end){this.last=0;this.vm=this.vm>70?74:62;this.vgo=1;this.vage=0;this.vhold=1e9;}
+   else{if(--this.vhold<=0){const tones=minor.filter(m=>c.some(x=>(x-m)%12===0)).concat(c[3]%12===1?[73]:[]),near=l=>l.reduce((a,b)=>Math.abs(b-this.vm)<Math.abs(a-this.vm)?b:a);
+     // a phrase begins with a reach upwards and then falls step by step
+     if(this.vup<=0||this.vm<64){this.vup=4+Math.floor(Math.random()*4);const high=tones.filter(m=>m>this.vm+2&&m<=this.vm+10&&m<=81);this.vm=high.length?high[Math.floor(Math.random()*high.length)]:near(tones);}
+     else{this.vup--;const below=minor.filter(m=>m<this.vm),step=Math.random()<.78?below.at(-1):minor.find(m=>m>this.vm);this.vm=step??74;if(k%8===0)this.vm=near(tones);if(c[3]%12===1&&this.vm%12===0)this.vm++;}
+     this.vhold=[8,8,12,6,16,4][Math.floor(Math.random()*6)];this.vage=0;this.vgo=1;}
+    else if(this.vhold===1&&this.vup<=0)this.vgo=0;  // a breath before the next phrase
+    if(k===0||k===10||k===7&&bar%2){this.kick=k?.5:.85;this.kickP=0;}if(k===8)this.snare=.6;if(k===15&&bar%4===3)this.snare=.22;if(k%2===0){this.hat=k%4===2?.42:.2;this.hatFall=k===14?12:30;}}
+   this.beat++;this.beatAt=Math.round(T*six*(k%2?.86:1.14));}
+  // the bow: it takes hold softly, swells, and the hand begins to tremble once a note is held
+  this.vage+=1/T;const goal=440*Math.pow(2,(this.vm-69)/12);if(!this.vf)this.vf=goal;this.vf+=(goal-this.vf)/(T*.055);this.vlfo+=(5.1+.5*Math.sin(TAU*this.vage*.21))/T;
+  const hand=clamp((this.vage-.25)/.9,0,1),f=this.vf*(1+.021*q.vibrato*hand*Math.sin(TAU*this.vlfo)),press=this.vgo*(.62+.38*Math.sin(Math.PI*clamp(this.vage/(end?3:2.4),0,1)));this.va+=(press-this.va)/(T*(press>this.va?.16:end?1.1:.3));
+  let y=0;for(let k=0;k<2;k++){const d=f*(k?1.0021:1)/T;this.vp[k]+=d;if(this.vp[k]>=1)this.vp[k]-=1;y+=saw(this.vp[k],d)*(k?.35:.65);}
+  const white=Math.random()*2-1;y=(y+white*.045)*this.va;let wood=y*.25;for(const r of this.body3){r.l+=r.k*r.b;r.b+=r.k*(y-r.l-.32*r.b);wood+=r.b*r.g*.42;}
+  const cut=1-Math.exp(-TAU*(900+4200*q.tone*(.55+.45*this.va))/T);this.vlp+=(wood-this.vlp)*cut;this.vlq+=(this.vlp-this.vlq)*cut;
+  let low=0;for(const n of this.vlow){n.a+=(n.go-n.a)/(T*(n.go?1:1.3));const d=n.f/T;n.p+=d*1.0016;if(n.p>=1)n.p-=1;n.q+=d*.9984;if(n.q>=1)n.q-=1;low+=(saw(n.p,d)+saw(n.q,d))*n.a;}this.vk+=(low*.05-this.vk)*(1-Math.exp(-TAU*420/T));
+  // drums, soft as from another room
+  this.kickP+=(43+95*Math.exp(-this.kickP*8))/T;const boom=Math.sin(TAU*this.kickP)*this.kick;this.kick*=1-6/T;this.noise+=(white-this.noise)*.32;this.snareP+=172/T;const brush=(this.noise*.9+.22*Math.sin(TAU*this.snareP)*this.snare)*this.snare;this.snare*=1-9/T;this.body+=(white-this.body)*.75;const tick=(white-this.body)*this.hat;this.hat*=1-this.hatFall/T;
+  const drums=(boom*.75+brush*.5+tick*.3)*this.drums,lone=this.vlq*.5+this.vk*.55;
+  // the hall
+  const into=lone+brush*this.drums*.12;let far=0;for(const r of this.hall){const v=r.x[r.n];r.l+=(v-r.l)*.42;r.x[r.n]=into+r.l*(.74+.17*q.room);r.n=(r.n+1)%r.x.length;far+=v;}for(const r of this.haze){const v=r.x[r.n],w=far+v*.5;r.x[r.n]=w;far=v-w*.5;r.n=(r.n+1)%r.x.length;}
+  return Math.tanh((lone*(1-.3*q.room)+far*.22*q.room+drums*.62)*1.35);}
+ process(ins,outs){const m=ins[0]?.[0],song=ins[1],dry=outs[0][0],wet=outs[1][0],n=dry.length,T=sampleRate,s=this.set,q={speed:1,drums:s.style==='violin'?.35:1,vibrato:.5,tone:.45,room:.55,...(s.tune?.[s.style])},fade=1/(T*.012);this.pace=q.speed;this.drums=q.drums;
   for(let i=0;i<n;i++){const x=m?m[i]:0;
    // how loud, against how loud this voice usually is
    // Music goes on through every pause, however long or far away: the voice only lifts it a little.
@@ -91,7 +121,8 @@ class Voice extends AudioWorkletProcessor{
     else if(s.style==='chorus'||s.style==='tinkle'){this.swell+=((quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.4,0,1))-this.swell)*(1/(T*.6));y=Math.tanh(this.chorus()*(s.follow?.8+.2*this.swell:1));}
     else if(s.style==='chord'){this.swell+=((quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.4,0,1))-this.swell)*(1/(T*.6));y=Math.tanh(this.chord(lvl,quiet,s.follow)*(s.follow?.8+.2*this.swell:1)*1.2);}
     else if(s.style==='lofi'||s.style==='hiphop'||s.style==='dubstep')y=this.rhythm(s.style,s.follow);
-    else if(s.style==='songs'||s.style==='file'){const c=song?.length?(song[0][i]+(song[1]?song[1][i]:song[0][i]))/2:0,l=quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.2,0,1);this.seen+=((.75+.25*l)-this.seen)*.00005;y=c*(s.follow?this.seen:1);}
+    else if(s.style==='violin'){this.swell+=((quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.4,0,1))-this.swell)*(1/(T*.6));y=this.violin(q)*(s.follow?.8+.2*this.swell:1);}
+    else if(s.style==='radio'||s.style==='songs'||s.style==='file'){const c=song?.length?(song[0][i]+(song[1]?song[1][i]:song[0][i]))/2:0,l=quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.2,0,1);this.seen+=((.75+.25*l)-this.seen)*.00005;y=c*(s.follow?this.seen:1);}
     if(['wah','brr','robot'].includes(s.style))y*=this.mix;
     if(s.style==='tinkle'||s.tinkle&&s.style!=='off'&&s.style!=='silence')y=clamp(y+this.tinkle(),-1,1);
    }
@@ -118,7 +149,7 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
  try{stream=await navigator.mediaDevices.getUserMedia({audio:{...(wanted?{deviceId:{exact:wanted.id}}:{}),echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});ctx.createMediaStreamSource(stream).connect(node,0,0);}catch(e){trouble='The microphone could not be opened: '+e.message;}
  node.port.onmessage=e=>{level=e.data.level;raw=e.data.raw;};
  const me={sink,ctx,ear,node,player,stream,url:null,mic:stream?.getAudioTracks()[0]?.label||'',
-  apply(){node.port.postMessage({set});const echo=set.style==='robot';back.gain.value=echo?.38:0;tail.gain.value=echo?.45:0;me.talk();},
+  apply(){node.port.postMessage({set});const echo=set.style==='robot';back.gain.value=echo?.38:0;tail.gain.value=echo?.45:0;if(set.style==='radio')tuneIn(me);else tuneOut(me);me.talk();},
   talk(){clearTimeout(hush);if(!aside)return;if(set.talkback&&recording&&!['off','silence'].includes(set.style))void talk.play().catch(()=>{});else if(!talk.paused)hush=setTimeout(()=>talk.pause(),recording?0:5400);},
   get talking(){return !talk.paused;},
   async on(want){node.port.postMessage({on:want});me.talk();if(want&&['songs','file'].includes(set.style)){const mine=me.turn=(me.turn||0)+1,section=long=>{if(set.style==='songs'&&Number.isFinite(long)&&long>30)player.currentTime=Math.random()*(long-Math.min(long*.7,300));};
@@ -127,23 +158,39 @@ async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'int
     if(!song)await fetchSong();if(mine!==me.turn)return;if(song){if(me.url)URL.revokeObjectURL(me.url);player.src=me.url=URL.createObjectURL(song.blob);const long=await new Promise(r=>{player.onloadedmetadata=()=>r(player.duration);player.onerror=()=>r(0);setTimeout(r,3000,0);});
     // a section from anywhere in it, a new one every time
     if(mine!==me.turn||!song)return;section(long);me.title=song.name;await player.play().catch(()=>{});void report().catch(()=>{});if(set.style==='songs'){song=null;void fetchSong();}}}
-   else if(!want&&(me.turn=(me.turn||0)+1))setTimeout(()=>{if(!(me===live?recording:trial===me))player.pause();},set.tinkle?3700:1900);},
+   else if(!want&&(me.turn=(me.turn||0)+1))setTimeout(()=>{if(set.style!=='radio'&&!(me===live?recording:trial===me))player.pause();},set.tinkle?3700:1900);},
   heard(){return !player.paused&&!!me.title;},
-  close(){stream?.getTracks().forEach(t=>t.stop());player.pause();clearTimeout(hush);talk.pause();talk.srcObject=null;if(me.url)URL.revokeObjectURL(me.url);void ctx.close();}};
+  close(){tuneOut(me);stream?.getTracks().forEach(t=>t.stop());player.pause();clearTimeout(hush);talk.pause();talk.srcObject=null;if(me.url)URL.revokeObjectURL(me.url);void ctx.close();}};
  stream?.getAudioTracks()[0]?.addEventListener('ended',()=>{if(me===live)setTimeout(()=>void renew(true),800);});me.apply();return me;}catch(e){void ctx.close();throw e;}}
+// Pine Box radio. It plays on unheard between recordings, so that it is there on the first syllable, a few seconds behind the station.
+const air={parts:[],size:0,ears:new Set(),at:0},CUSHION=9;
+function tuneIn(me){if(me.air)return;if(me.url){URL.revokeObjectURL(me.url);me.url=null;}const src=new MediaSource(),a=me.air={src,queue:[...air.parts],into:null,url:URL.createObjectURL(src)};
+ a.next=()=>{const b=a.into;if(!b||b.updating||src.readyState!=='open')return;try{const p=me.player,had=b.buffered;
+  if(had.length&&p.currentTime-had.start(0)>90){b.remove(0,p.currentTime-20);return;}
+  if(a.queue.length){b.appendBuffer(a.queue[0]);a.queue.shift();}
+  if(had.length&&!a.queue.length){const end=had.end(had.length-1);if(end-p.currentTime>CUSHION+5||p.currentTime<had.start(0))p.currentTime=Math.max(had.start(0),end-CUSHION);if(p.paused)void p.play().catch(()=>{});}}catch(e){again();}};
+ const again=()=>{if(me.air!==a)return;air.parts=[];air.size=0;tuneOut(me);setTimeout(()=>{if(set?.style==='radio'&&(me===live||me===trial))tuneIn(me);},1000);};
+ src.addEventListener('sourceopen',()=>{if(a.into||me.air!==a)return;try{a.into=src.addSourceBuffer('audio/mpeg');a.into.addEventListener('updateend',a.next);a.next();}catch{again();}});
+ me.player.onerror=again;me.player.src=a.url;air.ears.add(me);if(air.ears.size===1){air.at=Date.now();stand.radio?.(true);}}
+function tuneOut(me){const a=me.air;if(!a)return;me.air=null;air.ears.delete(me);me.player.onerror=null;me.player.pause();me.player.removeAttribute('src');me.player.load();URL.revokeObjectURL(a.url);if(!air.ears.size){air.parts=[];air.size=0;stand.radio?.(false);}}
+stand.on('radio',part=>{if(!air.ears.size)return;air.at=Date.now();air.parts.push(part);air.size+=part.length;while(air.size>400000&&air.parts.length>1)air.size-=air.parts.shift().length;for(const me of air.ears){me.air.queue.push(part);me.air.next();}});
 let fetching=null;function fetchSong(){return fetching||=(async()=>{try{const s=await stand.song();if(s){const end=s.name.split('.').pop().toLowerCase();song={name:s.name,blob:new Blob([s.data],{type:{mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',opus:'audio/ogg',m4a:'audio/mp4',flac:'audio/flac'}[end]||''})};}}catch(e){trouble='No song could be read: '+e.message;}finally{fetching=null;}})();}
 async function rebuild(){const mine=++turn;live?.close();live=null;trouble='';if(!set||set.style==='off')return;const {out}=await devices();if(mine!==turn)return;if(!out){trouble='';return;}
  try{const made=await engine(out.deviceId,false);if(mine!==turn)return made.close();live=made;if(recording)void live.on(true);if(set.style==='songs'||set.style==='file')void fetchSong();}catch(e){trouble='The virtual microphone could not be opened: '+e.message;}}
+// While the settings of a sound are open it plays on, and follows every change. Should their window vanish, it ends by itself.
+let tuning=0;async function tune(on){clearTimeout(tuning);tuning=0;if(on){tuning=setTimeout(()=>void tune(false),9000);if(trial?.held)return;trial?.close();trial=null;try{const t=await engine('',true);if(!tuning)return t.close();trial?.close();trial=t;t.held=true;await t.on(true);}catch(e){trouble=e.message;}}
+ else if(trial?.held){const t=trial;t.held=false;void t.on(false);setTimeout(()=>{if(trial===t&&!t.held){trial=null;t.close();}},4800);}}
 async function preview(){trial?.close();trial=null;try{const t=trial=await engine('',true);await t.on(true);setTimeout(()=>{if(trial===t)void t.on(false);},7000);setTimeout(()=>{if(trial===t){trial=null;t.close();}},12000);}catch(e){trouble=e.message;}}
 stand.on('voice',m=>{if(m.recording!==undefined&&m.recording!==recording){recording=m.recording;void live?.on(recording);void report().catch(()=>{});if(!recording&&due)setTimeout(()=>{if(!recording&&due)void renew(true);},5000);}
- if(m.settings){const old=set;set=m.settings;if(!old||old.mic!==set.mic||(old.style==='off')!==(set.style==='off')){song=null;void rebuild();}else{if(old.style!==set.style||old.file!==set.file||old.folder!==set.folder)song=null;live?.apply();if(['songs','file'].includes(set.style)&&!song)void fetchSong();}}
+ if(m.settings){const old=set;set=m.settings;if(!old||old.mic!==set.mic||(old.style==='off')!==(set.style==='off')){song=null;void rebuild();}else{if(old.style!==set.style||old.file!==set.file||old.folder!==set.folder)song=null;live?.apply();trial?.apply();if(trial?.held&&old.style!==set.style){void trial.on(false);void trial.on(true);}if(['songs','file'].includes(set.style)&&!song)void fetchSong();}}
+ if(m.trying!==undefined&&(m.trying||trial?.held))void tune(m.trying);
  if(m.preview)void preview();});
 // Windows tells of every change of any device. Only one that matters here starts the sound anew, and not in the middle of a recording.
 let again=0,due=false;const sameOnes=async()=>{const {out,mics}=await devices();return !!live&&!!out&&live.sink===out.deviceId&&live.ctx.state==='running'&&(!live.mic||mics.some(m=>m.name===live.mic));};
 async function renew(lost=false){if(live&&recording){const {out}=await devices();if(out&&live?.sink===out.deviceId&&live.ctx.state==='running'){due=true;return;}}due=false;if(lost||!await sameOnes()||!live.mic)await rebuild();}
 navigator.mediaDevices.addEventListener('devicechange',()=>{clearTimeout(again);again=setTimeout(()=>void renew(),1200);});
-const NAMES={wah:'Nanny',brr:'Brr brr brr',robot:'Broken robot',melody:'Gentle melody',chorus:'Ambient chorus',tinkle:'Tinkle',chord:'HiChord',lofi:'Lo-fi beat',hiphop:'Hip-hop beat',dubstep:'Dubstep beat'};
-const report=async()=>{const d=await devices();stand.status({mics:d.mics.map(m=>m.name),mic:live?.mic||trial?.mic||'',output:d.out?.label||'',live:!!live,trying:!!trial,title:(trial||live)?.title||'',playing:!live||!recording||set.style==='silence'?'':['songs','file'].includes(set.style)?live.heard()?live.title:'':NAMES[set.style]||'',level:Math.round(Math.min(1,level||0)*100)/100,trouble});};
+const NAMES={radio:'Pine Box DJ',wah:'Nanny',brr:'Brr brr brr',robot:'Broken robot',melody:'Gentle melody',chorus:'Ambient chorus',tinkle:'Tinkle',chord:'HiChord',lofi:'Lo-fi beat',hiphop:'Hip-hop beat',dubstep:'Dubstep beat',violin:'Somber violin'};
+const report=async()=>{const d=await devices();const lost=air.ears.size&&Date.now()-air.at>8000?'Pine Box radio is not answering. Trying again':'';stand.status({mics:d.mics.map(m=>m.name),mic:live?.mic||trial?.mic||'',output:d.out?.label||'',live:!!live,trying:!!trial,title:(trial||live)?.title||'',playing:!live||!recording||set.style==='silence'?'':['songs','file'].includes(set.style)?live.heard()?live.title:'':NAMES[set.style]||'',level:Math.round(Math.min(1,level||0)*100)/100,trouble:trouble||lost});};
 const BANDS=18,LOW=90,HIGH=6500;
 function bars(me){const all=new Uint8Array(me.ear.frequencyBinCount),bin=me.ctx.sampleRate/me.ear.fftSize,out=[];me.ear.getByteFrequencyData(all);
  for(let k=0;k<BANDS;k++){const at=f=>LOW*Math.pow(HIGH/LOW,f/BANDS)/bin,a=Math.floor(at(k)),b=Math.max(a+1,Math.ceil(at(k+1)));out.push(Math.round(Math.max(...all.subarray(a,b))/2.55));}return out;}

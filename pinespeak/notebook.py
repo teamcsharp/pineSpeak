@@ -658,6 +658,17 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             raise HTTPException(503, str(exc))
         return StreamingResponse(feed, media_type="multipart/x-mixed-replace; boundary=pinecam", headers={"Cache-Control": "no-store"})
 
+    @app.get(base + "/notebook/radio/live")
+    async def radio_live(request: Request, client=read):
+        """Pine Box radio, for the people who hear it in place of your voice."""
+        if request.headers.get("x-pine-live") != "1":
+            raise HTTPException(426, "PineLink on this computer is still updating")
+        try:
+            feed = await center.radio()
+        except commands.CommandError as exc:
+            raise HTTPException(503, str(exc))
+        return StreamingResponse(feed, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
     @app.get(base + "/notebook/camera/clip")
     async def camera_clip(seconds: int = Query(5, ge=1, le=20), client=read):
         """The next seconds of PineCam as an MP4."""
