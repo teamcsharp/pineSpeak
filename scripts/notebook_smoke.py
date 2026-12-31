@@ -3572,8 +3572,9 @@ def film_drag(browser, port, shots, problems):
     page.locator("#rows .row").first.wait_for()
     page.locator("#views button", has_text="StageFright").click()
     page.locator("#rows .row", has_text="radio page").first.click()
-    name, body = page.locator(".whereto .film"), page.locator("#doc .body").first
+    name, body = page.locator(".whereto .fromcam"), page.locator("#doc .body").first
     name.wait_for()
+    assert page.evaluate("(() => { const all = [...document.querySelectorAll('.whereto > *')].map(n => n.getBoundingClientRect()); return all.every((r, k) => !k || r.left >= all[k - 1].right || r.top >= all[k - 1].bottom); })()"), "its line overlaps"
     said = body.inner_text().strip()
     page.wait_for_timeout(500)
     box = body.bounding_box()
@@ -3595,7 +3596,7 @@ def film_drag(browser, port, shots, problems):
     page.locator("#views button", has_text="StageFright").click()
     page.locator("#rows .row", has_text="radio page").first.click()
     until(lambda: page.locator("#doc .body img[data-file]").count() == 1, "it is still there")
-    page.locator(".whereto .film").click()  # what was said in that recording
+    page.locator(".whereto .fromcam").click()  # what was said in that recording
     until(lambda: page.locator("#rows .row").count() >= 1 and "seg-0304.mkv" in page.locator(".list").inner_text() and "radio page" in page.locator("#rows").inner_text(), "the list of that recording")
 
 
