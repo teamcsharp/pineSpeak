@@ -262,7 +262,16 @@ class Whisper:
             return text  # never lose words over this check
         return text if not again.strip() or phantom.ending(again) is not None else text[:at]
 
-    async def _transcribe(self,path,on_transcribing):
+    async def check(self,path,result,seconds):
+        """The same second look at words that a computer's own transcriber wrote."""
+        if not sense.doubtful(str(result.get("text") or ""),float(seconds or 0)):
+            return result
+        try:
+            return await self._sensible(result,await self._wav(path))
+        except Exception:
+            return result
+
+    async def _wav(self,path):
         from .media import get_cached_wav, _pcm_to_wav_bytes
         wav_bytes=get_cached_wav(path)
         if wav_bytes is None:
@@ -280,6 +289,10 @@ class Whisper:
             if proc.returncode or not pcm:
                 raise RuntimeError("Audio preprocessing failed: "+err.decode(errors="replace")[-400:])
             wav_bytes=_pcm_to_wav_bytes(pcm)
+        return wav_bytes
+
+    async def _transcribe(self,path,on_transcribing):
+        wav_bytes=await self._wav(path)
         on_transcribing()
         response=await self.client.post("/inference",files={"file":("audio.wav",wav_bytes,"audio/wav")},
             data=self._whisper_data())

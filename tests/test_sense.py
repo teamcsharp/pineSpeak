@@ -87,3 +87,18 @@ def test_noise_has_its_own_place_until_somebody_cares(tmp_path, change):
         ids = lambda **k: {i["id"][-1]: i["failed"] for i in archive.listing(db, **k)["items"]}
         assert ids() == ({"c": None} if not change else {"a": "repeat", "b": "noise", "c": None})
         assert ids(view="failed") == ({"a": "repeat", "b": "noise"} if not change else {})
+
+
+def test_what_a_computer_transcribed_gets_the_same_second_look(monkeypatch, tmp_path):
+    whisper, sounds = Whisper(SimpleNamespace(whisper_url="http://127.0.0.1:1", language="en")), []
+
+    async def fetched(path):
+        sounds.append(path)
+        return wav(130)
+
+    async def post(path, files, data, timeout=None):
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"segments": [{"text": "*thunder*", "avg_logprob": -.3}]})
+    whisper._wav, whisper.client = fetched, SimpleNamespace(post=post)
+    good, bad = {"text": TALK, "model": "pc"}, {"text": "I love this video, dude.", "model": "pc"}
+    assert asyncio.run(whisper.check("a", good, 20)) is good and not sounds
+    assert asyncio.run(whisper.check("a", bad, 130)) == {**bad, "noise": True} and sounds == ["a"]

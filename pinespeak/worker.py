@@ -801,6 +801,8 @@ class Worker:
                     finally:
                         if local_entry is not None:
                             self.local_asr.release(job["id"])
+                    if local_entry is not None and provider_result is local_entry["result"]:
+                        provider_result=await self.whisper.check(path,provider_result,duration)
                     if await asyncio.to_thread(digest_file,path)!=row["digest"]:
                         raise ValueError("Recording changed during transcription")
                     final_text=self.store.apply_saved_vocabulary(words_only(provider_result["text"]))
