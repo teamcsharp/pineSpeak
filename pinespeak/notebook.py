@@ -415,6 +415,13 @@ class VoiceCommand(BaseModel):
     enabled: bool = True
 
 
+class RunTool(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: str = Field(min_length=1, max_length=40)
+    tool: str = Field(min_length=1, max_length=120)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
 class RunCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=4000)
@@ -440,6 +447,7 @@ class Correction(BaseModel):
     page: str | None = Field(default=None, pattern=archive.ID)
     product: str | None = Field(default=None, max_length=40)
     meaning: str = Field(default="", max_length=80)
+    person: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class Dictating(BaseModel):
@@ -1590,7 +1598,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         if not req.everywhere and not req.page:
             raise HTTPException(422, "Choose a page first")
         try:
-            return {"changed": spoken.correct(store, req.wrong, req.right, req.everywhere, req.page, req.product, req.meaning, client["name"])}
+            return {"changed": spoken.correct(store, req.wrong, req.right, req.everywhere, req.page, req.product, req.meaning, client["name"], req.person)}
         except ValueError as exc:
             raise HTTPException(422, str(exc))
 
@@ -1873,6 +1881,22 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     def command_targets(client=read):
         """Configured command targets and supported radio voice command kinds."""
         return {"targets": center.describe(), "radio_kinds": list(commands.RADIO_KINDS)}
+
+    @app.get(base + "/commands/directory")
+    async def command_directory(fresh: bool = False, client=read):
+        """Every command of every connected MCP server, and the words that run them."""
+        if fresh:
+            await center.refresh()
+        return await asyncio.to_thread(center.directory)
+
+    @app.post(base + "/commands/tools/run")
+    async def tool_run(req: RunTool, client=write):
+        try:
+            return center.run_tool(req.target, req.tool, req.arguments)
+        except KeyError:
+            raise HTTPException(404, "That system is not connected")
+        except commands.CommandError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.post(base + "/commands/run")
     async def command_run(req: RunCommand, client=write):

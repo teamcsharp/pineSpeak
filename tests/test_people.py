@@ -108,3 +108,28 @@ def test_the_bubble_is_told_once_who_it_is_and_again_when_the_picture_is_there(m
     assert told[-1] == ("voice.person", {"name": ""})
     me.win32 = None
     me._meet()  # says nothing, and breaks nothing
+
+
+def test_a_word_can_stand_for_a_person(config):  # noqa: F811
+    """"Proxy" is Kim: written right, tagged with them, and found together with what was said to them."""
+    app = create_app(config, start_worker=False)
+    store = app.state.store
+    with TestClient(app) as client:
+        now, write = time.time(), auth("write-test-token")
+        for n, text in enumerate(("Tell proxy about the new build", "Nothing about anybody", "This is for them")):
+            store.save_capture(f"nabu_p{n}", "nabu", [(f"nabu_p{n}", text)], complete=True, started_at=now - n)
+        with store.connection() as db:
+            db.execute("UPDATE prompts SET source='nabu'")
+        got = client.post(BASE + "/words", headers=write, json={"wrong": "proxy", "right": "Proxe", "product": "pinebox", "meaning": "a friend from Discord", "person": "proxe"})
+        assert got.status_code == 200 and got.json()["changed"] >= 1, got.text
+        rule = client.get(BASE + "/words", headers=write).json()["items"][0]
+        assert rule["person"] == "proxe" and rule["product"] is None
+        for ask in ({"project": "*person:proxe"}, {"q": 'person:"Proxe"'}):
+            items = client.get(BASE + "/pages", headers=write, params=ask).json()["items"]
+            assert [(i["text"], i["people"]) for i in items] == [("Tell Proxe about the new build", ["proxe"])]
+        assert client.get(BASE + "/kinds", headers=write).json()["people"] == [{"name": "proxe", "count": 1}]
+        assert archive.meanings("ask Proxe") == ["Proxe: a person, a friend from Discord"]
+        store.save_capture("nabu_p9", "nabu", [("nabu_p9", "proxy said yes")], complete=True, started_at=now)
+        assert client.get(BASE + "/pages", headers=write, params={"project": "*person:proxe"}).json()["total"] == 2
+        client.post(BASE + "/words/forget", headers=write, json={"wrong": "proxy"})
+        assert client.get(BASE + "/pages", headers=write, params={"project": "*person:proxe"}).json()["total"] == 0

@@ -12,6 +12,13 @@ from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 GBOX_KEY = Path("/home/ehm_eckx/gBox/system/gbox-data/api_token")
+# Other MCP servers on Spark, connected when they are there: {file that shows it: target}.
+MORE = {
+    "/home/ehm_eckx/pinevoice-stack/spark-agent/data/pinecam_feed_key": {"id": "pinecam", "name": "PineCam", "kind": "mcp", "url": "http://127.0.0.1:8100/mcp",
+        "token_file": "/home/ehm_eckx/pinevoice-stack/spark-agent/data/pinecam_feed_key", "timeout": 60},
+    "/home/ehm_eckx/mcp/dgx-tools/server.py": {"id": "spark", "name": "Spark", "kind": "mcp", "timeout": 120,
+        "command": ["/home/ehm_eckx/mcp/dgx-tools/.venv/bin/python", "/home/ehm_eckx/mcp/dgx-tools/server.py"]},
+}
 
 
 def pinebox_key(container="spark-agent"):
@@ -30,7 +37,7 @@ def private(path, text):
     draft.replace(path)
 
 
-def write(runtime, key, gbox_key):
+def write(runtime, key, gbox_key, more={}):
     """Set both targets, keeping any others already in the file."""
     file = runtime / "targets.json"
     kept = json.loads(file.read_text(encoding="utf-8"))["targets"] if file.exists() else []
@@ -39,7 +46,8 @@ def write(runtime, key, gbox_key):
              "lifeboat_url": "http://127.0.0.1:8099", "token_file": str(runtime / "pinebox.key")},
             {"id": "gbox", "name": "gBox", "kind": "mcp", "url": "http://127.0.0.1:8766/mcp", "token_file": str(gbox_key),
              "tool": "ask_gbox", "arguments": {"text": "{all}"}, "timeout": 600}]
-    targets = ours + [t for t in kept if t["id"] not in {"pinebox", "gbox"}]
+    ours += [t for shows, t in more.items() if Path(shows).is_file()]
+    targets = ours + [t for t in kept if t["id"] not in {o["id"] for o in ours}]
     private(file, json.dumps({"targets": targets}, indent=2) + "\n")
     return [t["id"] for t in targets]
 
@@ -48,4 +56,4 @@ if __name__ == "__main__":
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     if not os.access(GBOX_KEY, os.R_OK):
         raise SystemExit(f"Cannot read the gBox key at {GBOX_KEY}")
-    print("Connected: " + ", ".join(write(RUNTIME, pinebox_key(), GBOX_KEY)))
+    print("Connected: " + ", ".join(write(RUNTIME, pinebox_key(), GBOX_KEY, MORE)))

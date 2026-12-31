@@ -14,7 +14,7 @@ HEARD = {
     "PinePip": r"pine[ -]?pip", "PineLink": r"pine[ -]?link", "PineNet": r"pine[ -]?net", "PineVoice": r"pine[ -]?voice",
     "DocBox": r"doc?k?[ -]?box", "nSolve": r"n[ -]?solve", "gBox": r"g[ -]?box", "fBox": r"f[ -]?box", "vSnip": r"v[ -]?snip",
     "stageFright": r"stage[ -]?(?:fright|fried)", "vidBox": r"vid[ -]?box|vid[ai]vox",
-    "bTok": r"b[ -]?(?:tok|toc|tock|talk)|bee[ -]?to(?:k|ck)|box[ -]?tok", "Tailscale": r"tail[ -]?scale",
+    "bTok": r"b[ -]?(?:tok|toc|tock|talk)|bee[ -]?to(?:k|ck)|box[ -]?tok", "AYN Thor": r"(?:ayn|ion|iron|ian|ein)[ -]?thor", "Tailscale": r"tail[ -]?scale",
     # Apart, these are ordinary words as well.
     "PowerSave": r"power-?save", "PowerLink": r"power-?link", "PowerBackup": r"power-?backup",
 }
@@ -38,7 +38,7 @@ def _finder(names):
 
 def _spelled(rules):
     """(what finds the names, what a find becomes)."""
-    names, taught = tuple(known()), {_letters(r["right"]): r["right"] for r in rules}
+    names, taught = tuple(known()), {_letters(r["right"]): r["right"] for r in reversed(list(rules))}  # the newest goes first
     return _finder(names), lambda m: taught.get(_letters(names[int(m.lastgroup[1:])]), names[int(m.lastgroup[1:])])
 
 

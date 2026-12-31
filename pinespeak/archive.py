@@ -66,7 +66,8 @@ _IDEA = re.compile(r"\bideas?\b", re.I)
 _NOT_IDEA = re.compile(r"\b(?:no|any|(?:have|has|had|having)n'?t an|not have an)\s+ideas?\b", re.I)
 
 
-_known = []  # words people explained: {word, product, meaning}
+_known = []  # words people explained: {word, product, meaning, person}
+_people = []  # (name, what finds it) for the words that are somebody
 _own = []  # products made from tags, kept in step with prompt_products
 
 
@@ -92,11 +93,11 @@ def known_words(db):
     return json.loads(row["value"])["items"] if row else []
 
 
-def know_word(db, word, product, meaning, now):
+def know_word(db, word, product, meaning, now, person=None):
     """Keep what a word stands for, or forget it when neither is given, and mark every page again."""
     items = [k for k in known_words(db) if k["word"].lower() != word.lower()]
-    if product or meaning:
-        items.insert(0, {"word": word, "product": product or None, "meaning": meaning})
+    if product or meaning or person:
+        items.insert(0, {"word": word, "product": None if person else product or None, "meaning": meaning, **({"person": person} if person else {})})
     db.execute("INSERT INTO library_metadata(key,value) VALUES('known_words',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (json.dumps({"at": now, "items": items[:200]}),))
     load_products(db)
@@ -105,12 +106,19 @@ def know_word(db, word, product, meaning, now):
 
 def meanings(text):
     """What the words in this text mean, for the model that writes titles."""
-    return [k["word"] + ": " + k["meaning"] for k in _known if k["meaning"] and k["word"].lower() in text.lower()]
+    return [k["word"] + ": " + ("a person" + (", " if k["meaning"] else "") if k.get("person") else "") + k["meaning"]
+            for k in _known if (k["meaning"] or k.get("person")) and k["word"].lower() in text.lower()]
+
+
+def people_in(text):
+    """The people these words name, as Discord and the others call them."""
+    return list(dict.fromkeys(name for name, find in _people if find.search(text or "")))
 
 
 def load_products(db):
-    global _own, _known
+    global _own, _known, _people
     _known = known_words(db)
+    _people = [(k["person"], _matcher(words(k["word"]))) for k in _known if k.get("person")]
     _own = [{"id": r["id"], "name": r["name"], "pattern": words(r["name"]), "own": True, "source": r["source"], "crop": json.loads(r["crop"]),
              "icon": "data:image/webp;base64," + base64.b64encode(r["icon"]).decode(), "match": _matcher(words(r["name"]))}
             for r in db.execute("SELECT * FROM prompt_products WHERE removed_at IS NULL ORDER BY name COLLATE NOCASE")]
@@ -323,6 +331,7 @@ def spoken_for(went):
 def _ready(db):
     failed.use(db)
     db.create_function("went", 7, _went)
+    db.create_function("names_person", 2, lambda text, name: any(p.casefold() == name for p in people_in(text)))
 
 
 AWAY = "*away"  # in place of a product: what the pendant heard while no computer took it
@@ -357,6 +366,9 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
         part, name = m[1].lower(), re.sub(r"\\(.)", r"\1", m[2]).strip()
         clause = went(part) + "=?"
         args.append(name.casefold())
+        if part == "person":  # said to them, or about them
+            clause = "(" + clause + " OR names_person(text,?))"
+            args.append(name.casefold())
         if part == "project":  # and what was said about it elsewhere
             for pid in [p["id"] for p in projects() if name and p["id"] == product_id(name)]:
                 clause = ("(" + clause + " OR EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?) OR (projects_set=0 AND "
@@ -376,8 +388,8 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
             clauses.append("prompts.source IN (" + ",".join("?" * len(names)) + ")")
             args += names
         else:
-            clauses.append(went(part) + "=?")
-            args.append(name.casefold())
+            clauses.append(f"({went(part)}=? OR names_person(text,?))" if part == "person" else went(part) + "=?")
+            args += [name.casefold()] * (1 + (part == "person"))
     elif project:
         clauses.append("(EXISTS(SELECT 1 FROM json_each(prompts.projects) WHERE value=?) OR (projects_set=0 AND "
                        f"EXISTS(SELECT 1 FROM json_each(coalesce({went('product')},'[]')) WHERE value=?)))")
@@ -465,7 +477,7 @@ def where(item):
     window, app = (item["app"] or "").strip(), app_name(item["app"])
     pc = (item["pc"] or "").rsplit("@", 1)[-1].strip() or None
     if "source" in item.keys() and item["source"] == "stagefright":
-        return {"app": "vidBox", "project": None, "tab": ("video" in item.keys() and item["video"]) or "stageFright", "pc": pc, "how": "said"}
+        return {"app": "vidBox", "project": None, "tab": ("video" in item.keys() and item["video"]) or "StageFright", "pc": pc, "how": "said"}
     if not app and not pc:
         if item["source"] == "clip":  # the pendant alone: no computer took these words
             if time.time() - item["logged_at"] < 20:
@@ -509,6 +521,7 @@ def _view(row):
     return {"id": item["id"], "source": item["source"], "title": item["title"] or (reminders.titled(item["auto_title"] or title) if item["reminder"] else item["auto_title"] or title), "steps": steps, "own_title": item["title"],
             "text": item["text"], "page": item["page"], "ink": json.loads(item["ink"]) if item["ink"] else None, "original": item["original"], "spoken_at": item["spoken_at"],
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
+            "people": [n for n in people_in(item["text"]) if n.casefold() != ((went or {}).get("person") or "").casefold()],
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
             "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]), "added": json.loads(item["added"]), "touched": item["touched_at"], "conflicts": item["conflicts"], "proposals": item["proposals"],
@@ -549,11 +562,12 @@ def kinds(db):
         if name:
             into.setdefault(name.casefold(), [name, 0])[1] += 1
 
-    for row in db.execute(f"SELECT projects,projects_set,prompts.source,prompts.logged_at,prompts.board,{_PC} AS pc,{_APP} AS app,{_HOW} AS delivered" + sql, args):
+    for row in db.execute(f"SELECT text,projects,projects_set,prompts.source,prompts.logged_at,prompts.board,{_PC} AS pc,{_APP} AS app,{_HOW} AS delivered" + sql, args):
         went = where(row) or {}
         count(programs, went.get("app") or app_name(row["app"]))
         count(pcs, went.get("pc"))
-        count(people, went.get("person"))
+        for name in {n.casefold(): n for n in [*people_in(row["text"]), went.get("person")] if n}.values():
+            count(people, name)
         count(sources, row["source"])
         about = spoken_for(went)
         if not about:  # a project that is a product is found under the product

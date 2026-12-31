@@ -25,7 +25,7 @@ def listing(store):
     with store.connection() as db:
         rules, known = store._read_vocab(db), {k["word"].lower(): k for k in archive.known_words(db)}
     return [{**rule, "product": known.get(rule["right"].lower(), {}).get("product"),
-             "meaning": known.get(rule["right"].lower(), {}).get("meaning", "")} for rule in rules]
+             "person": known.get(rule["right"].lower(), {}).get("person"), "meaning": known.get(rule["right"].lower(), {}).get("meaning", "")} for rule in rules]
 
 
 def count(store, word):
@@ -42,7 +42,7 @@ def _shown(db):
     return {r["id"]: tuple(r)[1:] for r in db.execute("SELECT id,text,title,auto_title,projects FROM prompts")}
 
 
-def correct(store, wrong, right, everywhere=True, pid=None, product=None, meaning="", actor="user"):
+def correct(store, wrong, right, everywhere=True, pid=None, product=None, meaning="", actor="user", person=None):
     """Correct a word here or everywhere, and from now on. Returns how many pages changed."""
     wrong, right = store._clean_vocab_term(wrong), store._clean_vocab_term(right)
     if not wrong or not right:
@@ -72,7 +72,7 @@ def correct(store, wrong, right, everywhere=True, pid=None, product=None, meanin
             titles = [fix(row[k]) for k in ("title", "auto_title")]
             if titles != [row["title"], row["auto_title"]]:
                 db.execute("UPDATE prompts SET title=?,auto_title=?,updated_at=? WHERE id=?", (*titles, now, row["id"]))
-        archive.know_word(db, right, product, store._clean_vocab_term(meaning)[:80], now)
+        archive.know_word(db, right, product, store._clean_vocab_term(meaning)[:80], now, person)
     with store.connection() as db:
         after = _shown(db)
     return sum(before.get(i) != value for i, value in after.items())

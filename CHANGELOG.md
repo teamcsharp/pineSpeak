@@ -2,6 +2,10 @@
 
 ## December 31, 2026
 
+PineNote has an MCP tab with every command of every connected system: gBox, PineCam and Spark's own tools. Give a command words of your own, also a keyword such as 4926, and saying them to the pendant or Nabu runs it. What you say after them can be its input: "forty-five seconds" arrives as 45.
+
+A corrected word can be a person instead of a product: press the person icon in Correct a Word. It is written as their name from then on, and their picture lists everything said to them or about them.
+
 The names of your products are always written the way the product is, in stageFright's transcriptions and in everything you dictate: "pine box" becomes PineBox, "B-Toc" bTok. The words you corrected by hand count for stageFright as well. A spelling you taught goes first.
 
 VidBox's icon below Removed opens a list of everything said in StageFright's recordings, titled by what each one is about, on every device in the house. The entries stay when the videos and their files are deleted.

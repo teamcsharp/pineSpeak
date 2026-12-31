@@ -7,6 +7,7 @@ recently are acted on. Each thing said runs at most once.
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -26,6 +27,10 @@ CREATE TABLE IF NOT EXISTS command_runs (
  target TEXT NOT NULL, sent TEXT NOT NULL, state TEXT NOT NULL, reply TEXT,
  created_at REAL NOT NULL, updated_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS command_runs_created ON command_runs(created_at DESC);
+CREATE TABLE IF NOT EXISTS mcp_tools (
+ target TEXT NOT NULL, name TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, schema TEXT NOT NULL, place INTEGER NOT NULL,
+ PRIMARY KEY(target,name));
+CREATE TABLE IF NOT EXISTS mcp_targets (target TEXT PRIMARY KEY, seen_at REAL, asked_at REAL NOT NULL, error TEXT);
 """
 HOURS = 3600
 KEEP_TRYING = 24 * HOURS  # both for words that reach Spark late and for systems that are down
@@ -151,7 +156,7 @@ def initialize(db):
 def view(row):
     item = dict(row)
     item["triggers"] = json.loads(item["triggers"])
-    item["arguments"] = json.loads(item["arguments"]) if item["arguments"] else None
+    item["arguments"] = json.loads(item["arguments"]) if item["arguments"] is not None else None
     item["by_name"], item["enabled"] = bool(item["by_name"]), bool(item["enabled"])
     return item
 
@@ -166,7 +171,9 @@ def _after(text, trigger, by_name):
     words = re.findall(r"\w+", trigger)
     if not words:
         return None
-    got = re.match(_CALL + r"[\s,-]*".join(map(re.escape, words)) + r"(?![\w'\u2019])(?P<gap>\W*)", text, re.I)
+    # A keyword such as 4926 is also written "49 26" or "4,926".
+    parts = [r"[\s,.-]*".join(w) if w.isdecimal() else re.escape(w) for w in words]
+    got = re.match(_CALL + r"[\s,-]*".join(parts) + r"(?![\w'\u2019])(?P<gap>\W*)", text, re.I)
     if not got:
         return None
     rest = text[got.end():].strip()
@@ -219,6 +226,65 @@ def fill(value, rest, everything):
     return [fill(v, rest, everything) for v in value] if isinstance(value, list) else value
 
 
+_ONES = {w: n for n, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+_TENS = {w: 10 * n for n, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+
+
+def number_in(text):
+    """The first number said in these words, or None: "the last two minutes" is 2, "forty-five" is 45."""
+    got = re.search(r"-?\d+(?:[.,]\d+)*", text)
+    if got:
+        digits = re.sub(r",(?=\d{3}(?!\d))", "", got[0]).replace(",", ".")
+        try:
+            return float(digits) if "." in digits else int(digits)
+        except ValueError:
+            return None
+    total = None
+    for word in re.findall(r"[a-z]+", text.lower()):
+        if word in _TENS:
+            total = (total or 0) + _TENS[word]
+        elif word in _ONES:
+            total = (total or 0) + _ONES[word]
+        elif word == "hundred" and total:
+            total *= 100
+        elif total is not None and word != "and":
+            break
+    return total
+
+
+def shaped(arguments, schema):
+    """Spoken values as the tool wants them: a number, yes or no, or one of its choices. Raises CommandError when they are not."""
+    out, known = {}, schema.get("properties") or {}
+    for name, value in arguments.items():
+        what = known.get(name) or {}
+        kinds = [k.get("type") for k in what.get("anyOf") or [what]]
+        if isinstance(value, str):
+            value = value.strip()
+            said = value.rstrip(" .!?,")
+            if not value and name not in (schema.get("required") or []):
+                continue
+            choices = [c for k in [what, *(what.get("anyOf") or [])] for c in k.get("enum") or []]
+            if choices:
+                plain = lambda x: re.sub(r"[\W_]", "", str(x)).lower()  # noqa: E731
+                value = next((c for c in choices if plain(c) == plain(said)), None) or next((c for c in choices if re.search(r"(?<!\w)" + re.escape(str(c)) + r"(?!\w)", said, re.I)), None)
+                if value is None:
+                    raise CommandError(f"\u201c{said}\u201d is none of the choices for {name}: " + ", ".join(map(str, choices)))
+            elif "string" not in kinds and ("integer" in kinds or "number" in kinds):
+                value = number_in(said)
+                if value is None:
+                    raise CommandError(f"There is no number for {name} in \u201c{said}\u201d")
+                value = int(value) if "integer" in kinds else value
+            elif "string" not in kinds and "boolean" in kinds:
+                value = not re.search(r"\b(?:no|not|off|false|don'?t|stop|disable)\b", said, re.I)
+            elif "string" not in kinds and "array" in kinds:
+                value = [v.strip() for v in re.split(r",\s*(?:and\s+)?|\s+and\s+", said) if v.strip()]
+        out[name] = value
+    missing = [n for n in schema.get("required") or [] if n not in out or out[n] == ""]
+    if missing:
+        raise CommandError("It also needs: " + ", ".join(missing))
+    return out
+
+
 def save(db, data, cid=None):
     now = time.time()
     triggers = [re.sub(r"\s+", " ", t).strip()[:120] for t in data["triggers"]]
@@ -228,7 +294,7 @@ def save(db, data, cid=None):
         raise ValueError("A command needs a name and at least one starting phrase of three letters or more")
     arguments = data.get("arguments")
     row = {"name": name, "triggers": json.dumps(triggers), "target": data["target"], "template": data.get("template") or "{all}",
-           "tool": data.get("tool") or None, "arguments": json.dumps(arguments) if arguments else None,
+           "tool": data.get("tool") or None, "arguments": json.dumps(arguments) if arguments is not None else None,
            "by_name": int(data.get("by_name", False)), "max_age": data.get("max_age", KEEP_TRYING), "enabled": int(data.get("enabled", True)),
            "updated_at": now}
     if cid is None:
@@ -319,6 +385,8 @@ class CommandCenter:
         item, rest = found
         if not self.ready(item["target"]) or (not rest and item["target"] not in KEPT and "{rest}" in item["template"]):
             return None
+        if item["arguments"] is not None and "{rest}" not in str(item["arguments"]) and "{all}" not in str(item["arguments"]) and len(rest.split()) > 4:
+            return None  # it takes nothing more: this only happens to begin with its words
         if item["station_check"]:
             try:
                 if not await self.station_claims(text, item["station_check"]):
@@ -327,7 +395,7 @@ class CommandCenter:
                 if not _FOR_STATION.search(text):
                     return None
         sent = fill(item["template"], rest, text)
-        if item["arguments"]:
+        if item["arguments"] is not None:
             sent = json.dumps(fill(item["arguments"], rest, text), ensure_ascii=False)
         if item["target"] == "djs" and song_in(sent) is None:
             if _CONTROL.match(sent):  # "skip this song" is for the station itself
@@ -628,7 +696,7 @@ class CommandCenter:
         tool = (item or {}).get("tool") or target.get("tool")
         if not tool:
             raise CommandError("Choose which tool this command uses")
-        arguments = json.loads(sent) if (item or {}).get("arguments") else fill(target.get("arguments") or {"text": "{all}"}, sent, sent)
+        arguments = shaped(json.loads(sent), self.schema(target_id, tool)) if (item or {}).get("arguments") is not None else fill(target.get("arguments") or {"text": "{all}"}, sent, sent)
         name, sent_it, result = target.get("name", target_id), False, None
         try:
             async with self.mcp(target) as session:
@@ -644,6 +712,9 @@ class CommandCenter:
                 raise (Uncertain(f"{name} stopped answering. It may have worked; run it again if not") if sent_it
                        else NotDelivered(f"{name} is not answering")) from exc
         words = "\n".join(c.text for c in result.content if getattr(c, "text", None))
+        key = self._headers(target).get("Authorization", "").removeprefix("Bearer ")
+        if key:  # some tools answer with addresses that hold it
+            words = words.replace(key, "\u2022\u2022\u2022")
         if result.isError:
             raise CommandError(words or "The tool reported an error")
         try:
@@ -806,6 +877,15 @@ class CommandCenter:
         @asynccontextmanager
         async def session():
             wait = float(target.get("timeout", 600))
+            if target.get("command"):  # a server that is started for the call
+                from mcp import StdioServerParameters
+                from mcp.client.stdio import stdio_client
+                start = StdioServerParameters(command=target["command"][0], args=target["command"][1:])
+                with open(os.devnull, "w") as quiet:
+                    async with stdio_client(start, errlog=quiet) as (read, write), ClientSession(read, write, read_timeout_seconds=timedelta(seconds=wait)) as client:
+                        await client.initialize()
+                        yield client
+                return
             async with streamablehttp_client(target["url"], headers=self._headers(target), timeout=15, sse_read_timeout=wait) as (read, write, _):
                 async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=wait)) as client:
                     await client.initialize()
@@ -819,6 +899,77 @@ class CommandCenter:
         async with self.mcp({**target, "timeout": 20}) as session:
             return [{"name": t.name, "description": (t.description or "")[:300], "arguments": list((t.inputSchema.get("properties") or {}))}
                     for t in (await session.list_tools()).tools]
+
+    # --- the directory: every command of every connected system, kept for when one of them is down
+    def schema(self, target_id, tool):
+        with self.store.connection() as db:
+            row = db.execute("SELECT schema FROM mcp_tools WHERE target=? AND name=?", (target_id, tool)).fetchone()
+        return json.loads(row["schema"]) if row else {}
+
+    async def refresh(self):
+        """Ask every system for its commands. One that does not answer keeps those it had."""
+        async def ask(target):
+            now, error, tools = time.time(), None, None
+            try:
+                async with asyncio.timeout(25):
+                    async with self.mcp({**target, "timeout": 20}) as session:
+                        tools = (await session.list_tools()).tools
+            except CommandError as exc:
+                error = str(exc)
+            except Exception as exc:
+                if tools is None:
+                    log.warning("mcp_list_failed target=%s error=%s", target["id"], type(exc).__name__)
+                    error = f"It refused the key (HTTP {_status(exc)})" if _status(exc) in (401, 403) else "It does not answer"
+            with self.store.connection() as db:
+                if tools is not None:
+                    db.execute("DELETE FROM mcp_tools WHERE target=?", (target["id"],))
+                    db.executemany("INSERT OR REPLACE INTO mcp_tools VALUES(?,?,?,?,?,?)", [
+                        (target["id"], t.name, t.title or "", t.description or "", json.dumps(t.inputSchema or {}), n) for n, t in enumerate(tools)])
+                db.execute("INSERT INTO mcp_targets VALUES(?,?,?,?) ON CONFLICT(target) DO UPDATE SET seen_at=coalesce(excluded.seen_at,seen_at),asked_at=excluded.asked_at,error=excluded.error",
+                           (target["id"], now if tools is not None else None, now, error))
+        await asyncio.gather(*(ask(t) for t in self.targets().values() if t.get("kind") == "mcp"))
+
+    def directory(self):
+        def field(name, what, needed):
+            parts = [what, *(what.get("anyOf") or [])]
+            return {"name": name, "type": next((p["type"] for p in parts if isinstance(p.get("type"), str) and p["type"] != "null"), "string"),
+                    "choices": next((p["enum"] for p in parts if p.get("enum")), None), "about": what.get("description") or "", "needed": name in needed, "default": what.get("default")}
+        with self.store.connection() as db:
+            seen = {r["target"]: dict(r) for r in db.execute("SELECT * FROM mcp_targets")}
+            rows = db.execute("SELECT * FROM mcp_tools ORDER BY target,place").fetchall()
+            mine = [c for c in listing(db) if c["tool"]]
+        known, tools = {i: t for i, t in self.targets().items() if t.get("kind") == "mcp"}, []
+        for r in rows:
+            if r["target"] in known:
+                schema = json.loads(r["schema"])
+                tools.append({"target": r["target"], "name": r["name"], "title": r["title"], "about": r["description"],
+                              "fields": [field(n, w if isinstance(w, dict) else {}, schema.get("required") or []) for n, w in (schema.get("properties") or {}).items()]})
+        return {"targets": [{"id": i, "name": t.get("name", i), "seen_at": seen.get(i, {}).get("seen_at"), "asked_at": seen.get(i, {}).get("asked_at"),
+                             "error": seen.get(i, {}).get("error")} for i, t in known.items()], "tools": tools, "commands": mine}
+
+    def run_tool(self, target_id, tool, arguments):
+        """Run one command of the directory now. Returns the run; its answer comes later."""
+        target = self.targets().get(target_id)
+        if not target or target.get("kind") != "mcp":
+            raise KeyError(target_id)
+        shaped(arguments, self.schema(target_id, tool))
+        now, key = time.time(), uuid.uuid4().hex
+        run = {"id": key, "prompt_id": "tool:" + key, "command_id": "", "command_name": f"{target.get('name', target_id)}: {tool}", "target": target_id,
+               "sent": json.dumps(arguments, ensure_ascii=False), "state": "running", "reply": None, "created_at": now, "updated_at": now}
+        with self.store.connection() as db:
+            db.execute("INSERT INTO command_runs(" + ",".join(run) + ") VALUES(" + ",".join("?" * len(run)) + ")", list(run.values()))
+
+        async def go():
+            try:
+                self._set(run, "done", str(await self.send(target_id, run["sent"], {"tool": tool, "arguments": arguments}) or "Done")[:4000])
+            except CommandError as exc:
+                self._set(run, "failed", str(exc)[:500])
+            except Exception as exc:
+                self._set(run, "failed", "No usable answer (" + type(exc).__name__ + ")")
+        task = asyncio.create_task(go())
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return run
 
     def runs(self, limit=100):
         with self.store.connection() as db:

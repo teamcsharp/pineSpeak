@@ -481,7 +481,7 @@ def words_and_devices(page, app):
     box = page.locator("#dialog")
     until(lambda: "2 pages" in box.inner_text(), "counted")
     box.locator("input").nth(1).fill("Tailscale")
-    assert box.locator("select").input_value() == "tailscale"
+    assert box.locator("select").first.input_value() == "tailscale"
     box.locator("input").nth(2).fill("Private network that links my computers")
     if SHOTS:
         page.screenshot(path=SHOTS[0].replace(".png", "-correct.png"))
@@ -2602,6 +2602,19 @@ def people(page, app, shots):
         page.screenshot(path=shots[0].replace(".png", "-icons.png"))
     tile.click()
     until(lambda: page.locator("#rows .row").count() == 1 and page.locator("#productBy img.person").count() == 1, "only what was said to them")
+    # A word that is no product but this person: the button beside the title, their picture, and everything with them.
+    app.state.store.save_capture("nabu_kim", "nabu", [("s", "Ask Kimly about the red lamp")], started_at=time.time() - 30)
+    page.evaluate("correctWord('Kimly', null)")
+    box = page.locator("#dialog")
+    box.locator("input").nth(1).fill("Kim Lee-Montgomery")
+    box.locator("#isPerson").click()
+    until(lambda: box.locator('select[aria-label="Person"]').input_value() == "Kim Lee-Montgomery" and box.locator(".pickLogo img.person").count() == 1, "the person of that name")
+    assert box.locator(".pickLogo").locator("xpath=..").locator("span").first.inner_text() == "Person" and box.locator("select").first.is_hidden()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-teach.png"))
+    box.locator("button.primary").click()
+    until(lambda: not page.evaluate("$('dialog').open"), "saved")
+    until(lambda: page.locator("#rows .row").count() == 2 and page.locator("#rows .row", has_text="Ask Kim Lee-Montgomery").locator("img.person").count() == 1, "what names them is among theirs")
 
 
 def own_words(page, app, shots):
@@ -3444,6 +3457,56 @@ def other_devices(browser, playwright, app, port, shots, problems):
     assert pc.locator("#net").get_attribute("aria-pressed") == "false"
 
 
+def mcp(browser, playwright, port, shots, problems):
+    """The MCP tab: every command of the connected systems, and giving one words of your own. Uses tests/lab_mcp.py."""
+    page = browser.new_page(viewport={"width": 1400, "height": 860})
+    page.set_default_timeout(15000)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(f"http://127.0.0.1:{port}/notebook")
+    page.fill("#token", "t" * 20)
+    page.click("#connect button")
+    page.locator("#rows .row").first.wait_for()
+    page.locator("#tabs .tab", has_text="MCP").click()
+    rows = page.locator("#mcp .cmd")
+    until(lambda: rows.count() == 3, "the commands of the lab")
+    assert "Gone: It does not answer" in page.locator("#mcp").inner_text()
+    row = page.locator('#mcp .cmd[data-tool="lab/launch_game"]')
+    page.fill("#mcp input[type=search]", "launch full")
+    until(lambda: rows.count() == 1, "the search")
+    row.locator("button", has_text="Give it words").click()
+    page.fill("#mcp form textarea", "4926\nlaunch the game")
+    page.select_option("#mcp form select >> nth=1", "fixed")
+    page.locator("#mcp form select").nth(2).select_option("true")
+    page.wait_for_timeout(300)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-form.png"))
+    page.fill('#mcp form input[aria-label="What you would say after it"]', "Metal Gear")
+    page.locator("#mcp form button", has_text="Run it now").click()
+    until(lambda: "Launched Metal Gear without sound" in row.inner_text(), "the answer")
+    page.locator("#mcp form button", has_text="Save").click()
+    until(lambda: "4926" in row.locator(".mine").inner_text(), "the words beside the command")
+    page.fill("#mcp input[type=search]", "")
+    page.locator("#mcp .chip", has_text="With your words").click()
+    until(lambda: rows.count() == 1, "only those with words")
+    page.locator("#mcp .chip", has_text="All").click()
+    until(lambda: rows.count() == 3, "all again")
+    row.locator(".mine button").click()
+    assert page.input_value("#mcp form textarea") == "4926\nlaunch the game" and page.locator("#mcp form select").nth(2).input_value() == "true"
+    row.locator("button", has_text="Close").click()
+    page.wait_for_timeout(300)
+    if shots:
+        page.screenshot(path=shots[0])
+    page.locator("#rows .row").first.click()
+    until(lambda: page.locator("#mcp").is_hidden() and not page.evaluate("document.querySelector('#page').inert"), "an entry closes the tab")
+    page.set_viewport_size({"width": 420, "height": 860})
+    page.locator("#tabs .tab", has_text="MCP").click()
+    until(lambda: rows.count() == 3, "narrow")
+    page.wait_for_timeout(400)
+    assert page.evaluate("document.querySelector('#mcp').scrollWidth <= document.querySelector('#mcp').clientWidth + 1"), "too wide"
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-narrow.png"))
+
+
 def stagefright(browser, playwright, port, shots, problems):
     """The list of what was said in StageFright's recordings, behind VidBox's icon: on a computer and on a phone."""
     how = {k: v for k, v in playwright.devices["iPhone 13"].items() if k != "default_browser_type"}
@@ -3464,12 +3527,12 @@ def stagefright(browser, playwright, port, shots, problems):
         if name == "phone":
             page.locator("#dock button").last.tap()
             page.wait_for_timeout(500)
-        button = page.locator("#views button", has_text="stageFright")
+        button = page.locator("#views button", has_text="StageFright")
         if name == "desk":
             order = page.evaluate("[...document.querySelectorAll('#views button')].map(b => b.innerText.split('\\n')[0].trim())")
-            assert order.index("stageFright") == order.index("Removed") + 1, order
+            assert order.index("StageFright") == order.index("Removed") + 1, order
         button.click()
-        until(lambda: page.locator("#listTitle").inner_text() == "stageFright", "stageFright's list")
+        until(lambda: page.locator("#listTitle").inner_text() == "StageFright", "StageFright's list")
         until(lambda: "radio page" in page.locator("#rows").inner_text(), "its entries")
         page.wait_for_timeout(700)
         if shots:
@@ -4189,6 +4252,9 @@ def main():
         roots = [root / n for n in ("data", "audio", "legacy")]
         for r in roots:
             r.mkdir()
+        if "--mcp" in sys.argv:
+            (root / "targets.json").write_text(json.dumps({"targets": [{"id": "lab", "name": "Lab", "kind": "mcp", "command": [sys.executable, str(Path(__file__).parents[1] / "tests/lab_mcp.py")]},
+                {"id": "gone", "name": "Gone", "kind": "mcp", "url": "http://127.0.0.1:9/mcp"}]}))
         (root / "clients.json").write_text(json.dumps({"me": {"token": "t" * 20, "scopes": ["read", "write", "device"]}}))
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -4254,13 +4320,13 @@ def main():
                 server.should_exit = True
                 thread.join(10)
                 return
-            if "--stagefright" in sys.argv:
-                stagefright(browser, p, port, shots, problems)
+            if "--stagefright" in sys.argv or "--mcp" in sys.argv:
+                (mcp if "--mcp" in sys.argv else stagefright)(browser, p, port, shots, problems)
                 browser.close()
                 server.should_exit = True
                 thread.join(10)
                 assert not problems, problems
-                print("notebook stagefright passed")
+                print("notebook mcp passed" if "--mcp" in sys.argv else "notebook stagefright passed")
                 return
             if "--pocket" in sys.argv or "--card" in sys.argv:
                 card(browser, port, shots, problems) if "--card" in sys.argv else pocket(browser, p, port, shots, problems)
