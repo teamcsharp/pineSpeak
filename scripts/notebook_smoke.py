@@ -2938,11 +2938,13 @@ def anxiety_sound(browser, port, shots, problems):
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-list.png"))
     over = page.locator("select[aria-label='When the recording stops']")
-    assert over.locator("option").all_inner_texts() == ["Drumroll", "Two drum hits", "Buzzer", "Bell", "Nothing", "Think Music with a 30 second timer"] and over.input_value() == "roll"
+    assert over.locator("option").all_inner_texts() == ["Drumroll", "Two drum hits", "Buzzer", "Bell", "Nothing", "Think Music with a 30 second timer"] and over.input_value() == "none"
+    done = page.locator("select[aria-label='As your words are typed']")
+    assert done.input_value() == "roll"
     page.locator("[aria-label='Length of the drumroll']").evaluate("n => { n.value = 2.5; n.dispatchEvent(new Event('input')); n.dispatchEvent(new Event('change')); }")
     until(lambda: (page.wait_for_timeout(50), real.settings["long"] == 2.5)[1], "a longer drumroll")
-    over.select_option("bell")
-    until(lambda: (page.wait_for_timeout(50), real.settings["over"] == "bell" and not page.locator("[aria-label='Length of the drumroll']").is_visible())[1], "a bell")
+    done.select_option("bell")
+    until(lambda: (page.wait_for_timeout(50), real.settings["done"] == "bell" and not page.locator("[aria-label='Length of the drumroll']").is_visible())[1], "a bell")
     begins = page.locator("select[aria-label='Where the music begins']")
     assert begins.input_value() == "auto" and "5.5 seconds before its end" in page.locator("#dialog").inner_text()
     page.locator(".nerve [title='Choose another part']").click()
@@ -2962,11 +2964,11 @@ def anxiety_sound(browser, port, shots, problems):
     begins.select_option("auto")
     until(lambda: (page.wait_for_timeout(50), real.settings["begin"] == "auto")[1], "timed again")
     page.locator(".nerve [title='Choose another part']").click()
-    page.locator(".cutout select").select_option("over")
+    page.locator(".cutout select").select_option("done")
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-use.png"))
     page.click(".cutout >> text=Use this part")
-    until(lambda: (page.wait_for_timeout(50), real.settings["over"] == kept["id"] == over.input_value())[1], "a part of a video as the recording stops")
+    until(lambda: (page.wait_for_timeout(50), real.settings["done"] == kept["id"] == done.input_value())[1], "a part of a video as the words are typed")
     page.fill(".nerveurl input", "https://example.com/watch?v=09FF5_aM9rY")
     page.click(".nerveurl button")
     until(lambda: "YouTube" in page.locator("#dialog [role=status]").inner_text() or "YouTube" in page.locator("#say").inner_text(), "another address is turned away")

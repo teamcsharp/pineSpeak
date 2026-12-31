@@ -18,7 +18,7 @@ def made(tmp_path, look=lambda: None, room=lambda on: None):
     a.backs, a.fades = backs, fades
     (tmp_path / "a").mkdir(exist_ok=True)
     a.sounds = [{"id": "0" * 12, "name": "x", "url": "", "start": 0, "end": 1, "at": 1}]
-    a.change({"sound": "0" * 12, "volume": .5, "over": "none", "wait": .5})
+    a.change({"sound": "0" * 12, "volume": .5, "over": "none", "done": "none", "wait": .5})
     return a, cues
 
 
@@ -56,12 +56,30 @@ def test_a_drumroll_as_the_recording_stops_and_the_music_goes_on(tmp_path):
     cues.clear(); a.fresh(); a.change({"done": "bell"})
     run(a, ("listening", 2, {}), ("pause", 1, {}), ("transcribing", 1, OUT), ("done", .1, OUT))
     assert cues == [("play", .5), ("switch", .9, .5), ("over", .9)]
-    cues.clear(); a.fresh()
+    cues.clear(); a.fresh(); a.change({"done": "none"})
     run(a, ("listening", 2, {}), ("pause", 1, {}), ("done", .1, OUT))  # written down at once
-    assert cues == [("play", .5), ("switch", .9, 0), ("stop", .5)]
+    assert cues == [("play", .5), ("switch", .9, 0), ("end", .5)]
     cues.clear(); a.fresh()
     run(a, ("listening", 2, {}), ("pause", 1, {}), ("transcribing", 2, {"ran_out": False}), ("done", .1, {}))
     assert cues == [("play", .5), ("stop", .5)]  # the button: nothing to hear
+
+
+def test_the_drumroll_plays_as_the_words_are_typed_and_not_before(tmp_path):
+    a, cues = made(tmp_path)
+    a.change({"done": "roll", "over_volume": .9})
+    run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", 5, OUT))
+    assert cues == [("play", .5)]  # the recording has stopped: only the music
+    run(a, ("done", .1, OUT))
+    assert cues == [("play", .5), ("over", .9)] and a.over
+    cues.clear(); a.fresh()
+    run(a, ("listening", 2, {}), ("pause", 1, {}), ("done", .1, OUT))  # written down at once
+    assert cues == [("play", .5), ("over", .9)]
+    cues.clear(); a.fresh()
+    run(a, ("listening", 2, {}), ("transcribing", 2, {"ran_out": False}), ("done", .1, {}))
+    assert not cues  # the button
+    a.fresh()
+    run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", 1, OUT), ("failed", .1, OUT))
+    assert cues == [("play", .5), ("stop", .5)]  # no words, no drumroll
 
 
 def test_the_music_begins_so_that_it_ends_with_the_words(tmp_path):
@@ -112,15 +130,19 @@ def test_the_pendant_is_told_of_the_music(tmp_path):
 
 def test_its_choices(tmp_path):
     a, cues = made(tmp_path)
-    assert service.AnxietySound(tmp_path / "b", {"over": "drums"}, None, None).settings["over"] == "roll"  # chosen before there was a drumroll
-    assert service.AnxietySound(tmp_path / "b", {"over": "drums", "over_volume": .8}, None, None).settings["over"] == "drums"
+    assert service.AnxietySound(tmp_path / "b", {"over": "drums"}, None, None).settings["done"] == "roll"  # chosen before there was a drumroll
+    assert service.AnxietySound(tmp_path / "b", {"over": "drums", "over_volume": .8}, None, None).settings["done"] == "drums"
+    kept = lambda saved: (lambda s: (s["over"], s["done"]))(service.AnxietySound(tmp_path / "b", saved, None, None).settings)
+    assert kept({}) == kept({"over": "roll", "done": "none", "over_volume": .8}) == ("none", "roll")  # it moves to where the words are typed
+    assert kept({"over": "roll", "done": "bell", "over_volume": .8}) == ("none", "bell")
+    assert kept({"over": "roll", "done": "none", "over_volume": .8, "at_end": True}) == ("roll", "none")  # chosen since: it stays
     a.change({"over": "0" * 12, "long": 99, "over_volume": -1, "done": "f" * 12})
     assert (a.settings["over"], a.settings["long"], a.settings["over_volume"], a.settings["done"]) == ("0" * 12, 4.0, 0.0, "none")
     assert a.chosen()["clips"] == {"0" * 12: 1}
     a.hear("over")
     assert cues == [("try-over", 0)]
     a.remove("0" * 12)
-    assert a.settings["over"] == "roll" and a.settings["sound"] == ""
+    assert a.settings["over"] == "none" and a.settings["sound"] == ""
     with pytest.raises(ValueError, match="Choose an anxiety sound"):
         a.hear("over")
 

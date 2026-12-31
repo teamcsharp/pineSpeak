@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+The drumroll now plays at the very end, as your words are typed, instead of when the recording stops. The sound you had chosen moved along. **When the recording stops** can still have a sound of its own in the **Anxiety sound** window.
+
 The countdown no longer starts over because of the anxiety sound. The pendant heard the music from the speakers and took it for you. While the music may be playing, only a voice at the pendant's own loudness counts as speech now, so in silence the ring runs down and your words are written. A whisper does not count during that time.
 
 The anxiety sound waits for a real silence, one second, instead of starting in a breath or between two syllables, and it fades in. Both times are yours to set in the **Anxiety sound** window: **Silence before it begins** and **Fades in over**.

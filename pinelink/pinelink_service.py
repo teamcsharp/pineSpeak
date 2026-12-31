@@ -1834,9 +1834,11 @@ class AnxietySound:
     def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None, expect: Any = lambda after: None) -> None:
         self.folder, self.look, self.cue, self.room, self.expect = folder, look, cue, room, expect
         saved = saved if isinstance(saved, dict) else {}
-        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "roll", "over_volume": 0.8, "long": 1.4, "done": "none", "begin": "auto", "back": 6.0, "wait": self.WAIT, "fade": 0.9}
+        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "none", "over_volume": 0.8, "long": 1.4, "done": "roll", "at_end": True, "begin": "auto", "back": 6.0, "wait": self.WAIT, "fade": 0.9}
         if "over_volume" not in saved and saved.get("over") == "drums":  # what it was before there was a drumroll
             saved = {**saved, "over": "roll"}
+        if saved and "at_end" not in saved:  # it marked the end of the recording; now it plays as the words are typed
+            saved = {**saved, "over": "none", "done": saved.get("over", "roll") if saved.get("done", "none") == "none" else saved["done"]}
         try:
             self.sounds = [s for s in json.loads((folder / "sounds.json").read_text("utf-8")) if (folder / f"{s['id']}.mp3").is_file()]
         except (OSError, ValueError, KeyError, TypeError):
@@ -1955,7 +1957,7 @@ class AnxietySound:
         kept = {"id": key, "name": str(asked.get("name") or known["name"]).strip()[:200] or known["name"], "url": known["url"], "start": round(start, 3), "end": round(end, 3), "at": int(time.time() * 1000)}
         self.sounds = [kept if s["id"] == key else s for s in self.sounds] if any(s["id"] == key for s in self.sounds) else [*self.sounds, kept]
         self.draft = None
-        self.settings["over" if asked.get("use") == "over" else "sound"] = key
+        self.settings[asked["use"] if asked.get("use") in ("over", "done") else "sound"] = key
         self._keep()
 
     def remove(self, key: str) -> None:
@@ -1965,7 +1967,7 @@ class AnxietySound:
         self._keep()
         if self.settings["sound"] == key:
             self.settings["sound"] = ""
-        for which, instead in (("over", "roll"), ("done", "none")):
+        for which, instead in (("over", "none"), ("done", "roll")):
             if self.settings[which] == key:
                 self.settings[which] = instead
         for name in (f"{key}.mp3", f"{key}.whole.mp3"):
@@ -2111,8 +2113,12 @@ class AnxietySound:
                 self.over = True
         else:  # the words are there, or never will be
             if step == "done" and pendant.get("ran_out") and not self.switched:
-                self._switch(pendant, False)  # written down before it was seen to have stopped
-            elif step == "done" and self.switched:
+                if self.settings["done"] == "none":
+                    self._switch(pendant, False)  # written down before it was seen to have stopped
+                else:
+                    self.switched = True
+                    self.room(True)
+            if step == "done" and self.switched:
                 if self.settings["done"] != "none":
                     self.playing = False
                     self.cue("over", self.settings["over_volume"])

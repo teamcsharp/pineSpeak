@@ -581,11 +581,11 @@ async function rebuildAll() {
 function anxietyMenu(got) {
   if (!got?.supported) return [];
   const pick = sound => () => void ask('/local/anxiety', {sound}).catch(e => note(e.message));
-  const last = over => () => void ask('/local/anxiety', {over, hear: 'over'}).catch(e => note(e.message));
+  const last = (key, kind) => () => void ask('/local/anxiety', {[key]: kind, ...(kind === 'none' ? {} : {hear: key})}).catch(e => note(e.message));
   return [{type: 'separator'}, {label: 'Anxiety sound', submenu: [{label: 'Off', type: 'radio', checked: !got.settings.sound, click: pick('')},
     ...got.sounds.map(s => ({label: plain(s.name), type: 'radio', checked: s.id === got.settings.sound, click: pick(s.id)})),
-    {type: 'separator'}, {label: 'When the recording stops', enabled: !!got.settings.sound, submenu: [...[['roll', 'Drumroll'], ['drums', 'Two drum hits'], ['buzzer', 'Buzzer'], ['bell', 'Bell'], ['none', 'Nothing']], ...got.sounds.map(s => [s.id, plain(s.name)])]
-      .map(([k, label]) => ({label, type: 'radio', checked: got.settings.over === k, click: last(k)}))},
+    {type: 'separator'}, ...[['over', 'When the recording stops'], ['done', 'As your words are typed']].map(([key, label]) => ({label, enabled: !!got.settings.sound, submenu: [...[['roll', 'Drumroll'], ['drums', 'Two drum hits'], ['buzzer', 'Buzzer'], ['bell', 'Bell'], ['none', 'Nothing']], ...got.sounds.map(s => [s.id, plain(s.name)])]
+      .map(([k, label]) => ({label, type: 'radio', checked: got.settings[key] === k, click: last(key, k)}))})),
     {type: 'separator'}, {label: 'From a YouTube link...', click: () => { const link = clipboard.readText().trim(); openAt({anxiety: /^https?:\/\/\S*youtu\S+$/i.test(link) ? link : ' '}); }}, {label: 'Settings...', click: () => openAt({anxiety: ''})}]}];
 }
 function optionsMenu(mutes, standing, nerves) {
