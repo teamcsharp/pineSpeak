@@ -137,7 +137,7 @@ def learn(store, pid=None):
         asked = []
         for row in rows:
             db.execute("UPDATE prompts SET learned_for=text WHERE id=?", (row["id"],))
-            before = store.apply_vocabulary(own_words(db, row["original"]), rules + learned)
+            before = store.spell(own_words(db, row["original"]), rules + learned)
             for wrong, right in heard_wrong(before, row["text"]):
                 if any(_same(x, wrong, right) for x in state["refused"] + learned):
                     continue

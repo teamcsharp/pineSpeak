@@ -36,9 +36,21 @@ def _finder(names):
     return re.compile(r"(?<![\w./\\@#~-])(?:" + "|".join(parts) + r")(?!\w|[/\\@]|-\w|\.\w)", re.I)
 
 
+def _spelled(rules):
+    """(what finds the names, what a find becomes)."""
+    names, taught = tuple(known()), {_letters(r["right"]): r["right"] for r in rules}
+    return _finder(names), lambda m: taught.get(_letters(names[int(m.lastgroup[1:])]), names[int(m.lastgroup[1:])])
+
+
 def right(text, rules=()):
     """The text with every product's name as it is meant to be."""
     if not isinstance(text, str) or not text:
         return text
-    names, taught = tuple(known()), {_letters(r["right"]): r["right"] for r in rules}
-    return _finder(names).sub(lambda m: taught.get(_letters(names[int(m.lastgroup[1:])]), names[int(m.lastgroup[1:])]), text)
+    find, name = _spelled(rules)
+    return find.sub(name, text)
+
+
+def changes(text, rules=()):
+    """[(as it stands, as it should be)] for the names that are not right."""
+    find, name = _spelled(rules)
+    return [(m[0], name(m)) for m in find.finditer(text or "") if m[0] != name(m)]

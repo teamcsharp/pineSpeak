@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import archive, learning
+from . import archive, learning, names
 
 
 def _term(word):
@@ -88,3 +88,57 @@ def forget(store, wrong):
         with store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             archive.know_word(db, right, None, "", time.time())
+
+
+def spell_all(store, keep=False, actor="names"):
+    """Write the products' names right in every earlier dictation; notes typed by hand and PineShare are left alone.
+
+    Everything known about an entry stays: idea, reminder, project, place, and its words as first heard. Returns
+    {"entries", "pages", "titles", "changes": {(before, after): times}}; without `keep` nothing is written.
+    """
+    entries = pages = titles = 0
+    changes, now = {}, time.time()
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rules = store._read_vocab(db)
+
+        fix = lambda text: names.right(text, rules)
+
+        for row in db.execute("SELECT * FROM prompts WHERE source NOT IN ('note','stagefright') AND board=0").fetchall():
+            pid, (kind, raw) = row["id"], row["id"].split(":", 1)
+            sets, page = {}, row["page"] and in_page(row["page"], fix)
+            for pair in names.changes(row["text"], rules):
+                changes[pair] = changes.get(pair, 0) + 1
+            for name in ("title", "auto_title"):
+                if fix(row[name]) != row[name]:
+                    sets[name] = fix(row[name])
+            titles += bool(sets)
+            if page != row["page"]:
+                pages += 1
+                if keep:
+                    archive.update(db, pid, {"page": page}, actor)
+            elif row["page"] is None and fix(row["text"]) != row["text"]:
+                entries += 1
+                sets.update(text=fix(row["text"]), library_text=fix(row["library_text"]))
+                if row["titled_for"] == row["text"]:  # it has its title already
+                    sets["titled_for"] = sets["text"]
+                if not row["projects_set"]:
+                    sets["projects"] = json.dumps(archive.projects_in(sets["text"], json.loads(row["tags"])))
+                if keep and kind == "capture":
+                    old = db.execute("SELECT text,segments FROM capture_history WHERE id=?", (raw,)).fetchone()
+                    if old:
+                        parts = json.loads(old["segments"] or "{}")
+                        db.execute("UPDATE capture_history SET text=?,segments=? WHERE id=?",
+                                   (fix(old["text"]), json.dumps({k: fix(v) for k, v in parts.items()}), raw))
+                elif keep and kind == "recording":
+                    old = db.execute("SELECT machine_text,edited_text FROM recordings WHERE id=? AND trashed_at IS NULL", (raw,)).fetchone()
+                    heard = old and (old["edited_text"] if old["edited_text"] is not None else old["machine_text"])
+                    if heard and fix(heard) != heard:
+                        db.execute("INSERT INTO revisions(recording_id,machine_text,edited_text,actor,created_at) VALUES(?,?,?,?,?)", (raw, old["machine_text"], old["edited_text"], actor, now))
+                        db.execute("UPDATE recordings SET edited_text=?,version=version+1 WHERE id=?", (fix(heard), raw))
+            if keep and row["learned_for"] is not None and row["learned_for"] == row["text"]:  # these are no corrections by hand
+                db.execute("UPDATE prompts SET learned_for=? WHERE id=?", (fix(row["text"]), pid))
+            if keep and sets:
+                sets["updated_at"] = now
+                db.execute("UPDATE prompts SET " + ",".join(k + "=?" for k in sets) + " WHERE id=?", [*sets.values(), pid])
+    return {"entries": entries, "pages": pages, "titles": titles, "changes": changes}
