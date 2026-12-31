@@ -412,7 +412,7 @@ function chooser(press) {
     {label: 'Voice commands', submenu: spoken.length ? spoken : [{label: 'No voice commands yet', enabled: false}]}];
 }
 const taskName = t => t.do === 'command' ? t.text : TASKS.find(x => x[0] === t.do)?.[1] || '';
-const STANDINS = [['off', 'Off'], ['radio', 'Pine Box DJ'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['chorus', 'Ambient chorus'], ['tinkle', 'Tinkle'], ['chord', 'HiChord'], ['lofi', 'Lo-fi beat'], ['hiphop', 'Hip-hop beat'], ['dubstep', 'Dubstep beat'], ['violin', 'Somber violin'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
+const STANDINS = [['random', 'Random'], ['off', 'Off'], ['radio', 'Pine Box DJ'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['chorus', 'Ambient chorus'], ['tinkle', 'Tinkle'], ['chord', 'HiChord'], ['lofi', 'Lo-fi beat'], ['hiphop', 'Hip-hop beat'], ['dubstep', 'Dubstep beat'], ['violin', 'Somber violin'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
 // An entry of PineNote on the clipboard: its words, or its files.
 async function copyEntry(item) {
   if (item.text?.trim() && !item.files) clipboard.writeText(item.text);

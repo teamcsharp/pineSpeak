@@ -1557,6 +1557,11 @@ def what_others_hear(page, shots):
     page.locator("#dialog .standpicks button", has_text="HiChord").click()
     until(lambda: "HiChord" in page.locator("#dialog .standpick.mods").inner_text(), "the box moves with the choice")
     assert page.locator("#dialog .mod .tune").count() == 0
+    page.locator("#dialog .standpicks button", has_text="Another sound for every").click()
+    until(lambda: page.evaluate("voice.settings.style") == "random" and "Random" in page.locator("#dialog .standpicks [aria-checked=true]").inner_text(), "another sound every time")
+    assert page.locator("#dialog .standpicks b").all_inner_texts()[:2] == ["Random", "Off"]
+    if shots:
+        page.locator("#dialog").screenshot(path=shots[0].replace(".png", "-random.png"))
     # The violin's settings are a window of their own. It plays for as long as that is open, and a slider counts at once.
     page.locator("#dialog .standpicks button", has_text="Somber violin").click()
     page.locator("#dialog .mod .tune").click()

@@ -1582,7 +1582,9 @@ class StandIn:
     PineSpeak's window program passes your microphone on to a virtual one, which Discord listens to, and swaps
     the sound during a recording. This keeps the choices, says when something is recorded, and hands out songs."""
 
-    STYLES = ("off", "radio", "wah", "brr", "robot", "melody", "chorus", "tinkle", "chord", "lofi", "hiphop", "dubstep", "violin", "songs", "file", "silence")
+    MADE = ("radio", "wah", "brr", "robot", "melody", "chorus", "tinkle", "chord", "lofi", "hiphop", "dubstep", "violin")
+    STYLES = ("off", "random", *MADE, "songs", "file", "silence")
+    REST = 6.5  # after a recording its sound still fades; only then is the next one drawn
     # What can be adjusted about a sound, and how it is until somebody does. 1 is the speed it was made for.
     TUNES = {"melody": {"speed": 1.0}, "chorus": {"speed": 1.0}, "tinkle": {"speed": 1.0},
              "lofi": {"speed": 1.0, "drums": 1.0}, "hiphop": {"speed": 1.0, "drums": 1.0}, "dubstep": {"speed": 1.0, "drums": 1.0},
@@ -1604,6 +1606,9 @@ class StandIn:
         self.anxiety: Any = None  # the sound for this computer alone, while a silence runs out: the same page plays it
         self._cue: dict[str, Any] = {"n": 0, "do": "stop"}
         self._last = self._playing = ""
+        self._drawn: tuple[str, str] | None = None  # with Random: the sound for the next recording, and its file
+        self._bag: list[tuple[str, str]] = []  # those that have not had their turn yet
+        self._heard, self._draw_at, self._folder_there = False, 0.0, False
         self.opened: Any = None  # called when the virtual microphone comes into use
         self.show: Any = None  # called with what others hear now, and with "" when it ends
 
@@ -1637,12 +1642,63 @@ class StandIn:
         with self._change:
             self.settings = self.clean(asked, self.settings)
             self._turn += 1
+            if asked.get("style") == "random":
+                self._drawn = None
             if asked.get("preview") is True:
                 self._preview = self._turn
             if isinstance(asked.get("trying"), bool):  # the settings of a sound are open, and it plays until they close
                 self._trying = time.monotonic() + 8 if asked["trying"] else 0.0
             self._change.notify_all()
         self.keep_running(asked.get("preview") is True or asked.get("trying") is True)
+
+    # ---- Random: another sound for every recording. Each has its turn, in an order by chance, before one comes again.
+    def _sounds(self) -> list[tuple[str, str]]:
+        clips = [str(self.anxiety.path(s["id"]) or "") for s in self.anxiety.sounds] if self.anxiety else []
+        files = [f for f in dict.fromkeys([*clips, self.settings["file"]]) if Path(f).suffix.lower() in self.KINDS]
+        return [*((style, "") for style in self.MADE), *([("songs", "")] if self._folder_there else []), *(("file", f) for f in files)]
+
+    def _look_for_songs(self) -> None:
+        self._folder_there = os.path.isdir(self.settings["folder"])  # on the network this can take seconds
+
+    def _draw(self) -> None:
+        threading.Thread(target=self._look_for_songs, daemon=True).start()
+        there, last = self._sounds(), self._drawn
+        self._bag = [s for s in self._bag if s in there]
+        if not self._bag:
+            self._bag = random.sample(there, len(there))
+            if self._bag[-1] == last:
+                self._bag.reverse()
+        self._drawn, self._draw_at = self._bag.pop(), 0.0
+
+    def _another(self, was: tuple[str, str]) -> None:
+        """The one that was drawn cannot be played right now."""
+        with self._change:
+            if self.settings["style"] == "random" and self._drawn == was:
+                self._draw()
+                self._turn += 1
+                self._change.notify_all()
+
+    def _turns(self, on: bool) -> None:
+        if self.settings["style"] != "random":
+            self._heard, self._draw_at = False, 0.0
+        elif on:
+            self._heard, self._draw_at = True, 0.0
+        elif self._heard:
+            self._heard, self._draw_at = False, time.monotonic() + self.REST
+        elif self._draw_at and time.monotonic() >= self._draw_at:
+            self._draw()
+            self._turn += 1
+
+    @property
+    def sounding(self) -> dict[str, Any]:
+        """The settings with the sound that really plays: with Random, the one that was drawn."""
+        with self._change:
+            if self.settings["style"] != "random":
+                return self.settings
+            if self._drawn is None:
+                self._draw()
+            style, file = self._drawn
+            return {**self.settings, "style": style, "file": file or self.settings["file"]}
 
     # The same calls as CaptureMute, which passes every recording on.
     def hold(self, source: str, seconds: float) -> None:
@@ -1669,12 +1725,13 @@ class StandIn:
         with self._change:
             while True:
                 on = self.recording
+                self._turns(on)
                 if known != f"{self._turn}-{int(on)}-{self._cue['n']}" or time.monotonic() >= until:
                     break
-                ends = max(self._holds.values(), default=0) if on else until
+                ends = max(self._holds.values(), default=0) if on else self._draw_at or until
                 self._change.wait(max(0.01, min(until, ends) - time.monotonic()))
             preview = self._preview == self._turn and turn != str(self._turn)
-            return {"known": f"{self._turn}-{int(on)}-{self._cue['n']}", "anxiety": self.anxiety.chosen() if self.anxiety else None, "cue": dict(self._cue), "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real, "file": self._version(self.settings["file"])}, "preview": preview, "trying": self._trying > time.monotonic()}
+            return {"known": f"{self._turn}-{int(on)}-{self._cue['n']}", "anxiety": self.anxiety.chosen() if self.anxiety else None, "cue": dict(self._cue), "recording": on, "settings": {**(now := self.sounding), "mic": now["mic"] or self.real, "file": self._version(now["file"])}, "preview": preview, "trying": self._trying > time.monotonic()}
 
     def cue(self, do: str, volume: float = 1.0, music: float | None = None, back: float | None = None, fade: float | None = None) -> None:
         with self._change:
@@ -1686,6 +1743,8 @@ class StandIn:
         first, self.status, self.seen_at = not self.seen_at, status, time.monotonic()
         if opened and self.opened:
             threading.Thread(target=self.opened, daemon=True).start()
+        if self._drawn == ("radio", "") and not self.recording and "radio is not answering" in str(status.get("trouble")):
+            self._another(("radio", ""))
         name = status.get("playing")
         name = re.sub(r"\.(?:mp3|wav|ogg|opus|m4a|flac)$", "", name, flags=re.I)[:300] if isinstance(name, str) else ""
         if name != self._playing or first:
@@ -1723,9 +1782,16 @@ class StandIn:
         return next((s["name"] for s in self.anxiety.sounds if self.anxiety.path(s["id"]) == path), "") if self.anxiety else ""
 
     def song(self) -> dict[str, str] | None:
+        now, drawn = self.sounding, self._drawn
+        found = self._song(now)
+        if found is None and drawn:
+            self._another(drawn)
+        return found
+
+    def _song(self, now: dict[str, Any]) -> dict[str, str] | None:
         """A song by chance, not the same twice in a row. Finished mixes, not single inputs."""
-        if self.settings["style"] == "file":
-            path = Path(self.settings["file"])
+        if now["style"] == "file":
+            path = Path(now["file"])
             return {"path": str(path), "name": self.named(path) or path.name} if path.suffix.lower() in self.KINDS and path.is_file() else None
         folder, at, songs = self._songs
         if folder != self.settings["folder"] or time.monotonic() - at > 1800 or not songs:

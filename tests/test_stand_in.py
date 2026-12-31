@@ -291,3 +291,47 @@ def test_talkback_keeps_the_speakers_on_only_while_it_can_be_heard(tmp_path):
     assert mine.state["desk"]
     mute.release("clip")
     assert mute.step() is None and not mine.state["desk"]
+
+
+def test_random_gives_every_recording_another_sound(tmp_path, monkeypatch):
+    clip = tmp_path / "clip.mp3"
+    clip.write_bytes(b"x")
+    s = service.StandIn({"style": "random", "folder": str(tmp_path)})
+    s.anxiety = types.SimpleNamespace(sounds=[{"id": "a", "name": "From a link"}], path=lambda key: clip, chosen=lambda: None)
+    s._look_for_songs()
+    everything = {*s.MADE, "songs", "file"}
+    monkeypatch.setattr(s, "REST", 0.0)
+    heard = []
+    for _ in range(3 * len(everything)):
+        first = s.wait("", 0)["settings"]["style"]
+        s.hold("pendant", 60)
+        assert s.wait("", 0)["settings"]["style"] == first  # it stays the same while it is heard
+        heard.append(first)
+        s.release("pendant")
+        s.wait("", 0)
+        s.wait("", 0)
+    n = len(everything)
+    assert all(set(heard[k:k + n]) == everything for k in (0, n, 2 * n)) and all(a != b for a, b in zip(heard, heard[1:]))
+    assert s.settings["style"] == "random" and s.settings["file"] == ""  # what is kept is the choice, not the draw
+    s._drawn = ("file", str(clip))
+    assert s.song() == {"path": str(clip), "name": "From a link"}
+    clip.unlink()
+    assert s.song() is None and s._drawn != ("file", str(clip))  # what cannot be played is passed over
+    s._drawn = ("radio", "")
+    s.told({"live": True, "trouble": "Pine Box radio is not answering. Trying again"})
+    assert s._drawn != ("radio", "")
+
+
+def test_the_next_random_sound_is_drawn_after_the_last_one_has_faded(monkeypatch):
+    s = service.StandIn({"style": "random"})
+    monkeypatch.setattr(s, "REST", 0.3)
+    s.hold("nabu", 60)
+    now = s.wait("", 0)
+    s.release("nabu")
+    ended = s.wait(now["known"], 2)
+    assert ended["recording"] is False and ended["settings"]["style"] == now["settings"]["style"]
+    began = time.monotonic()
+    after = s.wait(ended["known"], 5)  # it is told by itself
+    assert 0.2 < time.monotonic() - began < 2 and after["settings"]["style"] != now["settings"]["style"]
+    s.change({"style": "violin"})
+    assert s.wait("", 0)["settings"]["style"] == "violin"
