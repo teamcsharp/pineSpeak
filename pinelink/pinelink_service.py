@@ -1278,7 +1278,32 @@ class WindowsSpeakers:
             ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(obj)
 
     def ids(self) -> list[str]:
-        return [self.default_id()]
+        """Every output that is on, the one Windows uses first: headphones, the jack, a mixer, a monitor. Not the virtual
+        cable: what goes in there is what others hear in place of your voice."""
+        first, found = self.default_id(), self._active(0)
+        if set(found) != getattr(self, "_known", None):
+            self._cables = {d["id"].lower() for d in sound_devices("Render") if StandIn.VIRTUAL.search(d["maker"])}
+            self._known = set(found)
+        return [d for d in dict.fromkeys([first, *found]) if d.lower() not in self._cables]
+
+    def _active(self, flow: int) -> list[str]:
+        """The devices in use, 0 for playing and 1 for recording."""
+        found, count, names = ctypes.c_void_p(), ctypes.c_uint(), []
+        self._call(self._enum, 3, [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p], flow, 1, ctypes.byref(found))
+        try:
+            self._call(found, 3, [ctypes.c_void_p], ctypes.byref(count))
+            for n in range(count.value):
+                device, name = ctypes.c_void_p(), ctypes.c_void_p()
+                self._call(found, 4, [ctypes.c_uint, ctypes.c_void_p], n, ctypes.byref(device))
+                try:
+                    self._call(device, 5, [ctypes.c_void_p], ctypes.byref(name))
+                    names.append(ctypes.wstring_at(name.value))
+                    self._ole.CoTaskMemFree(name)
+                finally:
+                    self._release(device)
+        finally:
+            self._release(found)
+        return names
 
     def default_id(self) -> str:
         device, name = ctypes.c_void_p(), ctypes.c_void_p()
@@ -1316,23 +1341,7 @@ class WindowsMicrophones(WindowsSpeakers):
     """The same for every microphone of this PC, so that no program hears it: Discord, a call, a recorder."""
 
     def ids(self) -> list[str]:
-        found, count, names = ctypes.c_void_p(), ctypes.c_uint(), []
-        self._call(self._enum, 3, [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p], 1, 1, ctypes.byref(found))  # capture, active
-        try:
-            self._call(found, 3, [ctypes.c_void_p], ctypes.byref(count))
-            for n in range(count.value):
-                device, name = ctypes.c_void_p(), ctypes.c_void_p()
-                self._call(found, 4, [ctypes.c_uint, ctypes.c_void_p], n, ctypes.byref(device))
-                try:
-                    self._call(device, 5, [ctypes.c_void_p], ctypes.byref(name))
-                    names.append(ctypes.wstring_at(name.value))
-                    self._ole.CoTaskMemFree(name)
-                finally:
-                    self._release(device)
-        finally:
-            self._release(found)
-        return names
-
+        return self._active(1)
 
     def _query(self, obj: ctypes.c_void_p, kind: str) -> ctypes.c_void_p:
         other = ctypes.c_void_p()

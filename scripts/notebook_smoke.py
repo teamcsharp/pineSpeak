@@ -2996,6 +2996,52 @@ def written_again(page, app, shots):
 SHOTS = [a for a in sys.argv[1:] if a.endswith(".png")]
 
 
+def words_taken_out(page, app, shots):
+    """Words dragged from a page to the list are an entry of their own, with the time, device and program of the first."""
+    rows = page.locator("#rows .row")
+    rows.nth(0).click()
+    body = page.locator("#doc .body")
+    body.click()
+    page.keyboard.press("Control+End")
+    page.keyboard.press("Enter")
+    page.keyboard.type("I have this idea. Paint the shed green.")
+    before = page.evaluate("[...selected][0]")
+    page.evaluate("""() => { const p = $('doc').querySelector('.body').lastElementChild, r = document.createRange(); r.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(r); }""")
+    box = page.evaluate("(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(); return [r.x + 30, r.y + r.height / 2]; })()")
+    add, count = page.locator("#add").bounding_box(), rows.count()
+    page.mouse.move(*box)
+    page.mouse.down()
+    page.mouse.move(box[0] - 40, box[1] - 10, steps=4)
+    for k in range(1, 13):  # at the speed of a hand
+        page.mouse.move(box[0] - 40 + (add["x"] + 48 - box[0]) * k / 12, box[1] - 10 + (add["y"] + 18 - box[1]) * k / 12)
+        page.wait_for_timeout(50)
+    until(lambda: page.locator(".list.taking").count() == 1, "the list takes them")
+    if shots:
+        page.screenshot(path=shots[0])
+    page.mouse.up()
+    until(lambda: rows.count() == count + 1, "one more entry")
+    made = page.evaluate("(() => { const i = items.get([...selected][0]); return [i.id, i.text, i.source, i.idea, i.spoken_at]; })()")
+    first = page.evaluate("id => api(path(id))", before)
+    assert made[0] != before and made[1] == "I have this idea. Paint the shed green." and made[2] == first["source"] == "nabu" and made[3], made
+    assert made[4] == first["spoken_at"] and "shed" not in first["text"] and page.locator(".list.taking").count() == 0
+    until(lambda: "shed green" in page.locator("#doc .body").inner_text(), "it is open")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-after.png"))
+    # The sound others hear is chosen in the microphone's menu itself.
+    page.evaluate("""() => { stand = {supported: true, ready: true, settings: {style: 'lofi', file: ''}}; mutes = {supported: true, enabled: true, microphone: true, talkback: false, document: true, sound_name: false};
+      window.asked = []; const real = api; api = async (p, b) => p === '/local/voice' ? (asked.push(b), {...stand, settings: {...stand.settings, ...b}}) : real(p, b); menu(500, 60, hearMenu()); }""")
+    pick = page.locator("#menu .mchoose select")
+    assert pick.input_value() == "lofi" and pick.locator("option").count() > 10
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-menu.png"))
+    pick.select_option("chorus")
+    until(lambda: page.evaluate("asked") == [{"style": "chorus"}], "the choice is sent")
+    assert page.locator("#menu").is_visible()
+    # Every name in PineNote is told to the window, which then never underlines it.
+    page.evaluate("() => { window.told = []; window.pineWindow = {knownWords: w => told.push(...w)}; items.set('x', {tags: ['bTok, Hops-Cutter'], where: null}); teachNames(); }")
+    until(lambda: {"bTok", "BoxCutter", "Hops-Cutter"} <= set(page.evaluate("told")), "the names are told")
+
+
 def other_devices(browser, playwright, app, port, shots, problems):
     """The computer symbol in the title bar, then a tablet that types the code and a phone that scans it."""
     share = app.state.share
@@ -3129,6 +3175,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook on other devices passed")
+                return
+            if "--takeout" in sys.argv:
+                words_taken_out(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook words taken out passed")
                 return
             if "--remind" in sys.argv:
                 reminders_and_clipboard(page, app, shots)

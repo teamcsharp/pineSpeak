@@ -195,6 +195,12 @@ class PageChange(BaseModel):
     seen: float | None = Field(default=None, ge=0)  # when the window last had this page
 
 
+class TakeOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    page: str = Field(min_length=1, max_length=_PAGE_LIMIT)
+    keep: bool = False  # also leave them where they are
+
+
 class ShareSwitch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     on: bool
@@ -561,6 +567,20 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         with store.connection() as db:
             made = archive.create(db, req.page, req.title, req.tags, req.idea, req.board)
         fonts.pack(made["page"])
+        return made
+
+    @app.post(base + "/notebook/pages/{pid}/take-out")
+    def take_out(req: TakeOut, pid: str = RoutePath(pattern=archive.ID), client=write):
+        """Words of an entry become an entry of their own."""
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                made = archive.take_out(db, pid, req.page, req.keep)
+            except KeyError as exc:
+                raise HTTPException(404, "Page not found") from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        fonts.pack(made["page"] or "")
         return made
 
     @app.post(base + "/notebook/board")

@@ -55,6 +55,7 @@ _ADDED = {"reminder": "INTEGER NOT NULL DEFAULT 0", "reminder_set": "INTEGER NOT
           "learned_for": "TEXT",  # the wording whose corrections were already learned from, see learning.py
           "ink": "TEXT",  # what is drawn on the page, see ink.py
           "filed_day": "TEXT", "place": "REAL", "parent": "TEXT",
+          "origin": "TEXT",  # the spoken entry these words were taken out of: program, computer and device are those of it
           "inline_in": "TEXT",  # the page these words were spoken into: they stand there, not in the lists
           "unread": "INTEGER NOT NULL DEFAULT 0",
           "whole": "INTEGER NOT NULL DEFAULT 0",  # short, but meant: never a failed capture
@@ -382,8 +383,9 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
 
 
 # What the delivery of an entry was recorded under.
-_SESSION = ("CASE WHEN prompts.source='note' THEN NULL WHEN prompts.id LIKE 'recording:%' THEN (SELECT session_id FROM recordings WHERE id=substr(prompts.id,11)) "
-            "WHEN prompts.id GLOB 'capture:??????????????-part*' THEN substr(prompts.id,9,14) ELSE substr(prompts.id,9) END")
+_SPOKEN = "coalesce(prompts.origin,prompts.id)"
+_SESSION = ("CASE WHEN prompts.source='note' THEN NULL WHEN @ LIKE 'recording:%' THEN (SELECT session_id FROM recordings WHERE id=substr(@,11)) "
+            "WHEN @ GLOB 'capture:??????????????-part*' THEN substr(@,9,14) ELSE substr(@,9) END").replace("@", _SPOKEN)
 _TRACE = "(SELECT t.@ FROM dictation_traces t WHERE t.session_id=" + _SESSION + ")"
 _PC, _APP, _HOW = (_TRACE.replace("@", name) for name in ("client_name", "target_app", "delivery_mode"))
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
@@ -587,6 +589,36 @@ def create(db, page, title=None, tags=(), idea=False, board=False, empty=False):
                " VALUES(?,'note',?,?,?,?,?,?,?,?,?,?,?,?)", (pid, text, text, page, title or None, now, now, now, json.dumps(list(tags)),
                                                        json.dumps(projects_in(text, tags)), int(idea or says_idea(text, tags)), int(idea), int(board)))
     return get(db, pid)
+
+
+def take_out(db, pid, page, keep=False):
+    """Words of an entry as one of their own, said at the same time, to the same device and into the same program. The
+    caller takes them off the old page. Words that were spoken into it already have an entry, which comes back then."""
+    old = db.execute("SELECT * FROM prompts WHERE id=? AND removed_at IS NULL", (pid,)).fetchone()
+    if old is None:
+        raise KeyError(pid)
+    page = clean(page)
+    text, flat, now = plain(page), lambda t: re.sub(r"[^\w]+", " ", t or "").strip().casefold(), time.time()
+    files = re.findall(r'data-file="([0-9a-f]{32})"', page)
+    if not text and not files:
+        raise ValueError("Select some words first")
+    said = [r for r in db.execute("SELECT id,text,original FROM prompts WHERE inline_in=? AND removed_at IS NULL", (pid,)).fetchall()
+            if flat(r["text"]) and f" {flat(r['text'])} " in f" {flat(text)} "]
+    same = next((r["id"] for r in said if flat(r["text"]) == flat(text)), None)
+    if same and not keep:
+        db.execute("UPDATE prompts SET inline_in=NULL,filed_day=?,updated_at=? WHERE id=?", (old["filed_day"], now, same))
+        new = same
+    else:
+        new, source = "note:" + uuid.uuid4().hex, old["source"]
+        origin = None if source == "note" else old["origin"] or pid
+        db.execute("INSERT INTO prompts(id,source,origin,original,text,page,spoken_at,filed_day,logged_at,updated_at,tags,projects,idea,whole)"
+                   " VALUES(?,?,?,?,?,?,?,?,?,?,'[]',?,?,1)", (new, source, origin, text, text, page, old["spoken_at"], old["filed_day"], now, now,
+                                                            json.dumps(projects_in(text, [])), int(says_idea(text, []))))
+        if not keep:
+            db.executemany("UPDATE prompts SET inline_in=? WHERE id=?", [(new, r["id"]) for r in said])
+    if not keep:
+        db.executemany("UPDATE prompt_files SET page=? WHERE id=? AND page=?", [(new, f, pid) for f in files])
+    return get(db, new)
 
 
 def put_inline(db, pid, page):

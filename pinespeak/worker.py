@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 from .adapters import Clip,Whisper,session_id
 from .media import Media,atomic_json,digest_file
+from .phantom import words_only
 from .archive import clip_time
 from . import onair
 from .parts import Parts
@@ -771,7 +772,7 @@ class Worker:
                             self.local_asr.release(job["id"])
                     if await asyncio.to_thread(digest_file,path)!=row["digest"]:
                         raise ValueError("Recording changed during transcription")
-                    final_text=self.store.apply_saved_vocabulary(provider_result["text"])
+                    final_text=self.store.apply_saved_vocabulary(words_only(provider_result["text"]))
                     result={"text":final_text,"provider_response":provider_result,"digest":row["digest"],
                             "model":used_model,"language":self.config.language}
                     await asyncio.to_thread(atomic_json,artifact,result)

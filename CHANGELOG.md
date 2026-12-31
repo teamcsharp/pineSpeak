@@ -2,6 +2,10 @@
 
 ## December 30, 2026
 
+Words can become an entry of their own: select them on a page and drag them to the list, or right-click and choose Make It an Entry of Its Own. The new entry has the time, device and program of the first, and a title. What was spoken into a document gets its own header and recording back. With Ctrl the words also stay in the page.
+
+What others hear while you dictate is chosen in the microphone's menu itself. The names of your projects, programs and tags, and words you corrected, are never underlined as misspelled. Descriptions of sounds, such as "*sad music*", are no longer written down. Mute While Recording silences every output of the computer, also the audio jack, not only the one Windows uses.
+
 PineNote opens on the phones, tablets and other computers in the house. The computer symbol in the middle of the title bar switches it on and shows the address, http://pine.local, with a code to scan or six digits to type. Each device is let in once, remembered, and can be removed there. On a tablet or phone, pressing and holding is the right-click, and on a phone the list and the page take turns. http://pine.note works too on devices that ask Spark for names.
 
 The F for fonts appears only while the mouse is in the title or in the text, and each has its own. When words are selected there, the copy icon takes its place, also in titles.

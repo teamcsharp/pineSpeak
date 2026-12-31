@@ -1,4 +1,5 @@
-"""Take off the "Thank you." that Whisper writes for the silence at the end of a recording, and only that."""
+"""Take out what nobody said: the "Thank you." that Whisper writes for the silence at the end of a recording, and the
+sounds it describes, such as "*sad music*"."""
 import array
 import io
 import re
@@ -10,6 +11,24 @@ _SENTENCE = re.compile(r"[.!?\u2026\n]\s*(?:" + _PHRASE + r"[.!?\s]*)+$", re.I)
 FRAME = 480  # 30 ms
 KEEP = 4000  # a quarter of a second after the last word
 LISTEN = 12 * 16000  # enough of the end to tell, and quick
+
+
+# Nobody can speak an asterisk or a square bracket: what stands between them describes a sound. Round brackets are used
+# for words as well, so there the sound has to be named.
+_HEARD = (r"music|laugh\w*|chuckl\w*|giggl\w*|sigh\w*|cough\w*|sneez\w*|sniff\w*|gasp\w*|groan\w*|applau\w*|clapping|cheer\w*|silence|noises?|static|"
+          r"beep\w*|buzz\w*|ding|click\w*|knock\w*|footsteps|crickets|bark\w*|meow\w*|inaudible|unintelligible|indistinct|speaking|blank[_ ]audio|singing|humming|whistl\w*|breath\w*")
+_SOUND = re.compile(r"(?<![\w*])\*{1,2}(?! )[^*\n]{1,80}(?<! )\*{1,2}(?![\w*])|\[[^\]\n]{1,80}\]|[\u2669-\u266c][^\u2669-\u266c\n]{0,200}[\u2669-\u266c]|[\u2669-\u266c]"
+                    r"|\((?=[^()\n]*\b(?:" + _HEARD + r")\b)[^()\n]{1,50}\)", re.I)
+
+
+def words_only(text):
+    """The spoken words, without descriptions of sounds. Empty when there was nothing else."""
+    left, found = _SOUND.subn(" ", text)
+    if not found:
+        return text
+    left = re.sub(r"[ \t]{2,}", " ", re.sub(r"(?m)^[\s.,;:!?\u2026-]+", "", left)).strip()
+    left = re.sub(r"([.!?\u2026,;:])\s+[.,;:](?=\s|$)", r"\1", left)
+    return left if re.search(r"\w", left) else ""
 
 
 def ending(text):

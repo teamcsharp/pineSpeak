@@ -146,6 +146,7 @@ def format_dialogue(text):
     """Normalize raw ASR output into clean, properly capitalized prose without abnormal line gaps."""
     if not isinstance(text,str):
         return ""
+    text=phantom.words_only(text)
     s=re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]","",text)
     s=s.replace("\r\n","\n").replace("\r","\n")
     paragraphs=re.split(r"\n[ \t]*\n+",s)
@@ -224,6 +225,7 @@ class Whisper:
 
     async def _really_said(self,text,wav):
         """Whisper writes "Thank you." for silence. Such an ending stays only when it is also heard without the silence."""
+        text=phantom.words_only(text)
         at=phantom.ending(text)
         if at is None:
             return text

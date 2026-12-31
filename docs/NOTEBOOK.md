@@ -42,7 +42,7 @@ A tag with an icon becomes a product: anything said that contains its name is ma
 - **"To the DJs, play ..."** puts the station on air, plays that song and pages the DJs about it from upstairs. "Next" or "queue up" lets the current song finish. "Skip", "pause" and the like go to the station; anything else becomes the DJs' next topic as a message from upstairs. **"Command, ..."** runs whichever command the rest starts, or else goes to Pine Box.
 - **The microphone in the middle of the top bar** starts the pendant recording and writes the words where the cursor is, also in a title, the tags or the search box. Right-click it to choose the device.
 - **Beside the cursor** are a microphone, a camera and a pencil. What they add stands in the page only: words dictated into a page are no entry in the list. They are still kept, found by searching, and counted in the Timeline; an idea or a reminder is also in its own list. Should the page be deleted, the words are listed again.
-- **Muting while you dictate.** Right-click the microphone at the top, the bubble on the screen, or the desktop widget. **Mute While Recording** switches off the sound of this computer while the pendant or Nabu records. **Mute Microphone While Recording** (on unless you switch it off) mutes every microphone of this computer, so Discord and calls do not hear you. Both are kept per computer and are the same in every menu. A microphone you had muted yourself stays muted.
+- **Muting while you dictate.** Right-click the microphone at the top, the bubble on the screen, or the desktop widget. **Mute While Recording** switches off every sound output of this computer (headphones, the audio jack, a mixer, the monitor) while the pendant or Nabu records. **Mute Microphone While Recording** (on unless you switch it off) mutes every microphone of this computer, so Discord and calls do not hear you. Both are kept per computer and are the same in every menu. A microphone you had muted yourself stays muted.
 - **The robot.** Move the mouse to the top right corner of a page and click the faint robot. The model on Spark writes the page again after the template you used last; with words selected, only those. The arrow beside it lists the templates (Professional, Competent, Technical, Explanatory, Expansive, Presentation, Funding proposal) and opens the table in which you change, add, order and delete them. Each has a name, instructions for the model, and a model. Every template works from the words as spoken. They and all results stay: the clock button on the page switches between them, and what you type goes into the one that is shown. A vLLM server is used as well when `vllm_url` is set in Spark's `runtime/config.json`; its models are then in the list.
 - **Versions of a page.** Once the robot has written a page again, the small arrow beside it lists its versions at the top: **Original, as spoken**, and every rewritten one with its time. Click one to show it; the list stays open, so you can go back and forth. What you type goes into the version that is shown.
 - **Copy what is selected.** Choose a picture (Ctrl+Click or Shift+Click adds more), select words, words with pictures, or ink, and move the mouse to the top left corner of the selection: a faint copy icon appears there. Ctrl+C copies chosen pictures too. Several pictures of one page are copied as files.
@@ -180,6 +180,16 @@ Spark records every new build by itself. A new version appears at once with its 
 - **Firmware versions:** the changelog above.
 
 The box above the list searches all pages, or all files; the words found are marked. Links lead from page to page, and **Back to ...** returns. The manual and the source are read from the firmware's folder on Spark, so they always belong to the version on the pendant.
+
+## An entry out of a part of a page
+
+Select the words and drag them to the list, or right-click them and choose **Make It an Entry of Its Own**. The new entry takes its header from the page it came from: the time, the device, the program and the computer. It gets a title of its own, and the projects it names. Hold Ctrl while letting go to leave the words in the page as well. Ctrl+Z puts them back into the page.
+
+A paragraph that was spoken into the open document already has an entry, which was only shown inside that page. Dragging the whole paragraph out brings that entry back, with its own time and recording.
+
+## What is not written down
+
+Sounds are not words: descriptions such as `*sad music*`, `[Music]` or `(laughs)` are taken out before anything is saved or typed.
 
 ## On your phone, tablet and other computers
 

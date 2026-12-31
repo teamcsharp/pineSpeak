@@ -265,7 +265,9 @@ class ExternalDictationRouter:
             return {"ok": False, "skipped": True, "reason": "empty_text"}
         if len(cleaned) > 100000:
             cleaned = cleaned[:100000]
-        cleaned = format_dialogue(cleaned) or cleaned
+        cleaned = format_dialogue(cleaned)
+        if not cleaned:  # only a sound, such as "*sad music*"
+            return {"ok": False, "skipped": True, "reason": "empty_text"}
         if hasattr(self.store, "apply_saved_vocabulary"):
             cleaned = self.store.apply_saved_vocabulary(cleaned)
         clean_source = source if source in ("nabu", "live_link", "quick_clipboard") else "nabu"

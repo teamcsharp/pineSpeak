@@ -9,6 +9,7 @@ import time
 import uuid
 from collections import deque
 import httpx
+from .phantom import words_only
 
 
 class LiveError(RuntimeError):
@@ -416,7 +417,7 @@ class LiveLink:
                         local_asr.release("rtc:"+seg_id)
 
                 t_asr_done=time.time()
-                text=str(result.get("text") or "").strip()
+                text=words_only(str(result.get("text") or "")).strip()
                 if text and store is not None and hasattr(store,"apply_saved_vocabulary"):
                     text=store.apply_saved_vocabulary(text)
                 if text:

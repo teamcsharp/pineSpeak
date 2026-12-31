@@ -579,6 +579,14 @@ function settle(b) {
 }
 
 const from = (e, w) => w && !w.isDestroyed() && e.sender === w.webContents && e.senderFrame === e.sender.mainFrame;
+// The names of your projects, tags and corrected words are never misspelled.
+ipcMain.on('window:words', async (e, words) => {
+  if (!from(e, notebook) || !Array.isArray(words)) return;
+  try {
+    const page = e.sender.session, have = new Set(await page.listWordsInSpellCheckerDictionary());
+    for (const w of words.slice(0, 6000)) if (typeof w === 'string' && /^[\p{L}\p{M}\p{N}'\u2019.-]{2,60}$/u.test(w) && !have.has(w)) page.addWordToSpellCheckerDictionary(w);
+  } catch (x) { console.warn(x.message); }
+});
 // Recording a screen for a page: PineNote shows the choices, and only what was chosen there is captured.
 let filmed = null;
 ipcMain.handle('film:screens', async e => from(e, notebook) ? (await desktopCapturer.getSources({types: ['screen', 'window'], thumbnailSize: {width: 380, height: 220}}))
