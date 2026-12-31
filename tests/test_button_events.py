@@ -198,6 +198,36 @@ def test_unknown_initial_state_never_treats_outdoor_resume_as_new_press():
     assert owner.snapshot()["events"][0]["session_id"] == NEXT
 
 
+def test_a_button_that_is_held_is_no_silence():
+    """Firmware 1.0.11 tells of the press at once: no countdown, no music, and only the button ends the recording."""
+    now = [1000.0]
+    device = SimpleNamespace(is_connected=True, event_callback=None)
+    owner = ButtonEvents(lambda: device, clock=lambda: now[0])
+    owner.attach(device)
+    owner.command_finished(device, owner.command_started(device, "AT+GSTAT"), {"ok": True, "data": {"state": "IDLE"}})
+    state(device, "RECORDING")
+    button = lambda status: device.event_callback({"event": "button", "status": status})  # noqa: E731
+
+    def still(seconds, levels=(0,) * 13):
+        for _ in range(round(seconds / .2)):
+            now[0] += .2
+            owner.audio_vis(device, bytes(levels))
+        quiet = owner.audio_activity["quiet_since"]
+        return None if quiet is None else round(now[0] - quiet, 2)
+    voice = [3, 4, 3, 3, 2, 2, 3, 3, 4, 3, 3, 2, 3]
+    still(.2, voice)
+    assert still(1.8) >= 1.59
+    button("down")
+    assert owner.audio_activity["quiet_since"] is None  # at once, also when a weak link brings no further levels
+    assert still(1.0) is None
+    button("up")  # only a click: the silence begins again
+    assert still(1.0) == .8
+    button("down")
+    assert still(5.0) < 1.3  # its end was never heard of: after four seconds it is a silence again
+    device.event_callback({"event": "button", "status": "up"})
+    assert not [e for e in owner.events if e["type"].startswith("button.")]
+
+
 def test_music_from_the_computer_does_not_pass_for_speech():
     now = [1000.0]
     device = SimpleNamespace(is_connected=True, event_callback=None)

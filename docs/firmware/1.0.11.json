@@ -1,0 +1,28 @@
+{
+ "version": "1.0.11",
+ "source": "runtime/firmware-build/at-press/src",
+ "package": "dfu_application.zip",
+ "sha256": "3d6d5d79479776124acd37af0fdfb024f65623718599c5c1b699ad3fa2276dee",
+ "package_size": 1096765,
+ "app_size": 929796,
+ "built": "2026-12-31T06:41",
+ "flash": 928948,
+ "flash_of": 957952,
+ "ram": 449984,
+ "ram_of": 450560,
+ "base": "1.0.10",
+ "files": [
+  {
+   "path": "applications/clip/VERSION",
+   "new": false,
+   "added": 1,
+   "removed": 1
+  },
+  {
+   "path": "applications/clip/src/button.c",
+   "new": false,
+   "added": 41,
+   "removed": 0
+  }
+ ]
+}

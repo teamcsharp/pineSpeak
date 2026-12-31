@@ -26,6 +26,7 @@ class ButtonEvents:
     VOICE_SWING = 2
     SWING_PACKETS = 3
     LONGEST_GAP = 15.0  # a weak link holds the notifications back, sometimes for seconds
+    HELD_SECONDS = 4  # longer than any hold: should its end never arrive
 
     STATES = frozenset(("IDLE", "RECORDING", "PAUSED", "STREAMING", "WIFI_SYNC", "UNINITIALIZED", "ERROR"))
 
@@ -50,6 +51,7 @@ class ButtonEvents:
         self.audio_activity = None
         self.recent = []  # the last few notifications
         self.music = (None, 0.0)  # so many seconds into a silence music begins; known until
+        self.held_until = 0.0  # the button is down during a recording, as far as is known
         self.revoked_leases = {}
         self.history_gesture_supported = False
         self._last_double_tap_at = 0.0
@@ -177,6 +179,13 @@ class ButtonEvents:
                     if (now_st - self._last_single_tap_at) >= 0.55:
                         self._last_single_tap_at = now_st
                         self.append("button.single_tap", None, "device", state="IDLE")
+                # Firmware 1.0.11: the button is down during a recording. Whoever holds it to end the recording is
+                # silent for that second, and that silence must neither end it nor start the music.
+                elif event.get("status") in ("down", "up"):
+                    down = event["status"] == "down" and self.state == "RECORDING"
+                    self.held_until = self.clock() + self.HELD_SECONDS if down else 0.0
+                    if down and self.audio_activity:
+                        self.audio_activity = {**self.audio_activity, "quiet_since": None, "calm": 0}
                 # Firmware 1.0.5: three presses while watch mode streams end it.
                 elif event.get("status") == "triple_click" and getattr(device, "_pinespeak_rtc_active", False):
                     device._pinespeak_rtc_triple_press = True
@@ -233,7 +242,7 @@ class ButtonEvents:
                     return
                 source = self.source_for(sid)
                 self.active = {"session_id": sid, "source": source}
-                self.audio_activity = None
+                self.audio_activity, self.held_until = None, 0.0
                 self.append("recording.started", sid, source)
             elif state == "PAUSED":
                 if self.active and self.active["session_id"] == sid and old_state != "PAUSED":
@@ -291,6 +300,8 @@ class ButtonEvents:
                     quiet_since = now
                 elif not soft and max(levels[-10:]) == 0:
                     calm += 1
+            if now < self.held_until:
+                quiet_since, calm = None, 0
             self.audio_activity = {"session_id": self.active["session_id"],
                 "connection_epoch": self.connection_epoch, "observed_at": now,
                 "voice_seen": voice_seen, "quiet_since": quiet_since,

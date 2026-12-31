@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+Pendant firmware 1.0.11: it tells Spark the moment you press the button during a recording. The second you hold it no longer counts as silence, so the anxiety sound stays off when you end a recording yourself.
+
 The anxiety sound no longer starts after you ended a recording with the pendant's button over a weak link. The computer went on counting silence while nothing arrived; now its count stands still until the pendant is heard again.
 
 Pendant firmware 1.0.10: away from home the pendant saves its recording every 15 seconds instead of every 5 minutes, so a crash or a sudden loss of power can no longer cost more than that.

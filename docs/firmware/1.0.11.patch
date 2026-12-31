@@ -1,0 +1,77 @@
+--- a/applications/clip/VERSION
++++ b/applications/clip/VERSION
+@@ -1,4 +1,4 @@
+ VERSION_MAJOR = 1
+ VERSION_MINOR = 0
+-PATCHLEVEL = 10
++PATCHLEVEL = 11
+ VERSION_TWEAK = 0
+--- a/applications/clip/src/button.c
++++ b/applications/clip/src/button.c
+@@ -49,6 +49,37 @@
+ #define TRIPLE_CLICK_WINDOW_MS 750
+ static bool idle_double_click_pending;
+ static uint32_t idle_double_click_ms;
++
++/* The button is down during a recording: the host is told at once, and again
++ * when it is up. What it takes for silence is then the second of the hold, not
++ * the end of what was said. Sent from the system work queue, never from the
++ * button thread; while Bluetooth has no room it is tried again. */
++#define HELD_RETRY_MS 10
++#define HELD_RETRIES 100
++static atomic_t held_now = ATOMIC_INIT(0);
++static atomic_t held_told = ATOMIC_INIT(0);
++static void held_work_handler(struct k_work *work);
++static K_WORK_DELAYABLE_DEFINE(held_work, held_work_handler);
++
++static void held_work_handler(struct k_work *work)
++{
++    static uint8_t tries;
++    const bool held = atomic_get(&held_now) != 0;
++
++    ARG_UNUSED(work);
++    if (held == (atomic_get(&held_told) != 0)) {
++        tries = 0;
++        return;
++    }
++    int rc = ble_notify_event("button", held ? "down" : "up");
++
++    if (rc < 0 && rc != -ENOTCONN && ++tries < HELD_RETRIES) {
++        k_work_reschedule(&held_work, K_MSEC(HELD_RETRY_MS));
++        return;
++    }
++    tries = 0;
++    atomic_set(&held_told, held);
++}
+ 
+ static void button_event_callback(const struct device *dev, enum button_action action)
+ {
+@@ -84,11 +115,17 @@
+         if (state == CLIP_STATE_IDLE && !atomic_get(&poweroff_screen_active) &&
+             !clip_recording_just_ended(1300) && battery_recording_allowed()) {
+             audio_early_begin();
++        } else if (state == CLIP_STATE_RECORDING) {
++            atomic_set(&held_now, 1);
++            k_work_reschedule(&held_work, K_NO_WAIT);
+         }
+         return;
+     }
+     if (action == BUTTON_UP) {
+         audio_early_cancel();
++        if (atomic_cas(&held_now, 1, 0)) {
++            k_work_reschedule(&held_work, K_NO_WAIT);
++        }
+         return;
+     }
+ 
+@@ -132,6 +169,10 @@
+ 
+     case BUTTON_LONG_PRESS:
+ 	LOG_DBG("LONG_PRESS (>1s holding) state=%d", state);
++	/* The driver reports no BUTTON_UP after a hold. The host is not told
++	 * either: the stop follows, and until then this is no silence. */
++	atomic_clear(&held_now);
++	atomic_clear(&held_told);
+ 	if (state == CLIP_STATE_RECORDING || state == CLIP_STATE_PAUSED) {
+ 		/* Stop recording immediately, vibrate to confirm.
+ 		 * User can continue holding for power-off (LEVEL_1/2/3).
