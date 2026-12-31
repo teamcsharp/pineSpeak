@@ -20,7 +20,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, camera, clips, commands, devices, learning, product_icons, references, rewrite
+from . import archive, board, camera, clips, commands, devices, learning, pictures, product_icons, references, rewrite
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -603,8 +603,10 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.post(base + "/notebook/board")
     async def board_add(request: Request, name: str = Query(min_length=1, max_length=400), page: str | None = Query(None, pattern=archive.ID),
-                        folder: str = Query("", max_length=2000), client=write):
-        """Put a file on the Quick Board, or add it to a page. The body is the file; `folder` is its place in a dropped folder."""
+                        folder: str = Query("", max_length=2000), fit: bool = False, client=write):
+        """Put a file on the Quick Board, or add it to a page. The body is the file; `folder` is its place in a dropped folder.
+
+        Pictures of a document (`fit`, or any page that is not on the board) are kept at 5 MB at most; the board hands files on as they are."""
         length = int(request.headers.get("content-length") or 0)
         board_dir.mkdir(parents=True, exist_ok=True)
         if length > board.MAX_FILE:
@@ -625,11 +627,23 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                 raise HTTPException(400, "The file did not arrive whole. Try again.")
             draft.replace(path)
 
+            def fitting():
+                if not page or folder or board.kind(name) != "Pictures":
+                    return name, size, digest.hexdigest()
+                with store.connection() as db:
+                    row = db.execute("SELECT board FROM prompts WHERE id=?", (page,)).fetchone()
+                if row is None or row["board"] and not fit:
+                    return name, size, digest.hexdigest()
+                now = pictures.fit(path, name)
+                with path.open("rb") as file:
+                    return now, path.stat().st_size, hashlib.file_digest(file, "sha256").hexdigest()
+            name, size, sha = await asyncio.to_thread(fitting)
+
             def keep():
                 with store.connection() as db:
                     db.execute("BEGIN IMMEDIATE")
                     pid = page or archive.create(db, "", (board.clean_folder(folder).split("/")[0] if folder else "") or board.clean_name(name), board=True, empty=True)["id"]
-                    board.add(db, pid, name, blob, size, digest.hexdigest(), folder)
+                    board.add(db, pid, name, blob, size, sha, folder)
                     return archive.get(db, pid)
             made = await asyncio.to_thread(keep)
             kept = True

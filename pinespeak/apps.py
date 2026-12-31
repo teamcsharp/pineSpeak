@@ -59,6 +59,47 @@ def ours(folder):
         to.write_bytes(data)
 
 
+def name_programs(app):
+    """Electron's helpers do not say which program is theirs, and the signer leaves such a helper out of the seal without an error."""
+    for plist in Path(app).glob("Contents/Frameworks/*.app/Contents/Info.plist"):
+        about = plistlib.loads(plist.read_bytes())
+        if not about.get("CFBundleExecutable"):
+            about["CFBundleExecutable"] = plist.parent.parent.stem
+            plist.write_bytes(plistlib.dumps(about))
+
+
+def unsealed(app):
+    """What macOS would object to: everything in a signed program that its seal does not name, or names with another content."""
+    root, wrong = Path(app) / "Contents", []
+    try:
+        about, seal = plistlib.loads((root / "Info.plist").read_bytes()), plistlib.loads((root / "_CodeSignature/CodeResources").read_bytes())["files2"]
+    except (OSError, KeyError, ValueError):
+        return [Path(app).name]
+    own = {"Info.plist", "PkgInfo", "MacOS/" + str(about.get("CFBundleExecutable"))}
+
+    def look(folder):
+        for at in sorted(folder.iterdir()):
+            name = at.relative_to(root).as_posix()
+            entry = seal.get(name)
+            if at.is_dir() and not at.is_symlink():
+                if at.suffix in (".app", ".framework"):  # signed by itself; the seal holds its fingerprint
+                    if not isinstance(entry, dict) or not entry.get("cdhash"):
+                        wrong.append(name)
+                    if at.suffix == ".app":
+                        wrong.extend(f"{name}/{n}" for n in unsealed(at))
+                elif name != "_CodeSignature":
+                    look(at)
+            elif name in own or at.name in (".DS_Store", "locversion.plist"):
+                continue
+            elif at.is_symlink():
+                if not isinstance(entry, dict) or entry.get("symlink") != os.readlink(at):
+                    wrong.append(name)
+            elif not isinstance(entry, dict) or not (entry.get("cdhash") or entry.get("hash2") == hashlib.sha256(at.read_bytes()).digest()):
+                wrong.append(name)
+    look(root)
+    return wrong + [name for name, entry in seal.items() if not (root / name).exists() and not (root / name).is_symlink() and not (isinstance(entry, dict) and entry.get("optional"))]
+
+
 class Apps:
     def __init__(self, folder, address, name="pine.local", port=80):
         port = "" if port == 80 else f":{port}"
@@ -151,6 +192,7 @@ class Apps:
                 step("Adding Python and the notebook")
                 self._python(resources)
             self._describe(app, kind)
+            name_programs(app)
             step("Signing it")
             with tarfile.open(signer) as tar:
                 tar.extractall(work / "signer", filter="data")
@@ -158,6 +200,8 @@ class Apps:
             said = subprocess.run([str(tool), "sign", str(app)], capture_output=True, text=True, timeout=600)
             if said.returncode:
                 raise RuntimeError("It could not be signed: " + said.stderr.strip()[-300:])
+            if left := unsealed(app):
+                raise RuntimeError("macOS would not accept its signature: " + ", ".join(left[:4]))
             step("Packing it")
             draft = work / "app.zip"
             subprocess.run(["zip", "-qry", "-6", str(draft), "PineNote.app"], cwd=work, check=True)

@@ -276,7 +276,7 @@ html,body{margin:0;height:100%;overflow:hidden;cursor:crosshair;user-select:none
 .t{position:fixed;padding:6px 11px;background:#161e19;border:1px solid #47614f;border-radius:6px;white-space:nowrap;pointer-events:none}#n{display:none}#h{top:24px;left:50%;transform:translateX(-50%);font-size:14px;padding:10px 16px}
 </style><div id="b"></div><div class="t" id="n"></div><div class="t" id="h"></div><script>
 const D=${JSON.stringify(data).replace(/</g, '\\u003c')},b=document.getElementById('b'),n=document.getElementById('n'),h=document.getElementById('h'),R=10;let from=null,over=null,drawn=null;
-h.textContent='Click a window to lock on to it, or draw a region. '+(D.locked?'Esc stops the repeat capture of '+D.locked:'Esc closes this');
+h.textContent=D.once?'Draw a region, or click a window. Esc goes back':'Click a window to lock on to it, or draw a region. '+(D.locked?'Esc stops the repeat capture of '+D.locked:'Esc closes this');
 const lines=k=>[0,k?innerHeight:innerWidth].concat(...D.items.map(o=>k?[o.sides[1]?o.y:null,o.sides[3]?o.y+o.h:null]:[o.sides[0]?o.x:null,o.sides[2]?o.x+o.w:null])).filter(v=>v!==null);
 const snap=(v,k,free)=>free?v:lines(k).reduce((best,l)=>Math.abs(l-v)<Math.min(R,Math.abs(best-v)||R)||best===v&&Math.abs(l-v)<R?l:best,v);
 const show=(x,y,w,t,text,cls)=>{b.className='on '+cls;Object.assign(b.style,{left:x+'px',top:y+'px',width:w+'px',height:t+'px'});n.style.display='block';n.textContent=text;const s=n.getBoundingClientRect();n.style.left=Math.max(6,Math.min(innerWidth-s.width-6,x+8))+'px';n.style.top=Math.max(6,Math.min(innerHeight-s.height-6,y+8))+'px';};
@@ -299,19 +299,25 @@ async function pickArea() {
   note('Repeat capture: choose a window or region');
   const [{items}, mutes] = await Promise.all([ask('/local/windows'), ask('/local/mute')]);
   if (picking) return;
+  const got = await chooseArea(items, {locked: mutes.area ? mutes.area.name || 'a region' : ''});
+  if (got || got === null && mutes.area) await setArea(got);
+}
+// A veil over every screen, to draw a region on or click a window.
+async function chooseArea(items, words) {
+  let finish = null;  // of this choice only: a veil may report late that it is gone
   const veils = screen.getAllDisplays().map(d => {
-    const w = new BrowserWindow({...d.bounds, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, enableLargerThanScreen: true, skipTaskbar: true, alwaysOnTop: true, title: 'PineSpeak repeat capture', backgroundColor: '#00000000',
+    const w = new BrowserWindow({...d.bounds, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, enableLargerThanScreen: true, skipTaskbar: true, alwaysOnTop: true, title: 'PineSpeak capture', backgroundColor: '#00000000',
       webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
     w.setAlwaysOnTop(true, 'screen-saver');
     w.webContents.on('will-navigate', e => e.preventDefault());
-    w.webContents.on('render-process-gone', () => picking?.()); w.on('closed', () => picking?.());  // never left waiting for a veil that is gone; the lock stays
+    w.webContents.on('render-process-gone', () => finish?.()); w.on('closed', () => finish?.());  // never left waiting for a veil that is gone; the lock stays
     const here = items.map(o => { const r = screen.screenToDipRect(null, {x: o.left, y: o.top, width: o.width, height: o.height}); return {hwnd: o.hwnd, name: o.name, sides: o.sides, x: r.x - d.bounds.x, y: r.y - d.bounds.y, w: r.width, h: r.height}; });
     w.webContents.once('did-finish-load', () => { if (w.isDestroyed()) return; w.setBounds(d.bounds); w.show(); if (d.id === screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id) w.focus(); });
-    void w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(AREA({items: here, scale: d.scaleFactor, locked: mutes.area ? mutes.area.name || 'a region' : ''})));
+    void w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(AREA({items: here, scale: d.scaleFactor, ...words})));
     return {w, d};
   });
   const got = await new Promise(done => {
-    picking = done;
+    picking = finish = done;
     globalShortcut.register('Escape', () => done(null));
     for (const {w, d} of veils) w.webContents.ipc.on('area:done', (e, a) => {
       if (Number.isInteger(a?.hwnd)) return done({kind: 'window', hwnd: a.hwnd});
@@ -323,7 +329,24 @@ async function pickArea() {
   });
   picking = null; globalShortcut.unregister('Escape');
   for (const {w} of veils) if (!w.isDestroyed()) w.destroy();
-  if (got || got === null && mutes.area) await setArea(got);
+  return got;
+}
+// One picture of the screen for the page: PineNote steps aside while it is drawn, and is back as soon as it is taken.
+async function snip() {
+  if (picking || !notebook) return null;
+  const mine = notebook;
+  let got = null;
+  mine.hide();
+  try {
+    const {items} = await ask('/local/windows');
+    if (picking) return null;
+    got = await chooseArea(items, {once: true});
+    if (got) { await new Promise(r => setTimeout(r, 90)); await ask('/local/snip', {area: got}); }  // the veil is off the screen by then
+  } finally { if (!mine.isDestroyed()) { mine.show(); mine.focus(); } }
+  if (!got) return null;
+  const r = await fetch(API + '/local/snip', {signal: AbortSignal.timeout(20000)});
+  if (!r.ok) throw Error('The picture did not arrive');
+  return r.arrayBuffer();
 }
 // What the widget was asked to do and what came of it: kept on this PC, so that a click that did nothing can be found.
 const CLICKS = path.join(HOME, 'widget-clicks.log');
@@ -627,6 +650,7 @@ async function capture(request, done) {
     done(video ? {video, ...(want.sound ? {audio: 'loopback'} : {})} : null);
   } catch { try { done(null); } catch {} }
 }
+ipcMain.handle('window:snip', async e => { if (!from(e, notebook)) return null; try { return {png: await snip()}; } catch (x) { return {wrong: x.message}; } });
 ipcMain.handle('widget:state', e => from(e, notebook) ? shown() : null);
 ipcMain.handle('widget:switch', (e, want) => { if (from(e, notebook) && ['on', 'off', 'toggle'].includes(want)) switchWidget(want); return shown(); });
 ipcMain.handle('widget:startup', (e, on) => { if (from(e, notebook)) keep({startup: on === true}); return shown(); });

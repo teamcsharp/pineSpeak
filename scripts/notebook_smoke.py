@@ -35,7 +35,7 @@ def until(check, what, seconds=8):
             if "context was destroyed" not in str(exc):
                 raise
         time.sleep(.05)
-    raise AssertionError("Timed out: " + what)
+    raise AssertionError("Timed out: " + (what() if callable(what) else what))
 
 
 def renamed(data):
@@ -1515,7 +1515,7 @@ def into_the_document(page, app, shots):
     page.keyboard.press("Enter")  # a new line is not what was said
     page.keyboard.type("typed by hand")
     assert spoken("nabu_s2", "And a second idea, a moment later.")
-    until(lambda: [x[:2] for x in lines()] == [["My thoughts", False], ["The first thing I say while walking around.", True], ["typed by hand", False], ["And a second idea, a moment later.", True], ["", False]], "in order: " + str(lines()))
+    until(lambda: [x[:2] for x in lines()] == [["My thoughts", False], ["The first thing I say while walking around.", True], ["typed by hand", False], ["And a second idea, a moment later.", True], ["", False]], lambda: "in order: " + str(lines()))
     note = lambda n: page.evaluate("n => { const p = document.querySelectorAll('#doc .body p[data-said]')[n]; return p ? getComputedStyle(p, '::after').content : ''; }", n)
     until(lambda: "Nabu" in note(0) and "Idea" in note(1) and ("AM" in note(0) or "PM" in note(0)), "the notes")
     assert "Nabu" not in body.inner_text()
@@ -3443,6 +3443,100 @@ def card(browser, port, shots, problems):
     page.close()
 
 
+def media(browser, playwright, port, shots, problems):
+    """Pictures and files on the line one is writing on: pasted, from the camera, and cut out of the screen."""
+    import io
+    import random
+
+    from PIL import Image
+    picture = io.BytesIO()
+    Image.frombytes("RGB", (400, 260), random.Random(1).randbytes(400 * 260 * 3)).save(picture, "PNG")
+    picture = picture.getvalue()
+    paste = """([files, html]) => { const d = new DataTransfer(); for (const [n, t, b] of files) d.items.add(new File([Uint8Array.from(atob(b), c => c.charCodeAt(0))], n, {type: t})); if (html) d.setData('text/html', html);
+        document.activeElement.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); }"""
+    import base64
+    b64 = base64.b64encode(picture).decode()
+    order = "[...document.querySelector('#doc .body').children].map(n => n.querySelector('img') ? 'img:' + (n.querySelector('img').dataset.file ? 'kept' : 'new') : n.textContent.trim())"
+    for phone in (False, True):
+        how = {k: v for k, v in playwright.devices["iPhone 13"].items() if k != "default_browser_type"} if phone else {"viewport": {"width": 1300, "height": 860}}
+        page = browser.new_context(**how).new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        page.goto(f"http://127.0.0.1:{port}/notebook")
+        page.fill("#token", "t" * 20)
+        page.click("#connect button")
+        page.locator("#rows .row").first.wait_for()
+        page.locator("#rows .row").nth(2 if phone else 1).click()
+        body = page.locator("#doc .body").first
+        body.click()
+        is_so = lambda want: until(lambda: (page.wait_for_timeout(60), page.evaluate(order) == want)[1], lambda: f"{want}, not {page.evaluate(order)}")
+        page.evaluate("""() => { const b = document.querySelector('#doc .body'); b.focus(); b.innerHTML = '<p>One</p><p>Two</p>'; const r = document.createRange(); r.setStart(b.firstChild.firstChild, 3); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.dispatchEvent(new Event('input')); }""")
+        page.wait_for_timeout(200)
+        page.evaluate(paste, [[["image.png", "image/png", b64]], '<img src="https://elsewhere.example/a.png">'])
+        is_so(["One", "img:kept", "", "Two"])
+        page.keyboard.type("after")
+        is_so(["One", "img:kept", "after", "Two"])
+        page.evaluate(paste, [[["notes.pdf", "application/pdf", b64], ["b.png", "image/png", b64]], ""])
+        is_so(["One", "img:kept", "after", "img:kept", "img:kept", "", "Two"])
+        if phone:
+            until(lambda: page.locator("#touchbar").is_visible(), "the bar for writing")
+            with page.expect_file_chooser() as chosen:
+                page.locator('#touchbar [title="Take a picture"]').tap()
+            assert page.evaluate("document.querySelector('input[capture]').accept") == "image/*"
+            chosen.value.set_files({"name": "image.jpg", "mimeType": "image/jpeg", "buffer": picture})
+            is_so(["One", "img:kept", "after", "img:kept", "img:kept", "img:kept", "", "Two"])
+            assert page.evaluate("[...document.querySelectorAll('#doc .body img')].at(-1).alt").startswith("Photo 2")
+        elif shots:
+            page.screenshot(path=shots[0])
+        if phone and shots:
+            page.screenshot(path=shots[0].replace(".png", "-phone.png"))
+        page.wait_for_timeout(1500)
+        kept = page.evaluate("api('/notebook/pages/' + encodeURIComponent(document.querySelector('#doc .sec').dataset.id)).then(p => [p.page, p.files.length])")
+        assert kept[0].count("data-file=") == kept[1] == (4 if phone else 3), kept[1]
+        page.context.close()
+    if "--safari" in sys.argv:
+        return
+    page = browser.new_context(viewport={"width": 1300, "height": 860}).new_page()  # the PineSpeak window, with a stand-in for its program
+    page.on("pageerror", lambda e: problems.append(str(e)))
+
+    def pinelink(route):
+        url = route.request.url
+        if url.endswith("/notebook"):
+            answer = route.fetch()
+            return route.fulfill(response=answer, body=answer.text().replace('name="notebook-api" content=""', 'name="notebook-api" content="/api/v1/pinespeak"'))
+        if "/local/" in url:
+            return route.fulfill(status=404, json={"detail": "not here"})
+        route.continue_(headers={**route.request.headers, "authorization": "Bearer " + "t" * 20})
+    page.route("**/*", pinelink)
+    page.add_init_script("""window.snips = 0; window.pineWindow = {switchWidget: async () => ({on: true}), widget: async () => ({on: true}), onWidget() {}, widgetAtStart: async () => ({}), snip: async () => { snips++; if (snips === 2) return {png: null}; if (snips === 3) return {wrong: 'No picture was taken'}; return {png: Uint8Array.from(atob('%s'), c => c.charCodeAt(0)).buffer}; }};""" % b64)
+    page.goto(f"http://localhost:{port}/notebook")
+    page.locator("#rows .row").nth(3).click()
+    body = page.locator("#doc .body").first
+    body.click()
+    page.keyboard.press("Control+End")
+    b = body.bounding_box()
+
+    def pill():
+        page.mouse.move(b["x"] + 60, b["y"] + 6)
+        page.mouse.move(b["x"] + 66, b["y"] + 9)
+        until(page.locator("#pill").is_visible, "the buttons by the line")
+    pill()
+    names = page.evaluate("[...document.querySelectorAll('#pill button')].map(b => b.getAttribute('aria-label'))")
+    assert names[1:3] == ["Capture the screen", "Record a film for this page"], names
+    if shots:
+        page.locator("#pill").screenshot(path=shots[0].replace(".png", "-pill.png"))
+    page.locator("#pill button").nth(1).click()
+    count = lambda: page.locator("#doc .body img[data-file]").count()
+    until(lambda: (page.wait_for_timeout(60), count() == 1)[1], "the picture of the screen")
+    pill()
+    page.locator("#pill button").nth(1).click()
+    page.wait_for_timeout(300)
+    assert count() == 1 and page.evaluate("document.activeElement.matches('.body')"), "Esc leaves the page as it was"
+    pill()
+    page.locator("#pill button").nth(1).click()
+    until(lambda: (page.wait_for_timeout(60), "No picture was taken" in page.locator("#say").inner_text())[1], "what went wrong")
+
+
 def pocket(browser, playwright, port, shots, problems):
     """PineNote on an iPhone and an iPad, upright and on its side."""
     for name, device, turned in (("iPhone", "iPhone 13", False), ("iPhone-side", "iPhone 13 landscape", True), ("iPad", "iPad Pro 11", False), ("iPad-side", "iPad Pro 11 landscape", True)):
@@ -3558,6 +3652,14 @@ def main():
         problems = []
         with sync_playwright() as p:
             browser = p.webkit.launch() if "--safari" in sys.argv else p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--host-resolver-rules=MAP pine.local 127.0.0.1", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            if "--media" in sys.argv:
+                media(browser, p, port, shots, problems)
+                assert not problems, problems
+                print("notebook media passed")
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                return
             if "--pocket" in sys.argv or "--card" in sys.argv:
                 card(browser, port, shots, problems) if "--card" in sys.argv else pocket(browser, p, port, shots, problems)
                 browser.close()

@@ -363,3 +363,22 @@ def test_a_picture_in_the_text_keeps_its_file_also_on_a_copy(tmp_path):
         assert "data-file" not in archive.clean(f'<img src="{look}" data-file="../x">') and archive.clean(f'<img data-file="{fid}">') == ""
         copy = archive.arrange(db, [page], copy=True)[0]
         assert copy["files"][0]["id"] != fid and copy["page"] == text.replace(fid, copy["files"][0]["id"])
+
+
+def test_one_picture_of_the_screen_for_the_page(pinelink, monkeypatch):
+    raw = bytes((1, 2, 3, 0)) * (20 * 16)
+    asked = []
+    monkeypatch.setattr(link, "grab_region", lambda *box: (asked.append(box), (*box, raw))[1])
+    region = {"area": {"kind": "region", "left": -30, "top": 5, "width": 20, "height": 16}}
+    assert ask(pinelink, "GET", "/local/snip")[0] == 404
+    assert ask(pinelink, "POST", "/local/snip", json.dumps(region).encode())[0] == 200 and asked == [(-30, 5, 20, 16)]
+    status, png, _ = ask(pinelink, "GET", "/local/snip")
+    assert status == 200 and png == link.screen_png(20, 16, raw)
+    assert ask(pinelink, "GET", "/local/snip")[0] == 404  # handed out once
+    assert ask(pinelink, "POST", "/local/snip", json.dumps({"area": {"kind": "region", "left": 0, "top": 0, "width": 2, "height": 2}}).encode())[0] == 409
+
+    def fails(*_):
+        raise OSError("the screen could not be read")
+    monkeypatch.setattr(link, "grab_region", fails)
+    status, said, _ = ask(pinelink, "POST", "/local/snip", json.dumps(region).encode())
+    assert status == 409 and "could not be read" in said.decode()

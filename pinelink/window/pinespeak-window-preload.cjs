@@ -6,6 +6,7 @@ try { for (const [k, v] of Object.entries(ipcRenderer.sendSync('window:back') ||
 contextBridge.exposeInMainWorld('pineWindow', {
   screens: () => ipcRenderer.invoke('film:screens'),
   chooseScreen: (id, sound) => ipcRenderer.invoke('film:choose', id, sound),
+  snip: () => ipcRenderer.invoke('window:snip'),
   widget: () => ipcRenderer.invoke('widget:state'),
   switchWidget: want => ipcRenderer.invoke('widget:switch', want),
   widgetAtStart: on => ipcRenderer.invoke('widget:startup', on),

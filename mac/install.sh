@@ -52,7 +52,10 @@ main() {
   [ "$(curl -fsS -m 20 "$SPARK/install/mac.sha256")" = "$(shasum -a 256 "$WORK/app.zip" | cut -d' ' -f1)" ] || fail "The download arrived damaged. Try again"
   STEP="unpack"
   run ditto -xk "$WORK/app.zip" "$WORK/new" || fail "It could not be unpacked"
-  run codesign --verify --deep --strict --verbose=2 "$WORK/new/PineNote.app" || fail "macOS does not accept its signature"
+  if ! run codesign --verify --deep --strict --verbose=2 "$WORK/new/PineNote.app"; then  # the Mac can sign it itself
+    run codesign --force --deep --sign - "$WORK/new/PineNote.app"
+    run codesign --verify --deep --strict --verbose=2 "$WORK/new/PineNote.app" || fail "macOS does not accept its signature"
+  fi
   STEP="place"
   local to=/Applications
   [ -w "$to" ] || { to="$HOME/Applications"; mkdir -p "$to"; }

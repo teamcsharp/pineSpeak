@@ -2,6 +2,14 @@
 
 ## December 30, 2026
 
+Paste pictures, films and files of any kind on the line you write on, on phones and tablets too. The bar above a phone's keyboard now begins with **Take a picture** and **Pictures, films and files**. The cursor stays where you write while they are sent.
+
+Pictures in documents are never over 5 MB: Spark makes larger ones smaller, stands photos upright and turns an iPhone's HEIC into JPEG. Files in PineShare stay exactly as they are.
+
+PineNote for the Mac installs on macOS 26. The first Mac turned it down, and its report said why: the signature did not name four of its parts. Spark now checks that before it hands the program out.
+
+A screen icon beside the cursor, between the microphone and the camera, takes a picture of what is behind PineNote. PineNote steps aside, you draw a region or click a window, and the picture stands on your line.
+
 A new anxiety sound plays on your PC while a silence runs out, until your words are typed. Speak again and it stops. Press the pendant's button and you do not hear it at all. Paste a YouTube link, choose the part on its wave, and that is the sound. It is in the microphone's right-click menu and in the widget's Options.
 
 PineNote is a program for the Mac. Paste one line into Terminal on the Mac, and it is installed, let in and started, now and at every login. The pendant and Nabu then type into the Mac you point at the pine tree on. If an installation goes wrong, Spark is told what happened, and the computer symbol in PineNote lists it.

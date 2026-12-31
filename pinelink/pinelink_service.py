@@ -5064,6 +5064,28 @@ def make_handler(service: PineLinkService):
                 if sub == "/local/windows" and method == "GET":  # what a repeated capture can be locked on to
                     self._send_raw(200, json.dumps({"items": [{**{k: o[k] for k in ("hwnd", "left", "top", "width", "height", "sides")}, "name": program_name(o["path"])} for o in open_windows()]}).encode("utf-8"))
                     return
+                if sub == "/local/snip":  # one picture of a window or region, for the page: taken at once, made into a file when it is fetched
+                    if method == "GET":
+                        got, service.snipped = getattr(service, "snipped", None), None
+                        if got is None:
+                            self._send_raw(404, b'{"detail":"There is no picture"}')
+                        else:
+                            self._send_raw(200, screen_png(*got[2:]), "image/png")
+                        return
+                    area = clean_area(self._read_json().get("area"))
+                    if area is None:
+                        self._send_raw(409, b'{"detail":"That window or region is gone"}')
+                        return
+                    try:
+                        one = find_window(area) if area["kind"] == "window" else area
+                        if one is None:
+                            raise OSError("that window is closed or minimized")
+                        service.snipped = grab_window(one) if area["kind"] == "window" else grab_region(area["left"], area["top"], area["width"], area["height"])
+                    except OSError as exc:
+                        self._send_raw(409, json.dumps({"detail": f"No picture was taken: {exc}"}).encode("utf-8"))
+                        return
+                    self._send_raw(200, b'{"taken":true}')
+                    return
                 if sub == "/local/widgets" and method == "GET":  # other small windows on the desktop, for making PineSpeak's as large
                     self._send_raw(200, json.dumps({"items": small_windows()}).encode("utf-8"))
                     return

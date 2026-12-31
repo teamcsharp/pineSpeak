@@ -243,3 +243,29 @@ def test_the_installer(tmp_path, env, args, ok, step, word):
         assert (home / "Library/Application Support/PineNote/join").read_text() == "123456"
         assert "PineNote.app/Contents/MacOS/PineNote" in (home / "Library/LaunchAgents/local.pinespeak.pinenote.plist").read_text()
         assert (home / "Applications/PineNote.app/Contents/Resources/app/pine.json").exists()
+
+
+def test_the_seal_names_everything_macos_looks_at(tmp_path):
+    """macOS 26 turned the first one away: "file added: Electron Helper.app"."""
+    import plistlib
+    app = tmp_path / "PineNote.app"
+    helper = app / "Contents/Frameworks/Electron Helper (GPU).app/Contents"
+    for folder in (helper / "MacOS", helper / "_CodeSignature", app / "Contents/_CodeSignature", app / "Contents/Resources"):
+        folder.mkdir(parents=True)
+    (helper / "MacOS/Electron Helper (GPU)").write_bytes(b"program")
+    (helper / "Info.plist").write_bytes(plistlib.dumps({"CFBundleName": "Electron Helper (GPU)"}))
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "PineNote"}))
+    (app / "Contents/Resources/a.txt").write_bytes(b"a")
+    apps.name_programs(app)
+    assert plistlib.loads((helper / "Info.plist").read_bytes())["CFBundleExecutable"] == "Electron Helper (GPU)"
+    seal = lambda at, **files: (at / "_CodeSignature/CodeResources").write_bytes(plistlib.dumps({"files2": files}))
+    seal(helper)
+    text = {"hash2": hashlib.sha256(b"a").digest()}
+    seal(app / "Contents", **{"Resources/a.txt": text})
+    assert apps.unsealed(app) == ["Frameworks/Electron Helper (GPU).app"]
+    seal(app / "Contents", **{"Resources/a.txt": text, "Frameworks/Electron Helper (GPU).app": {"cdhash": b"x" * 20}})
+    assert apps.unsealed(app) == []
+    (app / "Contents/Resources/a.txt").write_bytes(b"changed")
+    assert apps.unsealed(app) == ["Resources/a.txt"]
+    (app / "Contents/Resources/a.txt").unlink()
+    assert apps.unsealed(app) == ["Resources/a.txt"]

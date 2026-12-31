@@ -23,7 +23,7 @@ ID = r"^[0-9a-f]{32}$"
 MAX_FILE = 8 * 1024 ** 3
 KEEP_FREE = 20 * 1024 ** 3  # Spark's disk also holds the library
 _KINDS = {
-    "Pictures": "png jpg jpeg jfif gif webp bmp svg avif ico tif tiff heic psd psb kra xcf exr hdr tga dds raw cr2 nef dng",
+    "Pictures": "png jpg jpeg jfif gif webp bmp svg avif ico tif tiff heic heif psd psb kra xcf exr hdr tga dds raw cr2 nef dng",
     "Videos": "mp4 webm mov m4v mkv avi wmv mpg mpeg ts",
     "Playlists": "m3u m3u8 pls xspf wpl asx cue",
     "Audio": "mp3 wav ogg opus flac m4a aac aif aiff wma mid midi",
