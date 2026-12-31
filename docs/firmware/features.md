@@ -20,6 +20,7 @@ What one and three presses do is chosen in **Pendant > Button presses**: PineNot
 - **Sent while you speak.** The sound goes to Spark in pieces of 3 seconds, so your words appear soon after you stop.
 - **Away from home** it records by itself and keeps everything in its own storage. When you are back, the recordings are fetched and written down. The car in PineNote lists them.
 - **No accidental recordings.** A hold within 1.3 seconds after a recording ended counts as the stop, not as a new start.
+- **It records without any connection**, onto its own memory card, and sends the recording when Spark is in reach again. Away from Spark it saves every 15 seconds.
 
 ## Watch mode
 
@@ -28,7 +29,6 @@ The pendant listens, and keeps only what follows one of your words: "idea", a pr
 ## The screen
 
 - **Glyphy** follows your voice while you speak, shows an emotion when you stop, and says how far your words are: Sending, Reading, Typed, History.
-- **It records without any connection**, onto its own memory card, and sends the recording when Spark is in reach again. Away from Spark it saves every 15 seconds.
 - **On the idle screen he is the battery**, and fills up with the charge. He winks from the side while recordings are being sent.
 - **Every 15 minutes** the Pine Link animation runs through, unless you choose another interval.
 - **Your own animations:** a GIF, a film or a picture for each of ten moments, in **Pendant > Animations**. At most 120 frames and 15 seconds each.
