@@ -22,6 +22,7 @@ from .watch import WatchMode
 from .ownwords import OwnWords
 from .plans import Plans
 from .rewrite import Rewriter
+from . import reserve
 from .titles import Titles
 from .button_link import ButtonLink
 from .nabu_dictation import ExternalDictationRouter
@@ -314,7 +315,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
 
     gadgets=Devices(store,worker,nabu,worker.commands,config)
     screen=PendantScreen(store,config.data_dir/"pendant_screen",config.clip_url)
-    titles=Titles(store,config.ollama_url,config.title_model)
+    titles=Titles(store,config.ollama_url,config.title_model,[*([reserve.Vllm(config.vllm_url)] if config.vllm_url else []),reserve.Processor()])
     plans=Plans(store,config.ollama_url,config.plan_model)
     watch=WatchMode(store,live,worker,screen,config.data_dir/"watch")
     speech=worker.casual=nabu.casual=Casual(store)

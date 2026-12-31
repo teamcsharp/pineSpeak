@@ -1,4 +1,5 @@
-"""Short titles for everything said, written in the background by a small model on Spark's own Ollama.
+"""Short titles for everything said, written in the background by a small model on Spark's own Ollama, or by
+another one (reserve.py) for as long as that does not answer.
 
 A title typed by hand always wins. Until a title is written, and for notes too short to sum up, a page
 is called by its first words.
@@ -29,6 +30,8 @@ SHAPE = {"type": "object", "properties": {"title": {"type": "string"}}, "require
 def tidy(title):
     """The model's answer as a title, or None when it is not usable."""
     title = re.sub(r"\s+", " ", str(title or "")).strip(" \"'`*#\u201c\u201d.,;:-")
+    if title == title.lower():  # a small model forgets the capitals
+        title = " ".join(w if n and w in ("a", "an", "and", "as", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with") else w[:1].upper() + w[1:] for n, w in enumerate(title.split()))
     return title if len(title) <= 90 and 2 <= len(title.split()) <= 14 else None
 
 
@@ -43,9 +46,40 @@ def excerpt(text):
 class Titles:
     # Gentle on purpose: Pine Box's shows use the same Ollama.
     IDLE, BETWEEN, AWAY, SETTLED = 4, 2, 60, 45
+    PATIENCE, REST = 25, 180  # seconds to wait for Ollama, and until it is asked again after it did not answer
 
-    def __init__(self, store, url, model):
+    def __init__(self, store, url, model, spares=()):
         self.store, self.url, self.model, self.task, self.problem = store, url, model, None, None
+        self.spares, self.resting, self.helper = list(spares), 0.0, None
+
+    async def ask(self, client, rules, note, shape, room, warmth):
+        """The answer of the first model that gives one. Ollama is asked first, but not while it rests."""
+        messages = [{"role": "system", "content": rules}, {"role": "user", "content": "<note>\n" + note + "\n</note>"}]
+        problem = None
+        if not self.spares or time.monotonic() >= self.resting:
+            try:
+                answer = await client.post("/api/chat", json={"model": self.model, "stream": False, "think": False, "format": shape,
+                                                              "options": {"temperature": warmth, "num_predict": room}, "messages": messages},
+                                           **({"timeout": httpx.Timeout(self.PATIENCE, connect=4)} if self.spares else {}))
+                answer.raise_for_status()
+                if self.helper:
+                    log.info("Titles are written by %s on Ollama again", self.model)
+                    self.helper = None
+                return answer.json()["message"]["content"]
+            except (httpx.HTTPError, KeyError, ValueError) as exc:
+                problem, self.resting = exc, time.monotonic() + self.REST
+        for spare in self.spares:
+            try:
+                said = await spare.ask(messages, shape, room)
+            except Exception as exc:
+                problem = problem or exc
+                continue
+            if self.helper != spare.name:
+                log.info("Titles go on with %s, as Ollama is busy", spare.name)
+                self.helper = spare.name
+            return said
+        self.resting = 0.0  # nobody answered: all are asked again next time
+        raise problem
 
     def next(self):
         """The newest page whose title is missing or older than its words. One being edited is left alone."""
@@ -59,12 +93,9 @@ class Titles:
             return None
         known = archive.meanings(text)
         rules = RULES + (" Words in it: " + "; ".join(known) + "." if known else "")
-        answer = await client.post("/api/chat", json={
-            "model": self.model, "stream": False, "think": False, "format": SHAPE, "options": {"temperature": 0.1, "num_predict": 60},
-            "messages": [{"role": "system", "content": rules}, {"role": "user", "content": "<note>\n" + excerpt(text) + "\n</note>"}]})
-        answer.raise_for_status()
+        said = await self.ask(client, rules, excerpt(text), SHAPE, 60, 0.1)
         try:
-            return self.store.apply_saved_vocabulary(tidy(json.loads(answer.json()["message"]["content"])["title"]))
+            return self.store.apply_saved_vocabulary(tidy(json.loads(said)["title"]))
         except (ValueError, KeyError, TypeError):
             return None
 
@@ -83,12 +114,9 @@ class Titles:
             return False
         text, found = row["text"], None
         if len(text.split()) >= 6:
-            answer = await client.post("/api/chat", json={
-                "model": self.model, "stream": False, "think": False, "format": LIST, "options": {"temperature": 0, "num_predict": 900},
-                "messages": [{"role": "system", "content": LIST_RULES}, {"role": "user", "content": "<note>\n" + text[:MAX_NOTE] + "\n</note>"}]})
-            answer.raise_for_status()
+            said = await self.ask(client, LIST_RULES, text[:MAX_NOTE], LIST, 900, 0)
             try:
-                found = reminders.checked(text, json.loads(answer.json()["message"]["content"]))
+                found = reminders.checked(text, json.loads(said))
             except (ValueError, KeyError, TypeError):
                 pass
         with self.store.connection() as db:
@@ -114,7 +142,7 @@ class Titles:
                     rest, self.problem = await self.step(client), None
                 except Exception as exc:
                     if self.problem is None:
-                        log.warning("Titles wait: %s on Ollama did not answer (%s)", self.model, type(exc).__name__)
+                        log.warning("Titles wait: %s did not answer (%s)", "no model" if self.spares else self.model + " on Ollama", type(exc).__name__)
                     self.problem, rest = type(exc).__name__, self.AWAY
                 await asyncio.sleep(rest)
 
@@ -126,3 +154,5 @@ class Titles:
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
+        for spare in self.spares:
+            await spare.close()

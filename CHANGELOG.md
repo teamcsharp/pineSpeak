@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+Titles no longer wait when Spark's Ollama is busy. A small reserve model on Spark's processor takes over by itself, and gives the work back once Ollama answers again.
+
 A recording that holds no real words, such as one started by accident while a game was playing, no longer fills your list with one sentence over and over. When the words look doubtful, Spark listens again in short pieces and keeps only what was clearly heard. A recording that is mostly noise goes to Failed captures, with its sound, and is not typed. The same second look brings back words in a real dictation where the transcriber got stuck.
 
 What Others Hear Instead has Random: another sound for every recording. All of them have their turn, your songs and the sounds from links too, before one comes again.

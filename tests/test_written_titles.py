@@ -129,3 +129,79 @@ def test_a_reminder_is_sorted_into_a_list_once(titles, items, used):
     got = page(titles, "capture:a")
     assert calls == [True, False] and got["title"] == "Wash Car and Buy Milk"
     assert got["steps"]["items"] == (items if used else ["Get the car washed and also the kitchen needs milk"])
+
+
+class Spare:
+    def __init__(self, name, *answers):
+        self.name, self.answers, self.asked, self.closed = name, list(answers), 0, False
+
+    async def ask(self, messages, shape, room):
+        self.asked += 1
+        said = self.answers[min(self.asked, len(self.answers)) - 1]
+        if isinstance(said, Exception):
+            raise said
+        return json.dumps({"title": said})
+
+    async def close(self):
+        self.closed = True
+
+
+def test_another_model_takes_over_and_gives_the_work_back(titles, caplog):
+    caplog.set_level("INFO")
+    far, near = Spare("vLLM", RuntimeError("off")), Spare("the reserve", "a pond for the garden")
+    titles.spares = [far, near]
+    titles.answer = lambda note: httpx.Response(503)
+    for n in range(3):
+        titles.store.save_capture(f"c{n}", "nabu", [("s", f"I want pond number {n} in the garden please")])
+    go(titles, 2)
+    assert len(titles.asked) == 1 and far.asked == near.asked == 2  # Ollama rests, and is not waited for again
+    assert sum("go on with the reserve" in r.message for r in caplog.records) == 1 and not any(r.levelname == "WARNING" for r in caplog.records)
+    assert sum(page(titles, f"capture:c{n}")["title"] == "A Pond for the Garden" for n in range(3)) == 2
+    titles.resting, titles.answer = 0, lambda note: "Third Garden Pond"
+    go(titles)
+    assert near.asked == 2 and titles.helper is None and any(page(titles, f"capture:c{n}")["title"] == "Third Garden Pond" for n in range(3))
+
+
+def test_nobody_answers_and_all_are_asked_again(titles):
+    titles.spares = [Spare("reserve", RuntimeError("no file"))]
+    titles.answer = lambda note: httpx.Response(503)
+    titles.store.save_capture("a", "nabu", [("s", "I want a pond in the garden please")])
+    for turn in (1, 2):
+        with pytest.raises(httpx.HTTPStatusError):
+            go(titles)
+        assert len(titles.asked) == titles.spares[0].asked == turn
+
+
+def test_the_small_model_starts_when_needed_and_ends_by_itself(tmp_path, monkeypatch):
+    import sys
+    from pinespeak import reserve
+    fake = tmp_path / "server.py"
+    fake.write_text("""import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def out(self, d):
+        b = json.dumps(d).encode(); self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self): self.out({})
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"])); self.out({"choices": [{"message": {"content": "hello"}}]})
+    def log_message(self, *a): pass
+HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()""")
+    spare = reserve.Processor()
+    monkeypatch.setattr(spare, "command", lambda: [sys.executable, str(fake), str(spare.port)])
+    monkeypatch.setattr(spare, "IDLE", 1)
+
+    async def run():
+        assert spare.process is None
+        assert await spare.ask([], {}, 5) == "hello"
+        first = spare.process
+        assert await spare.ask([], {}, 5) == "hello" and spare.process is first
+        await asyncio.sleep(2.6)
+        assert spare.process is None and first.returncode is not None
+        assert await spare.ask([], {}, 5) == "hello"
+        last = spare.process
+        await spare.close()
+        assert last.returncode is not None
+    asyncio.run(run())
+    monkeypatch.setattr(spare, "MODELS", tmp_path)
+    with pytest.raises(RuntimeError):
+        spare.file()
