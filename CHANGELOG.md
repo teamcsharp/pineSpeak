@@ -6,7 +6,7 @@ What others hear instead of your voice is now as loud as your voice. PineSpeak m
 
 The drumroll never lasts longer than two seconds. If the words are late it ends by itself, and it no longer starts once they are there.
 
-StageFright recordings with fewer than six words are not listed any more. In the StageFright list, the dot at the top shows them, sorted by one, two, three, four and five words, and deletes them as a set or in part. The tick puts one into the list. Their words, and the titles in every list, begin with a capital letter.
+StageFright recordings with fewer than six words are not listed any more. In the StageFright list, the dot at the top shows them, sorted by one, two, three, four and five words, and deletes them as a set or in part. The tick puts one into the list. A capture without a single word, only a hum or a cough, is never listed, whatever is attached to it. Their words, and the titles in every list, begin with a capital letter.
 
 Pictures and films beside a page have their own shape, without black borders, and follow a crop at once.
 

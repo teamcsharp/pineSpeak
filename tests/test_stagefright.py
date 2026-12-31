@@ -32,6 +32,15 @@ def test_a_text_begins_with_a_capital_letter():
     assert archive.begin("\u201cwell\u201d, they said") == "\u201cWell\u201d, they said"
 
 
+def test_a_sound_is_no_word():
+    from pinespeak import failed
+    for text in ("h-hum", "Hmm.", "Uh, um", "Mm-hmm", "oh", "Ha ha ha ha", "[music]", "Shh!"):
+        assert failed.words(text) == 0 and failed.kind(text) in ("sound", "silence") and failed.sure(text), text
+    for text in ("him", "mom", "ham", "home", "yes", "no", "Uh, buy bread"):
+        assert failed.words(text) and failed.kind(text) != "sound", text
+    assert failed.words("\ub9c8ir Jian") == 2 and failed.words("\u8b1d\u8b1d") == 1
+
+
 def test_recordings_of_a_few_words_are_not_listed(pinelink, tmp_path):  # noqa: F811
     box, listed = tmp_path / "out", lambda view: {i["text"]: i for i in pinelink.spark.get("/notebook/pages?view=" + view)[1]["items"]}  # noqa: E731
     said = ["Never", "Oh shit.", "Music for now.", "[music]", "This one has five words.", "But this one has six words."]
@@ -42,10 +51,17 @@ def test_recordings_of_a_few_words_are_not_listed(pinelink, tmp_path):  # noqa: 
     assert {t: i["short"] for t, i in listed("short").items()} == dict(zip(said, (1, 2, 3, 0, 5)))
     assert pinelink.spark.get("/notebook/days")[1]["counts"]["short"] == 5
     assert not listed("failed") and not listed("all")
+    # A sound is no word, even with something put into its page.
+    put(box, FILE.split("So this")[0].replace("-0304", "-0077") + "h-hum", "h.md")
+    link.StageFrightWords(pinelink.spark, box).look()
+    pid = listed("short")["H-hum"]["id"]
+    assert listed("short")["H-hum"]["short"] == 0
+    assert pinelink.spark.post("/notebook/pages/" + pid, {"page": "<p>H-hum</p><p><b></b></p>"})[0] == 200
+    assert "H-hum" in listed("short") and "H-hum" not in listed("stagefright") and "H-hum" not in listed("updated")
     # One that is kept by hand is listed like any other.
     pid = listed("short")["Oh shit."]["id"]
     assert pinelink.spark.post("/notebook/pages/" + pid, {"whole": True})[0] == 200
-    assert set(listed("stagefright")) == {"Oh shit.", said[-1]} and len(listed("short")) == 4
+    assert set(listed("stagefright")) == {"Oh shit.", said[-1]} and len(listed("short")) == 5
 
 
 def test_every_transcript_is_kept_in_a_list_of_its_own(pinelink, tmp_path):  # noqa: F811

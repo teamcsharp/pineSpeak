@@ -9,6 +9,15 @@ _WORD = re.compile(r"[^\W_]+(?:['\u2019-][^\W_]+)*")
 _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]")  # words are not set apart in these
 
 
+# Sounds that are written down like words, but say nothing. Parts of one, as in "h-hum", count each.
+_SOUND = re.compile(r"(?:h|m+|h+u+m+|h+m+|u+h+|u+m+|m+h+m*|a+h+|o+h+|e+h+|e+r+m*|h+u+h+|h+a+h?|u+g+h+|a+r+g+h+|p?s+h+|t+s+k+|p+f+t*)")
+
+
+def hums(said):
+    """Whether there is no word among these at all."""
+    return all(_SOUND.fullmatch(part) for word in said for part in re.split(r"['\u2019-]", word))
+
+
 @lru_cache(maxsize=20000)
 def kind(text):
     """Which kind of failed capture this is, or None for something that was said."""
@@ -18,6 +27,8 @@ def kind(text):
     said = [w.lower() for w in _WORD.findall(_MARKED.sub(" ", text))]
     if not said:
         return "sound" if _WORD.search(text) else "silence"
+    if hums(said):
+        return "sound"
     if len(said) <= 2:
         return "one" if len(set(said)) == 1 and len(said) == 1 else "two"
     if len(set(said)) == 1 or len(set(said)) == 2 and len(said) >= 6:
@@ -45,14 +56,17 @@ FEWEST = 6  # words. A recording of StageFright with fewer says nothing worth a 
 def words(text):
     """How many words a very short text has, or None if it is long enough to be listed."""
     text = (text or "").strip()
-    if len(text) > LONGEST or _NO_SPACES.search(text):
+    if len(text) > LONGEST:
         return None
-    n = len(_WORD.findall(_MARKED.sub(" ", text)))
+    said = [w.lower() for w in _WORD.findall(_MARKED.sub(" ", text))]
+    n = 0 if hums(said) else len(said)
+    if _NO_SPACES.search(text):  # about two letters to a word
+        n = max(n, len(_NO_SPACES.findall(text)) // 2)
     return n if n < FEWEST else None
 
 
-# Never one that was kept, changed or filed by hand.
-SHORT = "(short_words(prompts.text) IS NOT NULL AND whole<2 AND page IS NULL AND title IS NULL AND tags='[]' AND projects_set=0 AND parent IS NULL AND filed_day IS NULL AND NOT EXISTS(SELECT 1 FROM prompt_files f WHERE f.page=prompts.id) AND NOT EXISTS(SELECT 1 FROM prompt_book_pages b WHERE b.prompt_id=prompts.id))"
+# Never one that was kept, changed or filed by hand. One without any word is kept by the tick only.
+SHORT = "(short_words(prompts.text) IS NOT NULL AND whole<2 AND (short_words(prompts.text)=0 OR page IS NULL AND title IS NULL AND tags='[]' AND projects_set=0 AND parent IS NULL AND filed_day IS NULL AND NOT EXISTS(SELECT 1 FROM prompt_files f WHERE f.page=prompts.id) AND NOT EXISTS(SELECT 1 FROM prompt_book_pages b WHERE b.prompt_id=prompts.id)))"
 
 
 def use(db):

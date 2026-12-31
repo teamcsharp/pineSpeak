@@ -9,7 +9,7 @@ from pinespeak.store import Store
 
 @pytest.mark.parametrize("text,kind", [
     (".", "silence"), ("-", "silence"), ("", "silence"), ("*clap*", "sound"), ("*Click* *Click* *Click* *Click*", "sound"), ("[music]", "sound"),
-    ("Okay.", "one"), ("Hmm...", "one"), ("*cough* Okay.", "one"), ("Thank you.", "two"), ("For the", "two"), ("don't go", "two"),
+    ("Okay.", "one"), ("Hmm...", "sound"), ("*cough* Okay.", "one"), ("Thank you.", "two"), ("For the", "two"), ("don't go", "two"),
     ("So in the...", "cut"), ("Allow me to\u2026", "cut"), ("Test, test, test.", "repeat"), ("Man, man, man, man, man, man.", "repeat"),
     ("Reminder, call Blake back.", None), ("I have a request.", None), ("To the radio exploded.", None), ("Hey, can you hear me?", None),
     ("*BANG* So the page shows my go to it", None), ("Testing the automatic recording just to see if it's got...", None),
