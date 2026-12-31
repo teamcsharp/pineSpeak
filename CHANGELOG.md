@@ -2,6 +2,10 @@
 
 ## December 30, 2026
 
+Pendant > In my words, below Documentation, is the documentation of PineSpeak in the words it was asked for with. A model on Spark sorts every request about PineSpeak into chapters and topics; the sentences stay as they were spoken, each with a link to its request. New requests join a few minutes after they are said. A switch hidden at the right edge shows the pages as Professional, Technical or any other template of the robot: the old words shake, and the new ones turn over like the cards of a Rolodex.
+
+PineNote for the other devices in the house is on by itself. It is part of the service on Spark, so it is there while the computers are off, comes back by itself after a restart or a problem, and stays off only when somebody switches it off.
+
 In the pendant's documentation and source code, the whole column beside the text stays in place while you scroll. The link to the page on the web used to slide under the list above it.
 
 Words can become an entry of their own: select them on a page and drag them to the list, or right-click and choose Make It an Entry of Its Own. The new entry has the time, device and program of the first, and a title. What was spoken into a document gets its own header and recording back. With Ctrl the words also stay in the page.

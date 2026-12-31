@@ -187,6 +187,8 @@ def initialize(db, history_query):
     db.executescript(SCHEMA + board.SCHEMA + references.SCHEMA)
     from . import rewrite
     db.executescript(rewrite.SCHEMA)
+    from . import ownwords
+    db.executescript(ownwords.SCHEMA)
     have = {r["name"] for r in db.execute("PRAGMA table_info(prompts)")}
     for name, kind in _ADDED.items():
         if name not in have:

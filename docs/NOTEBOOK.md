@@ -181,6 +181,17 @@ Spark records every new build by itself. A new version appears at once with its 
 
 The box above the list searches all pages, or all files; the words found are marked. Links lead from page to page, and **Back to ...** returns. The manual and the source are read from the firmware's folder on Spark, so they always belong to the version on the pendant.
 
+## The documentation in my own words
+
+**Pendant > In my words** tells how PineSpeak was made with the sentences it was asked for with (`pinespeak/ownwords.py`).
+
+- A request belongs there when it was spoken into the pineSpeak project, or when it speaks of PineSpeak, PineNote, the pendant or Nabu elsewhere. Of the latter only the sentences about PineSpeak are used.
+- The model (`words_model`, `gemma4:12b-it-qat`) only answers with a chapter, a topic and the numbers of the sentences. The sentences come from the library, so none is made up. Only names that are often misheard are corrected, such as "dependent" for pendant. Sentences that mention a password are left out.
+- A request is read two minutes after its last change, never while somebody speaks, and again when its words change. A deleted request disappears from the pages.
+- The robot at the right edge appears when the mouse is over the page. It lists the templates. A topic is written the first time it is shown in a style and kept until its words, the template or the model change.
+
+Requests typed on the keyboard into another program are not in the library, and so not in these pages.
+
 ## An entry out of a part of a page
 
 Select the words and drag them to the list, or right-click them and choose **Make It an Entry of Its Own**. The new entry takes its header from the page it came from: the time, the device, the program and the computer. It gets a title of its own, and the projects it names. Hold Ctrl while letting go to leave the words in the page as well. Ctrl+Z puts them back into the page.
@@ -192,6 +203,8 @@ A paragraph that was spoken into the open document already has an entry, which w
 Sounds are not words: descriptions such as `*sad music*`, `[Music]` or `(laughs)` are taken out before anything is saved or typed.
 
 ## On your phone, tablet and other computers
+
+This is part of the service on Spark. It is on by itself, needs no computer, and stays on until it is switched off in its window.
 
 Press the computer symbol in the middle of PineNote's title bar. It switches PineNote on for the devices in the house (the symbol turns green) and shows:
 

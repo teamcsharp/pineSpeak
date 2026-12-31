@@ -25,7 +25,7 @@ def test_a_device_is_let_in_with_the_code_and_shut_out_again(app, config):  # no
     async def go():
         share = app.state.share
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://computer:8179", headers=auth("write-test-token")) as computer:
-            assert (await computer.get(BASE + "/share")).json()["on"] is False
+            assert (await computer.get(BASE + "/share")).json()["on"] is True  # unless somebody switched it off
             assert (await computer.post(BASE + "/share/code", json={})).status_code == 409
             assert (await computer.post(BASE + "/share", json={"on": True})).json()["open"] is True
             await asyncio.sleep(0.2)
@@ -109,3 +109,32 @@ def test_the_picture_to_scan():
     assert len(dots) == len(dots[0]) == 29 and dots[0][:8] == [True] * 7 + [False]
     with pytest.raises(ValueError):
         matrix("x" * 90)
+
+
+def test_it_is_on_by_itself_opens_when_the_port_is_free_again_and_stays_off_once_switched_off(tmp_path, monkeypatch):
+    import socket
+    monkeypatch.setattr("pinespeak.share.AGAIN", 0.05)
+
+    async def app(scope, receive, send):
+        pass
+
+    async def go():
+        taken = socket.socket()
+        taken.bind(("0.0.0.0", 0))
+        taken.listen()
+        share = Share(tmp_path, "127.0.0.1", taken.getsockname()[1], announce=False)
+        share.app = app
+        await share.start()
+        assert share.kept["on"] and not share.open and "taken" in share.error
+        taken.close()
+        await asyncio.sleep(0.4)
+        assert share.open and not share.error
+        await share.switch(False)
+        await asyncio.sleep(0.2)
+        assert not share.open
+        later = Share(tmp_path, "127.0.0.1", 0, announce=False)
+        later.app = app
+        await later.start()
+        assert not later.kept["on"] and not later.open
+        await share.close()
+    asyncio.run(go())

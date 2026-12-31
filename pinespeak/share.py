@@ -1,6 +1,7 @@
 """PineNote for the other devices in the house, at http://pine.local.
 
-Switched on, this opens a second door on port 80 and announces the name on the network. A device is let in once, with a
+This opens a second door on port 80 of Spark and announces the name on the network. It belongs to the service, so it is there
+whenever Spark runs, whatever the computers do, and it is on unless somebody switched it off. A device is let in once, with a
 code shown in PineNote on the computer, and is remembered by a cookie. Switched off, the door is closed. Only the
 fingerprint of each device's key is kept.
 """
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 NAME, NICE = "pine.local", "pine.note"
 COOKIE, YEAR = "pinenote", 400 * 86400  # as long as browsers keep one
 CODE_LASTS, WRONG_CODES = 600, 5
+AGAIN = 15  # seconds until a door that could not be opened, or fell shut, is tried again
 SCOPES = ["read", "write", "device"]
 
 
@@ -49,12 +51,12 @@ class Share:
     def __init__(self, folder, address, port=80, announce=True):
         self.file, self.address, self.port, self.announce = Path(folder) / "share.json", address, port, announce
         self.lock, self.code, self.tries = threading.Lock(), None, []
-        self.app = self.door = self.task = self.names = None
+        self.app = self.door = self.task = self.names = self.guard = None
         self.error = ""
         try:
             self.kept = json.loads(self.file.read_text())
         except (OSError, ValueError):
-            self.kept = {"on": False, "devices": []}
+            self.kept = {"on": True, "devices": []}
 
     def _save(self):
         self.file.parent.mkdir(parents=True, exist_ok=True)
@@ -70,9 +72,28 @@ class Share:
         return bool(self.task and not self.task.done())
 
     async def start(self):
-        """Open it, when it is switched on."""
-        if not self.kept["on"] or self.open:
+        """Open it, when it is switched on, and see to it that it stays open."""
+        if not self.kept["on"]:
             return
+        if not self.guard or self.guard.done():
+            self.guard = asyncio.create_task(self._watch())
+        await self._open()
+
+    async def _watch(self):
+        while True:
+            await asyncio.sleep(AGAIN)
+            if not self.open:
+                try:
+                    await self._open()
+                except Exception as exc:
+                    log.warning("PineNote on the network: %s", exc)
+
+    async def _open(self):
+        if self.open:
+            return
+        if self.names:  # of a door that fell shut
+            self.names.cancel()
+        trouble = self.error
         self.error = ""
         listening = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -82,7 +103,8 @@ class Share:
         except OSError as exc:
             listening.close()
             self.error = "Spark may not open port 80" if isinstance(exc, PermissionError) else "Port 80 on Spark is taken by another program"
-            log.warning("PineNote on the network: %s (%s)", self.error, exc)
+            if self.error != trouble:
+                log.warning("PineNote on the network: %s (%s)", self.error, exc)
             return
         self.port_now = listening.getsockname()[1]
         self.door = _Door(uvicorn.Config(self.app, lifespan="off", log_config=None, access_log=False, timeout_graceful_shutdown=2))
@@ -104,6 +126,11 @@ class Share:
             await asyncio.sleep(10)
 
     async def close(self):
+        if self.guard:
+            self.guard.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.guard
+            self.guard = None
         if self.names:
             self.names.cancel()
             with contextlib.suppress(asyncio.CancelledError):

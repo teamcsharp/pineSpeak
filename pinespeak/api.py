@@ -19,6 +19,7 @@ from .session_reference import validate_override
 from .worker import Worker,DeviceUnavailable,DeviceDeleteError
 from .live_link import LiveLink,LiveError
 from .watch import WatchMode
+from .ownwords import OwnWords
 from .plans import Plans
 from .rewrite import Rewriter
 from .titles import Titles
@@ -248,6 +249,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             worker.task=asyncio.create_task(worker.run())
             screen.kick()
             titles.start()
+            ownwords.start()
             await share.start()
         try:
             if mcp:
@@ -258,6 +260,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         finally:
             await share.close()
             await titles.close()
+            await ownwords.close()
             await plans.close()
             await screen.close()
             await extraction.close()
@@ -316,13 +319,18 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     async def doing():
         return {"pendant":{**button.now(await button.look()),"marks":worker.parts.latest()},"nabu":{"step":nabu.activity["phase"],"age":round(time.time()-nabu.activity["at"],2)}}
     buttons.doing=doing
+    async def resting():
+        now=await doing()
+        return now["pendant"]["step"] not in ("listening","pause","transcribing") and now["nabu"]["step"] not in ("listening","transcribing")
+    rewriter=Rewriter(plans,config.vllm_url)
+    ownwords=app.state.ownwords=OwnWords(store,plans,rewriter,config.words_model,resting)
     notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
                      lambda rid:worker.media.audio(rid),config.library_folder,config.data_dir/"products",
                      lambda pid,actor:store.delete_history(pid,actor,config.data_dir,config.recordings_dir,page=True),
                      gadgets,device,buttons,screen,watch,nabu.dictate_to_page,config.data_dir/"board",
                      lambda req:ink.read(config.ollama_url,config.title_model,req),plans,
-                     (config.pinecam_url,config.pinecam_status_dir),Rewriter(plans,config.vllm_url),parts=worker.parts,
-                     firmware=FirmwareLog(store,config.data_dir/"firmware",config.clip_url),share=share)
+                     (config.pinecam_url,config.pinecam_status_dir),rewriter,parts=worker.parts,
+                     firmware=FirmwareLog(store,config.data_dir/"firmware",config.clip_url),share=share,ownwords=ownwords)
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 

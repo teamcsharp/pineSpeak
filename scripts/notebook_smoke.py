@@ -2533,6 +2533,90 @@ def manual_folder(root):
     firmware.FirmwareLog._source = lambda self: ("1.0.8", folder)
 
 
+def own_words(page, app, shots):
+    """Pendant > In my words: the requests as documentation, and the switch that has the robot write it another way."""
+    words, wrote = app.state.ownwords, []
+    with app.state.store.connection() as db:
+        ids = [r["id"] for r in db.execute("SELECT id FROM prompts ORDER BY spoken_at")]
+    long = " ".join(f"I want line {n} of this to stay just like I said it." for n in range(14))
+    for n, (chapter, topic, said) in enumerate((("widget", "Clicking the widget", ["So when I click it, make it pulse.", "And make it fast."]), ("widget", "Its size", [long]),
+                                                ("widget", "Its colors", ["Make it blue."]), ("pendant", "The button", ["Hold the dependent to speak."]))):
+        words.keep(ids[n], "x", [(chapter, topic, said)])
+
+    async def write(client, job, how, text):
+        wrote.append(how["name"])
+        time.sleep(.05)
+        return {"blocks": [{"kind": "heading", "text": "Purpose", "items": []}, {"kind": "paragraph", "text": how["name"] + " version " + str(len(wrote)), "items": []}, {"kind": "bullets", "text": "", "items": ["One", "Two"]}]}
+    words.rewriter.ask_ollama = write
+    chron = page.locator("#chron")
+    page.click('#tabs >> text="Pendant"')
+    boxes = page.evaluate("['#manual', '#firmware', '#myWords'].map(q => { const r = document.querySelector(q).getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })")
+    assert abs(boxes[0][1] - boxes[1][1]) < 1, ("the big buttons stand level", boxes)
+    assert boxes[2][1] >= boxes[0][3] and abs(boxes[2][0] + boxes[2][2] - boxes[0][0] - boxes[0][2]) < 2, ("centred under Documentation", boxes)
+    ribbon = page.evaluate("(r => [r.top, r.bottom])(document.querySelector('#myWords').closest('.grp').querySelector('.name').getBoundingClientRect())")
+    assert boxes[2][3] <= ribbon[0] + 1, ("clear of the group's name", boxes, ribbon)
+    page.click("#myWords")
+    until(lambda: chron.locator("h1").count() == 1 and "The pendant" in chron.locator("h1").inner_text(), "the first chapter")
+    assert "Hold the pendant to speak." in chron.inner_text() and page.locator("#chronList .vers").count() == 2
+    page.locator("#chronList .vers", has_text="The desktop widget").click()
+    until(lambda: chron.locator("h2").all_inner_texts() == ["Clicking the widget", "Its size", "Its colors"], "its topics")
+    if shots:
+        page.screenshot(path=shots[0])
+    page.mouse.move(5, 5)
+    page.wait_for_timeout(300)
+    seen = lambda: float(page.evaluate("getComputedStyle(document.querySelector('.wswitch > div')).opacity"))
+    assert seen() == 0 and not page.locator(".wlist").is_visible()
+    box = chron.bounding_box()
+
+    def choose():  # the button makes room for the list as soon as the mouse is on it
+        page.mouse.move(box["x"] + 300, box["y"] + 300)
+        until(lambda: page.locator(".wtab").is_visible(), "the robot")
+        at = page.locator(".wtab").bounding_box()
+        page.mouse.move(at["x"] + 17, at["y"] + 17, steps=4)
+        until(lambda: page.locator(".wlist").is_visible(), "the list")
+    page.mouse.move(box["x"] + 300, box["y"] + 300)
+    until(lambda: .3 < seen() < .4, "faint beside the text")
+    choose()
+    until(lambda: seen() == 1 and page.locator(".wlist").is_visible(), "the list of styles")
+    assert page.locator(".wlist [role=radio]").count() == 8 and page.locator(".wlist [aria-checked=true]").inner_text() == "My own words"
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-switch.png"))
+    page.evaluate("""() => { window.seenCards = { shaken: 0, turned: 0 }; window.watching = setInterval(() => { const c = window.seenCards;
+      c.shaken = Math.max(c.shaken, document.querySelectorAll('.jit').length); c.turned = Math.max(c.turned, [...document.querySelectorAll('.wface > *')].filter(n => n.getAnimations().length).length); }, 15); }""")
+    page.locator(".wlist button", has_text="Technical").click()
+    if shots:
+        until(lambda: page.evaluate("seenCards.turned > 0"), "cards turning")
+        page.wait_for_timeout(180)
+        page.screenshot(path=shots[0].replace(".png", "-turning.png"))
+    until(lambda: chron.locator(".wbody", has_text="Technical version").count() == 3 and page.locator(".wface").count() == 3, "written, topic by topic")
+    until(lambda: "Written as Technical" in page.locator(".chronstate").inner_text(), "and said so")
+    cards = page.evaluate("clearInterval(watching), seenCards")
+    assert cards["shaken"] > 20 and cards["turned"] >= 2, cards
+    assert "So when I click it" not in chron.inner_text() and chron.locator("h2").first.inner_text() == "Clicking the widget" and wrote == ["Technical"] * 3
+    if shots:
+        page.wait_for_timeout(400)
+        page.screenshot(path=shots[0].replace(".png", "-technical.png"))
+    # Another chapter opens in the same style; back to the own words, and to the style again, at once.
+    page.locator("#chronList .vers", has_text="The pendant").click()
+    until(lambda: chron.locator(".wbody", has_text="Technical version 4").count() == 1, "the other chapter too")
+    page.locator("#chronList .vers", has_text="The desktop widget").click()
+    until(lambda: chron.locator(".wbody", has_text="Technical version").count() == 3, "kept")
+    for name, there in (("My own words", "So when I click it"), ("Technical", "Technical version")):
+        choose()
+        page.locator(".wlist button", has_text=name).click()
+        page.mouse.move(box["x"] + 300, box["y"] + 300)
+        until(lambda: there in chron.inner_text() and page.locator(".wface").count() == 3, name)
+    assert len(wrote) == 4
+    choose()
+    page.locator(".wlist button", has_text="My own words").click()
+    until(lambda: "So when I click it" in chron.inner_text() and page.locator(".wface").count() == 3, "own words")
+    page.wait_for_timeout(300)
+    page.fill("#chronFind", "blue")
+    until(lambda: page.locator("#chronList .vers").count() == 1 and page.evaluate("CSS.highlights.get('chron-hit')?.size === 1"), "found")
+    page.locator(".wfrom").first.click()
+    until(lambda: not chron.is_visible() and page.locator("#doc .sec").count() == 1, "the request itself")
+
+
 def manual(page, shots):
     """Pendant > Documentation and Help > Pendant: the features, the maker's manual and the source, all to read and search."""
     chron, rows, real = page.locator("#chron"), page.locator("#chronList .vers"), bool(os.environ.get("NOTEBOOK_FIRMWARE"))
@@ -3212,6 +3296,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook pop-ups passed")
+                return
+            if "--words" in sys.argv:
+                own_words(page, app, shots)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook own words passed")
                 return
             if "--manual" in sys.argv:
                 manual(page, shots)
