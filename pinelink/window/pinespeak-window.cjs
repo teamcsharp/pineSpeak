@@ -241,11 +241,11 @@ async function followRecording(w) {
       if (!r.ok) throw Error('PineLink answered ' + r.status);
       const m = await r.json(); misses = 0;
       if (mine !== voiceTurn || w.isDestroyed()) return;
-      if (m.settings?.style === 'off' && !m.preview && !m.trying && !heard.trying) { w.close(); return; }
-      known = m.known; w.webContents.send('voice', {recording: m.recording, settings: m.settings, preview: m.preview, trying: m.trying});
+      if (m.settings?.style === 'off' && !m.anxiety && !m.preview && !m.trying && !heard.trying) { w.close(); return; }
+      known = m.known; w.webContents.send('voice', {anxiety: m.anxiety, cue: m.cue, recording: m.recording, settings: m.settings, preview: m.preview, trying: m.trying});
     } catch {
       // Without PineLink nothing says that a recording ended: your own voice comes back.
-      if (++misses === 2 && !w.isDestroyed()) w.webContents.send('voice', {recording: false});
+      if (++misses === 2 && !w.isDestroyed()) w.webContents.send('voice', {recording: false, anxiety: null});
       await new Promise(r => setTimeout(r, 1000));
     }
   }
@@ -555,7 +555,14 @@ async function rebuildAll() {
   } catch (e) { if (due && /still dictating/.test(e.message)) queued = true; else note(e.message); }
   rebuilding = false; ring({renewing: false});
 }
-function optionsMenu(mutes, standing) {
+function anxietyMenu(got) {
+  if (!got?.supported) return [];
+  const pick = sound => () => void ask('/local/anxiety', {sound}).catch(e => note(e.message));
+  return [{type: 'separator'}, {label: 'Anxiety sound', submenu: [{label: 'Off', type: 'radio', checked: !got.settings.sound, click: pick('')},
+    ...got.sounds.map(s => ({label: plain(s.name), type: 'radio', checked: s.id === got.settings.sound, click: pick(s.id)})),
+    {type: 'separator'}, {label: 'From a YouTube link...', click: () => { const link = clipboard.readText().trim(); openAt({anxiety: /^https?:\/\/\S*youtu\S+$/i.test(link) ? link : ' '}); }}, {label: 'Settings...', click: () => openAt({anxiety: ''})}]}];
+}
+function optionsMenu(mutes, standing, nerves) {
   const mute = (label, key) => ({label, type: 'checkbox', checked: mutes[key] === true, click: m => void ask('/local/mute', {[key]: m.checked}).catch(e => note(e.message))});
   const go = (label, task) => ({label, click: () => void perform(task).catch(e => note(e.message))});
   // Repeat capture first: released, locked on to again, or on to something else.
@@ -579,6 +586,7 @@ function optionsMenu(mutes, standing) {
     {label: 'Rolling the wheel shows', submenu: [[true, 'The clock, the title and the text'], [false, 'Only the title and the text']].map(([on, label]) => ({label, type: 'radio', checked: state.clock === on, click: () => keep({clock: on})}))},
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); hand?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},
+    ...anxietyMenu(nerves),
     ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, ...(mutes.screenshot_when ? [...[['start', 'As I begin to speak'], ['press', "Only when I press the pendant's button while I speak"]].map(([k, label]) =>
       ({label, type: 'radio', checked: mutes.screenshot_when === k, click: () => void ask('/local/mute', {screenshot_when: k}).catch(e => note(e.message))})), {type: 'separator'}] : []), ...[['paste', 'Paste it right after the words'], ['copy', 'Leave it on the clipboard'], ['keep', 'Only keep it on the page'], ['draw', 'Open it to crop and draw']].map(([k, label]) =>
       ({label, type: 'radio', checked: mutes.screenshot_then === k, click: () => void ask('/local/mute', {screenshot_then: k}).catch(e => note(e.message))}))]}] : []), mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(typeof mutes.document === 'boolean' ? [mute('Speak into the open document', 'document')] : []), ...(typeof mutes.sound_name === 'boolean' ? [mute('Show the name of the sound', 'sound_name')] : []), ...(standing?.supported ? [{label: 'Others hear instead', submenu: [...(typeof standing.settings.talkback === 'boolean' ? [{label: 'Talkback: I hear it too', type: 'checkbox', checked: standing.settings.talkback, click: m => void ask('/local/voice', {talkback: m.checked}).catch(e => note(e.message))}] : []), ...(typeof standing.settings.tinkle === 'boolean' ? [{label: 'Add tinkling to the sound', type: 'checkbox', checked: standing.settings.tinkle || standing.settings.style === 'tinkle', enabled: !['off', 'silence', 'tinkle'].includes(standing.settings.style), click: m => void ask('/local/voice', {tinkle: m.checked}).catch(e => note(e.message))}] : []), {label: 'In every program', type: 'checkbox', checked: standing.settings.everywhere === true, click: m => void ask('/local/voice', {everywhere: m.checked}).catch(e => note(e.message))}, {type: 'separator'}, ...STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))]}] : [])] : []),
@@ -628,6 +636,10 @@ ipcMain.on('orb:look', (e, l) => { if (from(e, hand) && l?.down === true) jot('p
 ipcMain.on('orb:fire', (e, kind) => { if (from(e, hand)) widget?.webContents.send('fire', kind); });
 ipcMain.on('orb:unread', e => { if (from(e, hand)) note('That could not be read'); });
 ipcMain.on('orb:undo', e => { if (from(e, hand) && before !== null) { const b = before; before = null; void casual(b).catch(x => note(x.message)); } });
+// Something of PineNote is asked for from the widget. A window that is still opening asks for it itself, once it is ready.
+let wish = null;
+function openAt(what) { wish = what; openNotebook(); if (notebook?.listening) { notebook.webContents.send('open', wish); wish = null; } }
+ipcMain.on('window:listening', e => { if (!notebook || e.sender !== notebook.webContents) return; notebook.listening = true; if (wish) { e.sender.send('open', wish); wish = null; } });
 ipcMain.on('stand:ready', e => { if (from(e, voice)) void followRecording(voice); });
 ipcMain.on('stand:status', (e, s) => { if (from(e, voice)) { heard = s || {}; void ask('/local/voice/status', heard).catch(() => {}); } });
 let levelling = false;  // one at a time: a late picture of the sound is worth nothing
@@ -654,6 +666,7 @@ async function hearRadio(w, mine) {
   }
   mine.abort(); if (tuned === mine) tuned = null;
 }
+ipcMain.handle('stand:anxiety', async e => from(e, voice) ? fs.promises.readFile((await ask('/local/anxiety/path')).path).then(b => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) : null);
 ipcMain.handle('stand:song', async e => {
   if (!from(e, voice)) return null;
   const s = await ask('/local/voice/song');
@@ -665,8 +678,8 @@ ipcMain.on('orb:menu', async e => {
   hideCard();
   if (fs.existsSync(LIST)) return openPanel();
   // An older Pine Box did not bring the list along. A rebuild (in Options) does.
-  const [mutes, standing] = await Promise.all([soon('/local/mute'), soon('/local/voice')]);
-  if (widget && !widget.isDestroyed()) Menu.buildFromTemplate(optionsMenu(mutes, standing)).popup({window: hand || widget});
+  const [mutes, standing, nerves] = await Promise.all([soon('/local/mute'), soon('/local/voice'), soon('/local/anxiety')]);
+  if (widget && !widget.isDestroyed()) Menu.buildFromTemplate(optionsMenu(mutes, standing, nerves)).popup({window: hand || widget});
 });
 ipcMain.on('list:size', (e, w, h) => {
   if (!from(e, panel) || ![w, h].every(Number.isFinite)) return;
@@ -686,9 +699,9 @@ ipcMain.on('list:rebuild', e => { if (from(e, panel)) void rebuildAll(); });
 ipcMain.on('list:options', async (e, x, y) => {
   if (!from(e, panel) || chosen || ![x, y].every(Number.isFinite)) return;
   chosen = true;
-  const [mutes, standing] = await Promise.all([soon('/local/mute'), soon('/local/voice')]);
+  const [mutes, standing, nerves] = await Promise.all([soon('/local/mute'), soon('/local/voice'), soon('/local/anxiety')]);
   if (!panel || panel.isDestroyed()) { chosen = false; return; }
-  Menu.buildFromTemplate(optionsMenu(mutes, standing)).popup({window: panel, x: Math.round(x), y: Math.round(y), callback: () => { chosen = false; if (panel && !panel.isDestroyed()) panel.hide(); }});
+  Menu.buildFromTemplate(optionsMenu(mutes, standing, nerves)).popup({window: panel, x: Math.round(x), y: Math.round(y), callback: () => { chosen = false; if (panel && !panel.isDestroyed()) panel.hide(); }});
 });
 // Export: PineNote as a program for a Mac. Spark makes it, and it lands in Downloads.
 let exporting = false;

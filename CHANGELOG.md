@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+A new anxiety sound plays on your PC while a silence runs out, until your words are typed. Speak again and it stops. Press the pendant's button and you do not hear it at all. Paste a YouTube link, choose the part on its wave, and that is the sound. It is in the microphone's right-click menu and in the widget's Options.
+
 PineNote is a program for the Mac. Paste one line into Terminal on the Mac, and it is installed, let in and started, now and at every login. The pendant and Nabu then type into the Mac you point at the pine tree on. If an installation goes wrong, Spark is told what happened, and the computer symbol in PineNote lists it.
 
 Right-click the widget for **Export**: PineNote for a Mac on your PineNet, or for somebody else with a notebook of their own.

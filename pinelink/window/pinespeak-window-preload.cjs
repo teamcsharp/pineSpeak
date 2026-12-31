@@ -12,5 +12,6 @@ contextBridge.exposeInMainWorld('pineWindow', {
   restart: () => ipcRenderer.invoke('window:restart', Object.fromEntries(KEPT.map(k => [k, sessionStorage.getItem(k)]).filter(x => x[1]))),
   knownWords: words => ipcRenderer.send('window:words', words),
   onRebuild: told => { ipcRenderer.on('rebuild', () => told()); },
+  onOpen: told => { ipcRenderer.on('open', (e, what) => told(what)); ipcRenderer.send('window:listening'); },
   onWidget: told => { ipcRenderer.on('widget', (e, state) => told(state)); }
 });

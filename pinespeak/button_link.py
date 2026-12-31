@@ -36,6 +36,7 @@ class ButtonLink:
     STEPS = {"recording.started": "listening", "recording.stopped": "transcribing", "processing": "transcribing",
              "transcript.final": "done", "recording.failed": "failed"}
     step = ("off", 0.0)
+    ran_out = False  # the recording ended by its silence, not by the button
 
     def now(self, state=None):
         """What the pendant is doing, for the desktop widget and the Notebook. `state` is what it says itself."""
@@ -48,7 +49,7 @@ class ButtonLink:
             step, at = self.step = ("off", time.time())  # its words went another way: nobody would ever say that they came
         s = self.current if self.current and not self.current["closed"] else None
         pause = s.get("pause") if s and step == "listening" else None
-        return {"step": "pause" if pause else step if s or state or step != "listening" else "off", "age": round(time.time() - at, 2),
+        return {"step": "pause" if pause else step if s or state or step != "listening" else "off", "age": round(time.time() - at, 2), "ran_out": self.ran_out,
                 "left": round(max(0, pause["seconds"] - (time.time() - pause["since"])), 2) if pause else None}
 
     def expecting(self, age):
@@ -778,6 +779,7 @@ class ButtonLink:
                 s["sdk_stop_used"] = True
                 not_after = min(s["expires_at"], time.time() + 3)
                 s["last_stop_not_after"] = not_after
+                self.ran_out = True  # said before it stops, which is seen at once
                 response = await self.client.post("/api/button-events/stop-on-silence", json={
                     "boot_id": s["boot_id"], "connection_epoch": s["connection_epoch"],
                     "session_id": sid, "silence_seconds": needed,
@@ -785,6 +787,7 @@ class ButtonLink:
                 data = response.json()
                 if response.is_error or data.get("ok") is not True or data.get("session_id") != sid:
                     item["stop_retry_at"] = time.time() + 1
+                    self.ran_out = False
                     return
                 self.expire()
                 if s["closed"] or not s["observing"]:
@@ -794,6 +797,7 @@ class ButtonLink:
                 # Confirmed SDK stop observation drives the ordinary sync path
                 # on the next poll; do not invent a completed transcript here.
             except Exception:
+                self.ran_out = False
                 item["stop_retry_at"] = time.time() + 1
 
     def stopped(self, s, sid, item, at):
@@ -892,6 +896,7 @@ class ButtonLink:
             if not re.fullmatch(r"[0-9]{14}", sid):
                 continue
             if kind == "recording.started":
+                self.ran_out = False
                 if event.get("source") != "device" or at < s["armed_at"] or sid in s["seen"] or self.recording_exists(sid, s["armed_at"]):
                     continue
                 if len(s["pending"]) >= self.MAX_PENDING or len(s["seen"]) >= 4096:

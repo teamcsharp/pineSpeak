@@ -369,6 +369,7 @@ def load_config() -> dict[str, Any]:
                     "speak_into_document",
                     "sound_name",
                     "screenshot_area",
+                    "anxiety",
                 ):
                     if key in saved and saved[key] not in (None, ""):
                         cfg[key] = saved[key]
@@ -1598,6 +1599,8 @@ class StandIn:
         self.status: dict[str, Any] = {}
         self.seen_at = self._launched = 0.0
         self._songs: tuple[str, float, list[str]] = ("", 0.0, [])
+        self.anxiety: Any = None  # the sound for this computer alone, while a silence runs out: the same page plays it
+        self._cue: dict[str, Any] = {"n": 0, "do": "stop"}
         self._last = self._playing = ""
         self.opened: Any = None  # called when the virtual microphone comes into use
         self.show: Any = None  # called with what others hear now, and with "" when it ends
@@ -1663,12 +1666,17 @@ class StandIn:
         with self._change:
             while True:
                 on = self.recording
-                if known != f"{self._turn}-{int(on)}" or time.monotonic() >= until:
+                if known != f"{self._turn}-{int(on)}-{self._cue['n']}" or time.monotonic() >= until:
                     break
                 ends = max(self._holds.values(), default=0) if on else until
                 self._change.wait(max(0.01, min(until, ends) - time.monotonic()))
             preview = self._preview == self._turn and turn != str(self._turn)
-            return {"known": f"{self._turn}-{int(on)}", "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real}, "preview": preview, "trying": self._trying > time.monotonic()}
+            return {"known": f"{self._turn}-{int(on)}-{self._cue['n']}", "anxiety": self.anxiety.chosen() if self.anxiety else None, "cue": dict(self._cue), "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real}, "preview": preview, "trying": self._trying > time.monotonic()}
+
+    def cue(self, do: str, volume: float = 1.0) -> None:
+        with self._change:
+            self._cue = {"n": self._cue["n"] + 1, "do": do, "volume": round(volume, 3)}
+            self._change.notify_all()
 
     def told(self, status: dict[str, Any]) -> None:
         opened = status.get("live") is True and self.status.get("live") is not True
@@ -1695,7 +1703,7 @@ class StandIn:
         return self.running and self.settings["style"] != "off" and self.status.get("live") is True
 
     def keep_running(self, now: bool = False) -> None:
-        if self.launch and (self.settings["style"] != "off" or now) and not self.running and (now or time.monotonic() - self._launched > 30):
+        if self.launch and (self.settings["style"] != "off" or now or self.anxiety and self.anxiety.chosen()) and not self.running and (now or time.monotonic() - self._launched > 30):
             self._launched = time.monotonic()
             self.launch()
 
@@ -1744,6 +1752,321 @@ def can_write(data: bytes) -> bool:
     except (struct.error, KeyError, IndexError):
         pass
     return False
+
+
+class OtherSounds(WindowsMicrophones):
+    """What the other programs play, each by the name it has in Windows' volume mixer, so that one sound of ours can be
+    heard while the rest of this computer stays quiet."""
+
+    def _each(self, do: Any) -> None:
+        for device_id in WindowsSpeakers.ids(self):
+            held: list[ctypes.c_void_p] = []
+
+            def out(call: Any) -> ctypes.c_void_p:
+                value = ctypes.c_void_p()
+                call(ctypes.byref(value))
+                held.append(value)
+                return value
+            try:
+                device = out(lambda v: self._call(self._enum, 5, [ctypes.c_wchar_p, ctypes.c_void_p], device_id, v))
+                manager = out(lambda v: self._call(device, 3, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p],
+                                                   self._guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), 23, None, v))
+                sessions = out(lambda v: self._call(manager, 5, [ctypes.c_void_p], v))
+                count = ctypes.c_int()
+                self._call(sessions, 3, [ctypes.c_void_p], ctypes.byref(count))
+                for n in range(count.value):
+                    session = out(lambda v: self._call(sessions, 4, [ctypes.c_int, ctypes.c_void_p], n, v))
+                    state, name = ctypes.c_int(), ctypes.c_void_p()
+                    self._call(session, 3, [ctypes.c_void_p], ctypes.byref(state))
+                    if state.value == 2:  # over
+                        continue
+                    more = self._query(session, "bfb7ff88-7239-4fc9-8fa2-07c950be9c6d")
+                    held.append(more)
+                    self._call(more, 12, [ctypes.c_void_p], ctypes.byref(name))
+                    known = ctypes.wstring_at(name.value)
+                    self._ole.CoTaskMemFree(name)
+                    if "\\pinespeak.exe%" in known.lower():
+                        continue
+                    volume = self._query(session, "87CE5498-68D6-44E5-9215-6DA47EF883D8")
+                    held.append(volume)
+                    do(known, state.value == 1, volume)
+            except OSError as exc:  # a device or program that just went away
+                log.debug("A program's sound could not be read: %s", exc)
+            finally:
+                for obj in reversed(held):
+                    self._release(obj)
+
+    def ids(self) -> list[str]:
+        self._quiet: dict[str, bool] = {}
+
+        def look(name: str, playing: bool, volume: ctypes.c_void_p) -> None:
+            if playing:
+                value = ctypes.c_int()
+                self._call(volume, 6, [ctypes.c_void_p], ctypes.byref(value))
+                self._quiet[name] = self._quiet.get(name, True) and bool(value.value)
+        self._each(look)
+        return list(self._quiet)
+
+    def muted(self, name: str) -> bool:
+        return self._quiet[name]
+
+    def set_muted(self, name: str, muted: bool) -> None:
+        found = []
+
+        def turn(known: str, playing: bool, volume: ctypes.c_void_p) -> None:
+            if known == name:
+                self._call(volume, 5, [ctypes.c_int, ctypes.c_void_p], int(muted), None)
+                found.append(known)
+        self._each(turn)
+        if not found:  # Windows remembers it for the program, so it is put right once that plays again
+            raise OSError("The program is closed")
+
+
+class AnxietySound:
+    """Music for whoever dictates: it starts as they fall silent, runs until their words are there, and stops the moment
+    they speak on or press the button. The sounds are parts of videos, cut out here."""
+
+    STARTS = 0.45  # shorter gaps are only the ones between words
+    LONGEST = 900
+    OVERS = ("drums", "buzzer", "bell", "none")
+    VIDEO = re.compile(r"^https?://(?:www\.|m\.|music\.)?(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/))([\w-]{11})(?![\w-])", re.I)
+
+    def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None) -> None:
+        self.folder, self.look, self.cue, self.room = folder, look, cue, room
+        saved = saved if isinstance(saved, dict) else {}
+        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "drums"}
+        try:
+            self.sounds = [s for s in json.loads((folder / "sounds.json").read_text("utf-8")) if (folder / f"{s['id']}.mp3").is_file()]
+        except (OSError, ValueError, KeyError, TypeError):
+            self.sounds = []
+        self.draft: dict[str, Any] | None = None
+        self.step = self.error = ""
+        self.lock = threading.Lock()
+        self._held: dict[str, float] = {}
+        self._following = False
+        self.change(saved)
+        self.fresh()
+
+    # ---- the choices
+    def change(self, asked: dict[str, Any]) -> None:
+        if isinstance(asked.get("sound"), str) and (not asked["sound"] or any(s["id"] == asked["sound"] for s in self.sounds)):
+            self.settings["sound"] = asked["sound"]
+        if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
+            self.settings["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
+        if asked.get("over") in self.OVERS:
+            self.settings["over"] = asked["over"]
+
+    def chosen(self) -> dict[str, Any] | None:
+        sound = next((s for s in self.sounds if s["id"] == self.settings["sound"]), None)
+        return sound and {"mark": f"{sound['id']}:{sound['at']}", "over": self.settings["over"]}
+
+    def state(self) -> dict[str, Any]:
+        return {"settings": self.settings, "sounds": self.sounds, "draft": self.draft, "step": self.step, "error": self.error}
+
+    def path(self, key: str, whole: bool = False) -> Path | None:
+        if not re.fullmatch(r"[0-9a-f]{12}", key or ""):
+            return None
+        path = self.folder / (f"{key}.whole.mp3" if whole else f"{key}.mp3")
+        return path if path.is_file() else None
+
+    # ---- from a video to a sound
+    @staticmethod
+    def _run(command: list[str], seconds: float) -> subprocess.CompletedProcess:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds, creationflags=0x08000000 if os.name == "nt" else 0,
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+
+    def fetch(self, url: str) -> None:
+        video = self.VIDEO.match(url.strip())
+        if not video:
+            raise ValueError("Paste the address of a YouTube video")
+        with self.lock:
+            if self.step:
+                raise ValueError("Another video is still being fetched")
+            self.step, self.error, self.draft = "Fetching the sound of the video", "", None
+        threading.Thread(target=self._fetch, args=(video.group(1),), name="pinelink-anxiety-fetch", daemon=True).start()
+
+    def _fetch(self, video: str) -> None:
+        key = uuid.uuid4().hex[:12]
+        raw = self.folder / f"{key}.raw"
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            for old in self.folder.glob("*.whole.mp3"):  # looked at once, and never kept
+                if not any(old.name.startswith(s["id"]) for s in self.sounds):
+                    old.unlink(missing_ok=True)
+            title = self._download(video, raw)
+            self.step = "Making an MP3 of it"
+            self._make(["-i", str(raw)], self.folder / f"{key}.whole.mp3")
+            self.draft = {"id": key, "name": title[:200] or "YouTube", "url": "https://www.youtube.com/watch?v=" + video}
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.error = str(exc) if not isinstance(exc, subprocess.TimeoutExpired) else "YouTube took too long. Try again"
+            log.warning("The sound of a video could not be fetched: %s", exc)
+        finally:
+            raw.unlink(missing_ok=True)
+            self.step = ""
+
+    def _download(self, video: str, to: Path) -> str:
+        import importlib.util
+        program = [sys.executable, "-m", "yt_dlp"] if importlib.util.find_spec("yt_dlp") else [shutil.which("yt-dlp") or ""]
+        if not program[0]:
+            raise ValueError("yt-dlp is needed for this. Install it with: pip install -U yt-dlp")
+        said = ""
+        for more in ([], ["--js-runtimes", "node"]):
+            got = self._run([*program, "--ignore-config", "--no-playlist", "--no-progress", "--force-overwrites", "--no-part", *more, "--match-filters", f"!is_live & duration<={self.LONGEST}",
+                             "-f", "bestaudio/best", "--max-filesize", "300M", "-o", str(to), "--print", "after_move:%(title)s", "--", "https://www.youtube.com/watch?v=" + video], 240)
+            if to.is_file():
+                return got.stdout.decode("utf-8", "replace").strip().splitlines()[-1] if got.stdout.strip() else ""
+            said = got.stderr.decode("utf-8", "replace")
+            if "does not pass filter" in got.stdout.decode("utf-8", "replace") + said or not said.strip():
+                raise ValueError("That video is longer than 15 minutes, or is live")
+        problem = next((x for x in reversed(said.splitlines()) if x.startswith("ERROR")), "").removeprefix("ERROR:").strip()
+        raise ValueError((problem[:300] or "YouTube did not hand it out") + ". If other videos fail as well, update yt-dlp: pip install -U yt-dlp")
+
+    def _make(self, what: list[str], to: Path) -> None:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise ValueError("ffmpeg is needed for this. Install it with: winget install ffmpeg")
+        part = to.with_name(to.name + ".part")
+        try:
+            done = self._run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *what, "-vn", "-ac", "2", "-ar", "44100", "-b:a", "192k", "-f", "mp3", str(part)], 180)
+            if done.returncode or not part.is_file() or part.stat().st_size < 500:
+                raise ValueError("The sound could not be made: " + done.stderr.decode("utf-8", "replace")[-200:].strip())
+            part.replace(to)
+        finally:
+            part.unlink(missing_ok=True)
+
+    def cut(self, asked: dict[str, Any]) -> None:
+        key, start, end = str(asked.get("id")), asked.get("start"), asked.get("end")
+        whole = self.path(key, True)
+        known = next((s for s in self.sounds if s["id"] == key), None) or (self.draft if self.draft and self.draft["id"] == key else None)
+        if not whole or not known:
+            raise ValueError("Fetch the video again")
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x <= self.LONGEST + 5 for x in (start, end)) or end - start < 0.2:
+            raise ValueError("The part has to end after it begins")
+        self._make(["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(whole)], self.folder / f"{key}.mp3")
+        kept = {"id": key, "name": str(asked.get("name") or known["name"]).strip()[:200] or known["name"], "url": known["url"], "start": round(start, 3), "end": round(end, 3), "at": int(time.time() * 1000)}
+        self.sounds = [kept if s["id"] == key else s for s in self.sounds] if any(s["id"] == key for s in self.sounds) else [*self.sounds, kept]
+        self.draft = None
+        self.settings["sound"] = key
+        self._keep()
+
+    def remove(self, key: str) -> None:
+        if not any(s["id"] == key for s in self.sounds):
+            raise ValueError("That sound is no longer there")
+        self.sounds = [s for s in self.sounds if s["id"] != key]
+        self._keep()
+        if self.settings["sound"] == key:
+            self.settings["sound"] = ""
+        for name in (f"{key}.mp3", f"{key}.whole.mp3"):
+            (self.folder / name).unlink(missing_ok=True)
+
+    def _keep(self) -> None:
+        part = self.folder / "sounds.part"
+        part.write_text(json.dumps(self.sounds, ensure_ascii=False, indent=1), "utf-8")
+        part.replace(self.folder / "sounds.json")
+
+    # ---- during a recording. The same calls as CaptureMute.
+    def hold(self, source: str, seconds: float) -> None:
+        if source == "nabu":  # it does not say how much of its silence is left
+            return
+        with self.lock:
+            self._held[source] = time.monotonic() + seconds
+            if self._following or not self.chosen():
+                return
+            self._following = True
+        threading.Thread(target=self._follow, name="pinelink-anxiety", daemon=True).start()
+
+    def release(self, source: str) -> None:
+        with self.lock:
+            self._held.pop(source, None)
+
+    def _recording(self) -> bool:
+        return any(until > time.monotonic() for until in list(self._held.values()))
+
+    def fresh(self) -> None:
+        self.playing = self.begun = self.over = False
+        self.quiet_at = self.spoke_at = self.stopped_at = None
+        self.soft = 1.0
+
+    def _follow(self) -> None:
+        while True:
+            self._follow_one()
+            with self.lock:
+                if not (self._recording() and self.chosen()):
+                    self._following = False
+                    return
+            time.sleep(0.3)  # the next one began while the last words were still on their way
+
+    def _follow_one(self) -> None:
+        self.fresh()
+        began = heard = time.monotonic()
+        try:
+            while not self.over:
+                now = time.monotonic()
+                pendant = self.look()
+                if pendant:
+                    heard = now
+                    self.feed(pendant, now)
+                if not self.begun and now - began > 6 and not self._recording() or now - heard > 4 or now - began > 3600:
+                    break
+                time.sleep(0.1)
+        except Exception:
+            log.exception("The anxiety sound stopped")
+        finally:
+            if self.playing:
+                self.cue("stop", 0)
+            self.room(False)
+
+    def _play(self) -> None:
+        if self.soft < 0.2 or self.playing:
+            return
+        self.playing = True
+        self.room(True)
+        self.cue("play", self.settings["volume"] * self.soft)
+
+    def _stop(self, do: str = "stop") -> None:
+        if self.playing:
+            self.playing = False
+            self.cue(do, self.settings["volume"] * self.soft)
+            if do == "stop":
+                self.room(None)
+
+    def feed(self, pendant: dict[str, Any], now: float) -> None:
+        step = pendant.get("step")
+        if step in ("listening", "pause"):
+            self.begun, self.stopped_at = True, None
+        elif not self.begun:
+            return  # still about the recording before
+        if step == "listening":
+            if self.playing:
+                self.spoke_at = now
+            self.quiet_at = None
+            self._stop()
+        elif step == "pause":
+            if self.quiet_at is None:
+                self.quiet_at = now
+                # Nobody says so little. It was the music, which the pendant hears from the speakers: softer, or it would never end.
+                if self.spoke_at is not None and now - self.spoke_at < 1.0:
+                    self.soft *= 0.6
+                self.spoke_at = None
+            if now - self.quiet_at >= self.STARTS:
+                self._play()
+        elif step == "transcribing":
+            if self.stopped_at is None:
+                self.stopped_at = now
+            if pendant.get("ran_out"):
+                self._play()
+            elif now - self.stopped_at > 0.3 or not self.playing:  # the button ended it: nothing to be anxious about
+                self._stop()
+                self.over = True
+            if now - self.stopped_at > 90:
+                self._stop()
+                self.over = True
+        else:  # the words are there, or never will be
+            if step == "done" and self.playing:
+                self._stop("over")
+                time.sleep(0 if self.settings["over"] == "none" else 1.1)  # the rest stays quiet for that
+            self._stop()
+            self.over = True
 
 
 class StandInMicrophones(WindowsMicrophones):
@@ -2420,6 +2743,7 @@ class CaptureMute:
         self._speakers = speakers
         self._holds: dict[str, float] = {}
         self._wake = threading.Condition()
+        self._steps = 0
         self._changed = False  # a signal sent while the worker is busy is not lost
         self._closing = False
         self.unless: Any = lambda: False  # true while a recording is to leave the sound on
@@ -2455,6 +2779,16 @@ class CaptureMute:
         with self._wake:
             self.enabled = enabled
             self._signal()
+
+    def nudge(self) -> None:
+        with self._wake:
+            self._signal()
+
+    def settled(self, seconds: float) -> None:
+        """Waits until the last change was carried out, but not for ever."""
+        until, seen = time.monotonic() + seconds, self._steps
+        while time.monotonic() < until and (self._changed or self._steps == seen):
+            time.sleep(0.01)
 
     def _remember(self) -> None:
         if self._ours:
@@ -2505,6 +2839,7 @@ class CaptureMute:
                 if self._speakers is None:
                     self._speakers = self._kind()
                 wait = self.step()
+                self._steps += 1
                 failures = 0
             except Exception as exc:
                 failures += 1
@@ -2901,13 +3236,17 @@ class PineLinkService:
         self.snapshots.when = config.get("screenshot_when") if config.get("screenshot_when") in Snapshots.WHEN else "start"
         self.snapshots.presses = self._presses
         self.snapshots.area = clean_area(config.get("screenshot_area")) if self.win32.is_win else None
+        self.anxiety = AnxietySound(pinelink_data_dir() / "anxiety", config.get("anxiety"), self._pendant_now, self.stand_in.cue, self._room_for_anxiety)
+        self.stand_in.anxiety = self.anxiety
+        self._anxious = False
+        self.other_sounds = CaptureMute(pinelink_data_dir() / "programs-muted.json", False, kind=OtherSounds)
         self.every_program = EveryProgram(self.stand_in, pinelink_data_dir() / "microphone-before.json")
         self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
-                                    kind=lambda: StandInMicrophones(self.stand_in), partner=Together(self.stand_in, self.snapshots))
+                                    kind=lambda: StandInMicrophones(self.stand_in), partner=Together(self.stand_in, self.snapshots, self.anxiety))
         self.capture_mute = CaptureMute(
             pinelink_data_dir() / "speakers-muted.json", config.get("mute_while_recording") is True, partner=self.mic_mute)
         # Talkback is heard on the very speakers that would go quiet.
-        self.capture_mute.unless = lambda: self.stand_in.talks_back
+        self.capture_mute.unless = lambda: self.stand_in.talks_back or self._anxious
         self._mute_thread: threading.Thread | None = None
         self._every_thread: threading.Thread | None = None
 
@@ -3282,6 +3621,48 @@ class PineLinkService:
         err_msg = (jres.get("error") or jres.get("detail")) if isinstance(jres, dict) else "Could not join network"
         return {"ok": False, "ssid": target_ssid, "error": str(err_msg)[:240]}
 
+    def _pendant_now(self) -> dict[str, Any] | None:
+        status, got = self.spark.get("/notebook/casual", timeout=3.0)
+        return (got.get("doing") or {}).get("pendant") if status == 200 and isinstance(got, dict) else None
+
+    def _room_for_anxiety(self, on: bool | None) -> None:
+        """While the speakers are off for the recording, only this sound may be heard: the other programs go quiet first,
+        then the speakers come on. None: the speakers go off again, and the programs stay as they are."""
+        if on:
+            if self.capture_mute.enabled and not self.stand_in.talks_back:
+                self.other_sounds.hold("anxiety", 120)
+                self.other_sounds.set_enabled(True)
+                self.other_sounds.settled(0.4)
+            self._anxious = True
+        else:
+            time.sleep(0.12)  # its last moment
+            self._anxious = False
+        self.capture_mute.nudge()
+        if on is False and self.other_sounds.enabled:
+            self.capture_mute.settled(0.4)
+            self.other_sounds.release("anxiety")
+            self.other_sounds.set_enabled(False)
+
+    def anxiety_request(self, method: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """For PineNote and the widget: the sounds there are, the chosen one, and new ones out of videos."""
+        a = self.anxiety
+        if method == "POST":
+            before = dict(a.settings)
+            try:
+                if isinstance(body.get("fetch"), str):
+                    a.fetch(body["fetch"])
+                if isinstance(body.get("cut"), dict):
+                    a.cut(body["cut"])
+                if isinstance(body.get("remove"), str):
+                    a.remove(body["remove"])
+                a.change(body)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                return 422, {"detail": str(exc)}
+            if a.settings != before:
+                save_config_values({"anxiety": dict(a.settings)})
+            self.stand_in.change({})  # its page hears of it
+        return 200, {"supported": self.win32.is_win and (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), **a.state()}
+
     def _start_voice(self) -> None:
         program = Path(__file__).resolve().parent / "window" / "PineSpeak.exe"
         if self.win32.is_win and program.is_file():
@@ -3530,6 +3911,7 @@ class PineLinkService:
         if self.win32.is_win:
             self._mute_thread = threading.Thread(target=self.capture_mute.run, name="pinelink-capture-mute", daemon=True)
             self._mute_thread.start()
+            threading.Thread(target=self.other_sounds.run, name="pinelink-program-mute", daemon=True).start()
             self._mic_thread = threading.Thread(target=self.mic_mute.run, name="pinelink-mic-mute", daemon=True)
             self._mic_thread.start()
             threading.Thread(target=self._voice_loop, name="pinelink-voice", daemon=True).start()
@@ -3968,6 +4350,7 @@ class PineLinkService:
     def stop(self) -> None:
         self.capture_mute.close()
         self.mic_mute.close()
+        self.other_sounds.close()
         if self._mute_thread:
             self._mute_thread.join(timeout=2.0)
         self._stop.set()
@@ -4693,6 +5076,20 @@ def make_handler(service: PineLinkService):
                     return
                 if sub == "/local/rebuild":  # F5: this program is replaced as well, so a helper does it
                     status, answer = service.rebuild_request(method)
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
+                    return
+                if sub in ("/local/anxiety/sound", "/local/anxiety/path") and method == "GET":
+                    asked = urllib.parse.parse_qs(query)
+                    path = service.anxiety.path(asked.get("id", [service.anxiety.settings["sound"]])[0], "whole" in asked)
+                    if not path:
+                        self._send_raw(404, b'{"detail":"There is no such sound"}')
+                    elif sub.endswith("path"):
+                        self._send_raw(200, json.dumps({"path": str(path)}).encode("utf-8"))
+                    else:
+                        self._send_raw(200, path.read_bytes(), "audio/mpeg")
+                    return
+                if sub == "/local/anxiety":
+                    status, answer = service.anxiety_request(method, self._read_json() if method == "POST" else {})
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
                 if sub.startswith("/local/voice"):

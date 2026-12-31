@@ -2855,6 +2855,107 @@ def turns_back(page, shots):
         page.screenshot(path=shots[0].replace(".png", "-undo.png"))
 
 
+def anxiety_sound(browser, port, shots, problems):
+    """A part is cut out of a video and becomes the sound that plays while a silence runs out."""
+    import shutil as files
+    import subprocess
+    import tempfile
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pinelink"))
+    from pinelink_service import AnxietySound
+    folder = Path(tempfile.mkdtemp())
+    real = AnxietySound(folder / "anxiety", {}, lambda: None, lambda *a: None)
+
+    def download(video, to):  # 40 seconds, loud from the twelfth on
+        assert video == "09FF5_aM9rY"
+        subprocess.run([files.which("ffmpeg"), "-loglevel", "error", "-f", "lavfi", "-i", "sine=330:duration=40", "-af", "tremolo=f=2:d=0.8,volume='if(lt(t,12),0.05,1)':eval=frame", "-f", "wav", str(to)], check=True)
+        return "Think Music with a 30 second timer"
+    real._download = download
+    page = browser.new_context(viewport={"width": 1400, "height": 860}).new_page()
+    page.set_default_timeout(8000)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+
+    def pinelink(route):
+        url = route.request.url
+        if url.endswith("/notebook"):
+            answer = route.fetch()
+            return route.fulfill(response=answer, body=answer.text().replace('name="notebook-api" content=""', 'name="notebook-api" content="/api/v1/pinespeak"'))
+        if "/local/anxiety/sound" in url:
+            path = real.path(re.search(r"id=(\w+)", url)[1], "whole=1" in url)
+            return route.fulfill(body=path.read_bytes(), content_type="audio/mpeg") if path else route.fulfill(status=404, json={"detail": "gone"})
+        if url.endswith("/local/anxiety"):
+            body = route.request.post_data_json if route.request.method == "POST" else {}
+            try:
+                for what, do in (("fetch", real.fetch), ("cut", real.cut), ("remove", real.remove)):
+                    if what in body:
+                        do(body[what])
+                real.change(body)
+            except ValueError as exc:
+                return route.fulfill(status=422, json={"detail": str(exc)})
+            return route.fulfill(json={"supported": True, **real.state()})
+        if url.endswith("/local/mute"):
+            return route.fulfill(json={"ok": True, "supported": True, "enabled": True, "microphone": True, "talkback": True})
+        if "/local/" in url:
+            return route.fulfill(status=404, json={"detail": "no"})
+        route.continue_(headers={**route.request.headers, "authorization": "Bearer " + "t" * 20})
+    page.route("**/*", pinelink)
+    page.add_init_script("window.pineWindow={switchWidget:async()=>({on:true}),widget:async()=>({on:true}),onWidget(){},widgetAtStart:async()=>({}),onOpen:f=>{window.asked=f;}}")
+    page.goto(f"http://localhost:{port}/notebook")
+    page.locator("#rows .row").first.wait_for()
+    until(lambda: page.evaluate("!!nerves"), "the sounds are known")
+    page.evaluate("asked({anxiety: 'https://youtu.be/09FF5_aM9rY?t=15'})")  # from the widget's menu, with the link on the clipboard
+    page.locator(".cutout .wave").wait_for()
+    page.wait_for_timeout(300)
+    fields = page.locator(".trimrow input")
+    assert [fields.nth(k).input_value() for k in (0, 1)] == ["0:15.00", "0:40.00"] or fields.nth(1).input_value().startswith("0:40"), fields.nth(1).input_value()
+    box = page.locator(".wave").bounding_box()
+    at = lambda s, long=40.0: box["x"] + s / long * box["width"]
+    page.mouse.move(at(15), box["y"] + 60)
+    assert page.locator(".wave").evaluate("n => n.style.cursor") == "ew-resize"
+    page.mouse.down()
+    page.mouse.move(at(20), box["y"] + 60, steps=4)
+    page.mouse.up()
+    assert abs(page.evaluate("clockValue(document.querySelector('.trimrow input').value)") - 20) < .15
+    until(lambda: "Stop" in page.locator(".cutout .act").inner_text(), "the edge is heard where it lands")
+    fields.nth(1).fill("0:26,5")
+    page.keyboard.press("Tab")
+    assert fields.nth(1).input_value() == "0:26.50" and "6.5" in page.locator(".trimrow output").inner_text()
+    if shots:
+        page.screenshot(path=shots[0])
+    page.mouse.move(at(20), box["y"] + 60)
+    for _ in range(6):
+        page.mouse.wheel(0, -120)
+    page.wait_for_timeout(200)
+    assert page.locator(".wavemap").is_visible()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-near.png"))
+    page.click(".cutout >> text=Use this part")
+    page.locator(".cutout").wait_for(state="detached")
+    kept = real.sounds[0]
+    assert real.settings["sound"] == kept["id"] and abs(kept["start"] - 20) < .15 and kept["end"] == 26.5 and kept["name"] == "Think Music with a 30 second timer"
+    long = page.evaluate("async id => (await new OfflineAudioContext(1, 1, 22050).decodeAudioData(await soundData(id))).duration", kept["id"])
+    assert abs(long - (kept["end"] - kept["start"])) < .12, long
+    page.locator(".nerve [aria-checked=true]", has_text="Think Music").wait_for()
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-list.png"))
+    page.fill(".nerveurl input", "https://example.com/watch?v=09FF5_aM9rY")
+    page.click(".nerveurl button")
+    until(lambda: "YouTube" in page.locator("#dialog [role=status]").inner_text() or "YouTube" in page.locator("#say").inner_text(), "another address is turned away")
+    page.click("#dialog >> text=Done")
+    until(lambda: page.evaluate("nerves.sounds.length") == 1, "known")
+    page.locator("#micTop").click(button="right")
+    page.locator("#menu select").first.wait_for()
+    pick = page.locator("#menu select[aria-label='Anxiety sound']")
+    assert pick.locator("option").all_inner_texts() == ["Off", "Think Music with a 30 second timer", "From a YouTube Link..."] and pick.input_value() == kept["id"]
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-menu.png"))
+    pick.select_option("")
+    until(lambda: (page.wait_for_timeout(50), real.settings["sound"] == "")[1], "switched off in the menu")
+    page.evaluate("$('menu').hidden = true; void anxiety()")
+    page.click("[aria-label='Delete this sound']")
+    until(lambda: (page.wait_for_timeout(50), not real.sounds)[1], "deleted")
+    files.rmtree(folder, ignore_errors=True)
+
+
 def refreshes_itself(browser, port, app):
     """A window opened by PineLink reloads after an update, but not over someone typing."""
     context = browser.new_context(viewport={"width": 1400, "height": 860})
@@ -3505,6 +3606,14 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook words taken out passed")
+                return
+            if "--anxiety" in sys.argv:
+                anxiety_sound(browser, port, shots, problems)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook anxiety sound passed")
                 return
             if "--remind" in sys.argv:
                 reminders_and_clipboard(page, app, shots)

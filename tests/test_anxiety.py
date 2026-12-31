@@ -1,0 +1,204 @@
+"""The sound that plays on this computer while a silence runs out, until the words are there."""
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pinelink"))
+import pinelink_service as service  # noqa: E402
+
+
+def made(tmp_path, look=lambda: None, room=lambda on: None):
+    cues = []
+    a = service.AnxietySound(tmp_path / "a", {}, look, lambda do, volume=1.0: cues.append((do, round(volume, 2))), room)
+    (tmp_path / "a").mkdir(exist_ok=True)
+    a.sounds = [{"id": "0" * 12, "name": "x", "url": "", "start": 0, "end": 1, "at": 1}]
+    a.change({"sound": "0" * 12, "volume": .5, "over": "none"})
+    return a, cues
+
+
+def run(a, *steps):
+    now = 100.0
+    for step, seconds, more in steps:
+        until = now + seconds
+        while now < until - 1e-6 and not a.over:
+            a.feed({"step": step, **more}, now)
+            now += .1
+
+
+OUT = {"ran_out": True}
+
+
+def test_it_plays_from_the_silence_until_the_words_are_there(tmp_path):
+    a, cues = made(tmp_path)
+    run(a, ("done", .3, {}), ("listening", 2, {}), ("pause", .3, {}), ("listening", 1, {}))
+    assert not cues  # the words before, and a gap between two words
+    run(a, ("pause", 1.5, {}))
+    assert cues == [("play", .5)]
+    run(a, ("transcribing", 3, OUT))
+    assert cues == [("play", .5)] and not a.over
+    run(a, ("done", .1, OUT))
+    assert cues[1:] == [("over", .5)] and a.over
+
+
+def test_speaking_on_stops_it_and_the_next_silence_starts_it_again(tmp_path):
+    a, cues = made(tmp_path)
+    run(a, ("listening", 2, {}), ("pause", 1, {}), ("listening", 3, {}), ("pause", 1, {}))
+    assert cues == [("play", .5), ("stop", .5), ("play", .5)]
+
+
+def test_the_button_ends_it_without_a_sound(tmp_path):
+    a, cues = made(tmp_path)
+    run(a, ("listening", 2, {}), ("transcribing", 2, {"ran_out": False}), ("done", .1, {}))
+    assert cues == [] and a.over
+    a.fresh()
+    run(a, ("listening", 2, {}), ("pause", 1, {}), ("transcribing", 2, {"ran_out": False}))
+    assert cues == [("play", .5), ("stop", .5)] and a.over  # pressed while it played: no last sound either
+
+
+def test_music_heard_by_the_pendant_itself_dies_away_instead_of_going_on_for_ever(tmp_path):
+    a, cues = made(tmp_path)
+    run(a, ("listening", 2, {}), *[("pause", .8, {}), ("listening", .4, {})] * 8, ("pause", 2, {}))
+    played = [v for do, v in cues if do == "play"]
+    assert played[0] == .5 and played == sorted(played, reverse=True) and len(played) == 4
+
+
+def test_a_recording_without_words_ends_it(tmp_path):
+    a, cues = made(tmp_path)
+    run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", 1, OUT), ("failed", .1, OUT))
+    assert cues == [("play", .5), ("stop", .5)] and a.over
+
+
+def test_it_follows_each_recording_and_only_when_a_sound_is_chosen(tmp_path):
+    now, looked, rooms = {"step": "off"}, [], []
+    a, cues = made(tmp_path, lambda: (looked.append(1), dict(now))[1], rooms.append)
+    a.change({"sound": ""})
+    a.hold("clip", 6)
+    time.sleep(.2)
+    assert not looked
+    a.change({"sound": "0" * 12})
+    a.hold("nabu", 3)
+    assert not looked
+    for _ in range(2):
+        a.hold("clip", 6)
+        now["step"] = "listening"
+        time.sleep(.25)
+        now["step"] = "pause"
+        time.sleep(.75)
+        now.update(step="transcribing", ran_out=True)
+        a.release("clip")
+        time.sleep(.2)
+        now.update(step="done", ran_out=False)
+        time.sleep(.45)
+        assert [c[0] for c in cues] == ["play", "over"] and rooms[0] is True and rooms[-1] is False
+        cues.clear()
+        rooms.clear()
+    n = len(looked)
+    time.sleep(.3)
+    assert len(looked) == n  # nothing is asked between recordings
+
+
+def test_the_page_hears_of_it_at_once(tmp_path):
+    a, _ = made(tmp_path)
+    s = service.StandIn({})
+    assert s.wait("", 0)["anxiety"] is None
+    s.anxiety = a
+    first = s.wait("", 0)
+    assert first["anxiety"] == {"mark": "0" * 12 + ":1", "over": "none"} and first["cue"]["do"] == "stop"
+    threading.Timer(.1, lambda: s.cue("play", .3)).start()
+    began = time.monotonic()
+    got = s.wait(first["known"], 5)
+    assert got["cue"] == {"n": 1, "do": "play", "volume": .3} and time.monotonic() - began < .4
+    launched = []
+    s.launch = lambda: launched.append(1)
+    s.keep_running()
+    assert launched  # its page is needed although others hear nothing special
+
+
+@pytest.mark.parametrize("url,video", [
+    ("https://www.youtube.com/watch?v=09FF5_aM9rY&list=RD09FF5_aM9rY&start_radio=1", "09FF5_aM9rY"), ("https://www.youtube.com/watch?list=x&v=09FF5_aM9rY", "09FF5_aM9rY"),
+    ("https://youtu.be/09FF5_aM9rY?t=15", "09FF5_aM9rY"), ("https://m.youtube.com/shorts/09FF5_aM9rY", "09FF5_aM9rY"),
+    ("https://example.com/watch?v=09FF5_aM9rY", None), ("https://youtube.com.evil.net/watch?v=09FF5_aM9rY", None), ("--exec=calc", None), ("https://www.youtube.com/watch?v=short", None)])
+def test_only_a_video_of_youtube_is_fetched(tmp_path, url, video):
+    a, _ = made(tmp_path)
+    got = []
+    a._fetch = got.append
+    if video is None:
+        with pytest.raises(ValueError):
+            a.fetch(url)
+    else:
+        a.fetch(url)
+        time.sleep(.05)
+        assert got == [video]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_part_is_cut_kept_changed_and_deleted(tmp_path):
+    a = service.AnxietySound(tmp_path / "a", {}, None, None)
+    a._download = lambda video, to: subprocess.run([shutil.which("ffmpeg"), "-loglevel", "error", "-f", "lavfi", "-i", "sine=440:duration=6", "-f", "wav", str(to)], check=True) and "Think Music"
+    a._fetch("09FF5_aM9rY")
+    assert a.error == "" and a.draft["name"] == "Think Music" and a.chosen() is None
+    key = a.draft["id"]
+    for bad in ({"start": 3, "end": 3}, {"start": "0", "end": 2}, {"start": float("nan"), "end": 2}):
+        with pytest.raises(ValueError):
+            a.cut({"id": key, **bad})
+    a.cut({"id": key, "start": 1.5, "end": 4})
+    assert a.path(key).read_bytes()[:3] == b"ID3" and a.settings["sound"] == key and a.path("../" + key) is None
+    first = a.chosen()["mark"]
+    again = service.AnxietySound(tmp_path / "a", dict(a.settings), None, None)  # after a restart
+    assert again.chosen()["mark"] == first
+    time.sleep(.01)
+    again.cut({"id": key, "start": 0, "end": 2, "name": "Shorter"})
+    assert again.chosen()["mark"] != first and [s["name"] for s in again.sounds] == ["Shorter"]
+    again.remove(key)
+    assert again.settings["sound"] == "" and [f.name for f in (tmp_path / "a").iterdir()] == ["sounds.json"]
+
+
+def test_the_other_programs_go_quiet_before_the_speakers_come_on(tmp_path):
+    log = []
+
+    class Kind:
+        def __init__(self, name, ids):
+            self.name, self.all, self.off = name, ids, set()
+
+        def ids(self):
+            return self.all
+
+        def muted(self, i):
+            return i in self.off
+
+        def set_muted(self, i, on):
+            (self.off.add if on else self.off.discard)(i)
+            log.append((self.name, i, on))
+    one = types_service(tmp_path, Kind("speakers", ["jack"]), Kind("programs", ["game", "browser"]))
+    one.capture_mute.hold("clip", 30)
+    one.capture_mute.settled(1)
+    one._room_for_anxiety(True)
+    one.capture_mute.settled(.5)
+    assert log == [("speakers", "jack", True), ("programs", "game", True), ("programs", "browser", True), ("speakers", "jack", False)]
+    log.clear()
+    one._room_for_anxiety(None)
+    one.capture_mute.settled(.5)
+    assert log == [("speakers", "jack", True)]
+    log.clear()
+    one._room_for_anxiety(False)
+    one.other_sounds.settled(.5)
+    assert sorted(log) == [("programs", "browser", False), ("programs", "game", False)]
+    one.capture_mute.close()
+    one.other_sounds.close()
+
+
+def types_service(tmp_path, speakers, programs):
+    import types
+    one = types.SimpleNamespace(_anxious=False, stand_in=types.SimpleNamespace(talks_back=False))
+    one.capture_mute = service.CaptureMute(tmp_path / "s.json", True, speakers)
+    one.capture_mute.unless = lambda: one._anxious
+    one.other_sounds = service.CaptureMute(tmp_path / "p.json", False, programs)
+    one._room_for_anxiety = lambda on: service.PineLinkService._room_for_anxiety(one, on)
+    for c in (one.capture_mute, one.other_sounds):
+        threading.Thread(target=c.run, daemon=True).start()
+    return one
