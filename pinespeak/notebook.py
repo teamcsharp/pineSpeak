@@ -1232,18 +1232,18 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return FileResponse(got[0], media_type=got[1], headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox", "Cache-Control": "private, max-age=86400"})
 
     # The same, in the words PineSpeak was asked for with, or as one of the robot's templates writes them.
-    @app.get(base + "/notebook/words")
+    @app.get(base + "/notebook/own-words")
     def words_all(q: str = Query("", max_length=200), client=read):
         return ownwords.pages(q)
 
-    @app.get(base + "/notebook/words/page")
+    @app.get(base + "/notebook/own-words/page")
     def words_page(id: str = Query(max_length=40), style: int | None = None, client=read):
         got = ownwords.page(id, style)
         if not got:
             raise HTTPException(404, "That chapter is not in the documentation")
         return got
 
-    @app.post(base + "/notebook/words/write")
+    @app.post(base + "/notebook/own-words/write")
     async def words_write(req: WriteWords, client=write):
         """Have a template write what is missing of a chapter. Its state is under /notebook/plans."""
         try:

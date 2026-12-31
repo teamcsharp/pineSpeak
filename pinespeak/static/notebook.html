@@ -1885,7 +1885,7 @@ function closeChron(){if(!chron)return;chron=null;clearInterval(chronBeat);for(c
 const CHRON={firmware:{icon:'chip',name:'Pendant firmware',word:'version',label:'Versions',all:'/notebook/firmware',one:id=>'/notebook/firmware/'+id,page:d=>firmwarePage(d)},
  changes:{icon:'changes',name:'Changelog',word:'day',label:'Days',all:'/notebook/changes',one:id=>'/notebook/changes/'+id,page:d=>changesPage(d)},
  manual:{icon:'book',name:'Pendant documentation',word:'page',label:'Pages',find:'Search the documentation',all:'/notebook/manual',one:id=>'/notebook/manual/page'+query({id}),page:d=>manualPage(d)},
- words:{icon:'quotes',name:'In my own words',word:'chapter',label:'Chapters',find:'Search my words',all:'/notebook/words',one:id=>'/notebook/words/page'+query({id,style:wordStyle()}),page:d=>wordsPage(d)},
+ words:{icon:'quotes',name:'In my own words',word:'chapter',label:'Chapters',find:'Search my words',all:'/notebook/own-words',one:id=>'/notebook/own-words/page'+query({id,style:wordStyle()}),page:d=>wordsPage(d)},
  source:{icon:'code',name:'Firmware source code',word:'file',label:'Files',find:'Search the source code',all:'/notebook/source',one:id=>'/notebook/source/file'+query({id}),page:d=>sourcePage(d)}};
 const openChron=guard(async(kind,at,spot)=>{closeReport();if(chron?.kind===kind){if(at)await chronShow(at,spot);return;}const K=CHRON[kind],mine=chron={kind,at:null,items:[],q:'',trail:[]};clearInterval(chronBeat);$('page').inert=true;$('rows').parentElement.inert=true;
  for(const k of ['chron','chronList'])$(k).hidden=false;$('chronList').replaceChildren();$('chron').replaceChildren(el('p',{className:'muted'},'Opening\u2026'));
@@ -1992,13 +1992,13 @@ function wordsState(mine,d){const done=d.topics.filter(t=>t.blocks).length,s=min
  s.textContent=!d.style?'In my own words, as I said them. From '+from:done<d.topics.length&&!mine.failed?'Being written as '+d.style.name+' by the local model, '+done+' of '+d.topics.length+' topics so far. From '+from:'Written as '+d.style.name+' by the local model, from '+from;}
 // Topics that nobody has read in this style yet are written now, beginning with the one in view, and turn over as they are ready.
 const wordsWrite=guard(async(mine,d,turn)=>{mine.turn=turn;mine.failed=false;const here=()=>chron===mine&&turn===mine.turn&&mine.at===d.id,has=d.topics.map(t=>!!t.blocks);mine.parts.forEach((p,k)=>p.box.classList.toggle('waits',!has[k]));wordsState(mine,d);
- let job=await api('/notebook/words/write',{id:d.id,style:d.style.id,first:Math.max(0,mine.parts.findIndex(p=>inSight(p.box)))}),lost=0;
+ let job=await api('/notebook/own-words/write',{id:d.id,style:d.style.id,first:Math.max(0,mine.parts.findIndex(p=>inSight(p.box)))}),lost=0;
  while(here()&&has.includes(false)){await new Promise(r=>setTimeout(r,1000));if(!here())return;let now;
-  try{const was=job.done;job=await api('/notebook/plans/'+job.id);if(job.done===was&&['waiting','writing'].includes(job.state))continue;now=await api('/notebook/words/page'+query({id:d.id,style:d.style.id}));lost=0;}catch(e){if(++lost>15)throw e;continue;}if(!here())return;
+  try{const was=job.done;job=await api('/notebook/plans/'+job.id);if(job.done===was&&['waiting','writing'].includes(job.state))continue;now=await api('/notebook/own-words/page'+query({id:d.id,style:d.style.id}));lost=0;}catch(e){if(++lost>15)throw e;continue;}if(!here())return;
   now.topics.forEach((t,k)=>{const p=mine.parts[k];if(!p||has[k]||!t.blocks||t.topic!==p.topic)return;has[k]=true;p.box.classList.remove('waits');if(inSight(p.box))shiver(p.face);setTimeout(()=>{if(here())void rolodex(p,wordsFace(t));},lessMotion()||!inSight(p.box)?0:380);});mine.d=now;
   if(!['waiting','writing'].includes(job.state)&&has.includes(false)){mine.failed=true;mine.parts.forEach(p=>p.box.classList.remove('waits'));wordsState(mine,now);if(job.state==='failed')throw Error(job.error);return;}wordsState(mine,now);}});
 // What is said meanwhile joins the pages that are open.
-async function wordsFresh(mine){if(chron!==mine)return;try{const r=await api('/notebook/words'),was=mine.about;if(chron!==mine)return;mine.about=r;
+async function wordsFresh(mine){if(chron!==mine)return;try{const r=await api('/notebook/own-words'),was=mine.about;if(chron!==mine)return;mine.about=r;
   if(r.requests!==was.requests||r.last!==was.last){mine.all=r.items;if(!mine.q){mine.items=mine.all;mine.fill?.();}
    if(!mine.at){chron=null;mine.fresh=0;return void openChron('words');}
    if(!wordStyle()){const d=await api(CHRON.words.one(mine.at));if(chron!==mine||d.id!==mine.at||wordStyle())return;if(JSON.stringify(d.topics)!==JSON.stringify(mine.d?.topics)){const y=$('chron').scrollTop;$('chron').replaceChildren(wordsPage(d));$('chron').scrollTop=y;chronHits(false);}}}

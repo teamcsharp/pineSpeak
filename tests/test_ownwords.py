@@ -85,17 +85,22 @@ def test_a_template_writes_a_topic_once(app):
             await words.step(None)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://computer:8179", headers=auth("write-test-token")) as client:
             style = (await client.get(BASE + "/templates")).json()["items"][0]
-            url = f"{BASE}/words/page?id=widget&style={style['id']}"
+            url = f"{BASE}/own-words/page?id=widget&style={style['id']}"
             assert (await client.get(url)).json()["topics"][0]["blocks"] is None
             for _ in range(2):
-                job = (await client.post(BASE + "/words/write", json={"id": "widget", "style": style["id"]})).json()
+                job = (await client.post(BASE + "/own-words/write", json={"id": "widget", "style": style["id"]})).json()
                 while job["state"] in ("waiting", "writing"):
                     await asyncio.sleep(.02)
                     job = (await client.get(BASE + "/plans/" + job["id"])).json()
                 assert job["state"] == "done", job
             page = (await client.get(url)).json()
             assert page["style"]["name"] == style["name"] and [b["kind"] for b in page["topics"][0]["blocks"]] == ["paragraph", "bullets"]
-            assert (await client.get(BASE + "/words/page?id=nothing")).status_code == 404
-            assert (await client.post(BASE + "/words/write", json={"id": "widget", "style": 999})).status_code == 400
+            assert (await client.get(BASE + "/own-words/page?id=nothing")).status_code == 404
+            assert (await client.post(BASE + "/own-words/write", json={"id": "widget", "style": 999})).status_code == 400
     asyncio.run(go())
     assert len(wrote) == 1 and "round" in wrote[0][1]
+
+
+def test_no_address_is_given_twice(app):
+    seen = [(m, r.path) for r in app.routes for m in getattr(r, "methods", None) or ()]
+    assert len(seen) == len(set(seen)), sorted({s for s in seen if seen.count(s) > 1})
