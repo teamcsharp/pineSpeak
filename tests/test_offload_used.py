@@ -77,3 +77,18 @@ def test_history_paste_or_copy_counts_as_use_without_touching_the_trace(app):
         assert store.offload_candidates(time.time() + 1) == []
         store.trace_upsert(SID, delivery_mode="inserted")
         assert store.offload_candidates(time.time() + 1) == [SID]
+
+
+def test_a_crowded_clip_is_cleared_sooner(app):
+    """It lists 200 at most; what is recorded after that would never be found."""
+    many = [ITEM, DATED] + [{"id": str(20261227130000 + n), "files": 1, "size": 5} for n in range(130)]
+    worker, calls = ready(app, 3)
+    assert not asyncio.run(worker.offload_used()) and calls == []
+    worker.next_offload, worker.last_inventory = 0, many
+    assert asyncio.run(worker.offload_used()) and calls == [SID]
+
+
+def test_a_crowded_clip_still_keeps_what_was_used_just_now(app):
+    many = [ITEM, DATED] + [{"id": str(20261227130000 + n), "files": 1, "size": 5} for n in range(130)]
+    worker, calls = ready(app, 1, many)
+    assert not asyncio.run(worker.offload_used()) and calls == []

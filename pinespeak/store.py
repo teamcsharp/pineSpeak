@@ -857,6 +857,18 @@ class Store:
         with self.connection() as db:
             return db.execute("UPDATE recordings SET used_at=? WHERE id=?",(time.time(),rid)).rowcount>0
 
+    def unfinished_recordings(self,since):
+        """Recordings whose start was seen, but that never came into the library: (session, when it stopped)."""
+        with self.connection() as db:
+            return [tuple(row) for row in db.execute("""SELECT t.session_id,t.recording_stopped_at FROM dictation_traces t
+                WHERE t.recording_started_at>=? AND t.recording_id IS NULL AND t.status IN ('recording','syncing')
+                  AND length(t.session_id)=14 AND t.session_id NOT GLOB '*[^0-9]*'
+                  AND NOT EXISTS (SELECT 1 FROM recordings r WHERE r.session_id=t.session_id)
+                  AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=t.session_id AND s.state!='discovered')
+                  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.session_id=t.session_id AND j.kind='sync'
+                    AND j.state IN ("""+",".join("?" for _ in ACTIVE)+"""))
+                ORDER BY t.recording_started_at DESC LIMIT 20""",(since,*ACTIVE))]
+
     def offload_candidates(self,cutoff):
         """Saved, transcribed recordings last used before cutoff and still on the Clip."""
         marks=",".join("?" for _ in self.USED_DELIVERIES)

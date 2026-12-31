@@ -197,6 +197,7 @@ class Worker:
         self.recent_unknown=0
         self.last_inventory=[]
         self.next_offload=0.0
+        self.next_unfinished,self.unfinished=0.0,{}
         self.inventory_receipt=None
         self.inventory_sequence=0
         self.last_synced=None
@@ -480,6 +481,36 @@ class Worker:
         job=self.store.enqueue("sync",key,session_id=sid,priority=priority)
         self.wake_device()
         return job
+
+    UNFINISHED_DAYS=14
+    UNFINISHED_WAITS=(0,20,120,900,3600)
+
+    def fetch_unfinished(self,now=None):
+        """Fetch what was recorded while listening went to another computer, or Spark restarted.
+
+        Its start was seen, so its name is known: it needs no place in the Clip's list."""
+        now=now or time.time()
+        if now<self.next_unfinished:
+            return []
+        self.next_unfinished=now+3
+        link=getattr(self,"button_link",None)
+        snapshot=getattr(link,"last_snapshot",None) or {}
+        fresh=now-getattr(link,"last_snapshot_at",0)<=5
+        state=snapshot.get("state") if fresh else self.status.get("state")
+        if state not in ("IDLE","WIFI_SYNC"):
+            return []  # one may be running, and which one is not known for certain
+        lease=getattr(link,"current",None)
+        watched=lease["pending"] if lease and not lease["closed"] else {}
+        asked=[]
+        for sid,stopped in self.store.unfinished_recordings(now-self.UNFINISHED_DAYS*86400):
+            tries,at=self.unfinished.get(sid,(0,0))
+            if sid in watched or tries>=len(self.UNFINISHED_WAITS) or now<at:
+                continue
+            self.unfinished[sid]=(tries+1,now+(self.UNFINISHED_WAITS[tries+1] if tries+1<len(self.UNFINISHED_WAITS) else 0))
+            self.queue_sync(sid,force=tries>0,priority=10)
+            log.info("fetching_unfinished session=%s try=%d",sid,tries+1)
+            asked.append(sid)
+        return asked
 
     async def discover_recent(self,priority=10):
         """Fast Page-1-only sync check (newest 12 sessions) that avoids a 45s multi-page BLE crawl."""
@@ -839,6 +870,9 @@ class Worker:
             log.warning("job_failed id=%s kind=%s state=%s error=%s",job["id"],job["kind"],state,type(exc).__name__)
 
     OFFLOAD_PAUSE=5
+    # The Clip lists 200 recordings at most: past that, new ones are missing from its list.
+    OFFLOAD_CROWDED=120
+    OFFLOAD_CROWDED_HOURS=2.0
     QUICK_RETRIES=20
     OFFLOAD_BACKOFF=900
     OFFLOAD_INVENTORY_MAX_AGE=600
@@ -924,6 +958,8 @@ class Worker:
         if not any(re.fullmatch(r"20[0-9]{12}",str(item.get("id"))) for item in self.last_inventory):
             return False
         present={str(item.get("id")) for item in self.last_inventory}
+        if len(present)>self.OFFLOAD_CROWDED:
+            hours=min(hours,self.OFFLOAD_CROWDED_HOURS)
         sid=next((sid for sid in self.store.offload_candidates(now-hours*3600)
                   if sid in present and re.fullmatch(r"[0-9]{14}",sid)),None)
         if sid is None:
@@ -952,6 +988,7 @@ class Worker:
                         # discovery so live recordings & double-tap syncs run instantly.
                         ran_fast=False
                         if self.connected:
+                            self.fetch_unfinished()
                             fast_job=self.store.claim(device_ready=True,kind="device",min_priority=10)
                             if fast_job:
                                 await self.execute(fast_job)

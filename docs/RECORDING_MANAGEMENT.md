@@ -38,6 +38,10 @@ Once a recording's words have been pasted or copied, PineSpeak removes the Clip'
 
 Removal runs one session at a time under the device lock, right after a complete listing, and applies every check of the explicit route above: IDLE, verified and unchanged saved audio, matching file count and size, no active work. It also needs a nonempty transcript. The audit actor is `auto-offload`. A failure waits 15 minutes and leaves `delete_unconfirmed` to be settled by the next full listing.
 
+The Clip lists 200 recordings at most, so what is recorded after that is missing from its list. While it lists more than 120, a used recording therefore leaves after 2 hours instead of 24.
+
+A recording whose start was seen but that never arrived (listening moved to another computer, or Spark restarted) is fetched by its own name as soon as the Clip is idle: at once, then after 20 seconds, 2 minutes, 15 minutes and an hour. It appears in the library; it is not typed into a computer that did not start it.
+
 Without a set clock the Clip names recordings by uptime, so a restart can give a new recording the name of a deleted one. The Clip service therefore sets the clock on every connection (`sync_time=True`), and removal stays off until the Clip lists at least one dated (`20...`) recording.
 
 ## Shared-folder backup
