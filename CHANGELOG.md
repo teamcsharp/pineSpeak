@@ -2,6 +2,12 @@
 
 ## December 31, 2026
 
+The pendant's sound reaches Spark about three times as fast, also over a weak link: while you record, and until your words are there, the two radios talk four times as often and at double speed.
+
+A pause for breath no longer starts the anxiety sound or ends the recording. The music waits for two seconds of silence and the recording for two and a half, measured from the pauses in 164 minutes of your own dictations.
+
+An "Okay.", "Yeah." or "Oh." that nobody said is taken off the end, as "Thank you." already was.
+
 The anxiety sound plays from your silence through the whole transcription, up to the drumroll, also when the words take longer than usual. Before, it stopped at its end and the rest of the wait was silent.
 
 Words from a pendant with a weak link arrive sooner: a slow transfer is no longer cancelled and started over, and the end of a recording is not fetched twice.

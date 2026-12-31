@@ -1926,7 +1926,7 @@ class AnxietySound:
     """Music for whoever dictates: it starts as they fall silent, runs until their words are there, and stops the moment
     they speak on or press the button. The sounds are parts of videos, cut out here."""
 
-    WAIT = 1.0  # in recordings from before there was music, speech went on after 0.45 s of silence eight times each, after 1 s once
+    WAIT = 2.0  # speech goes on after a pause of 1 s in half of the recordings, after 2 s in one of ten
     TALKED = 1.5
     LONGEST = 900
     OVERS = ("roll", "drums", "buzzer", "bell", "none")  # made by the page; one of the sounds can be chosen as well

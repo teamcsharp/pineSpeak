@@ -25,6 +25,65 @@ class Refused(Exception):
     """Why the Clip's screen cannot be changed now. Safe to show."""
 
 
+async def hci(*command):
+    """One command to Spark's Bluetooth chip, or None. BlueZ itself cannot change the timing of a link that stands."""
+    try:
+        run = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                   stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(run.communicate(), 3)
+        return out.decode("ascii", "replace") if run.returncode == 0 else None
+    except (OSError, asyncio.TimeoutError):
+        return None
+
+
+class FastLink:
+    """While a recording is made and fetched, the two radios talk every 7.5 ms instead of every 30, at 2 Mbit/s.
+
+    Measured on a weak link (-90 dBm), same file, taking turns: 22 to 41 KB/s instead of 10 to 12. Bluetooth ends a turn
+    at the second damaged packet, so more turns are what helps there. The long-range (coded) modes were slower than the
+    ordinary one. It costs the Clip more battery, so the ordinary timing comes back once all is fetched.
+    """
+    HOLD = 8.0  # the transfer that follows a recording may be asked for a moment later
+    STALLED = 1.5
+    STALLED_RECORDING = 6.0  # a segment is only sent once it is closed, every 3 s
+
+    def __init__(self, live, run=hci):
+        self.live, self.run, self.task = live, run, None
+
+    def start(self):
+        if not self.task or self.task.done():
+            self.task = asyncio.create_task(self._keep())
+
+    async def _set(self, handle, phy, interval):
+        h = [f"{handle & 255:02x}", f"{handle >> 8:02x}"]
+        send = lambda code, *data: self.run("sudo", "-n", "hcitool", "cmd", "0x08", code, *data)
+        await send("0x0032", *h, "00", f"{phy:02x}", f"{phy:02x}", "00", "00")
+        # interval, no latency, 16 s until the link counts as lost
+        await send("0x0013", *h, f"{interval:02x}", "00", f"{interval:02x}", "00", "00", "00", "40", "06", "00", "00", "00", "00")
+
+    async def _keep(self):
+        live, address = self.live, str(getattr(self.live.get_existing(), "address", "") or "")
+        found = re.search(re.escape(address) + r" handle (\d+)", await self.run("hcitool", "con") or "", re.I) if address else None
+        if not found:
+            return
+        handle, epoch, phy = int(found[1]), live.journal.connection_epoch, 2
+        await self._set(handle, phy, 6)
+        seen, moved, wanted = None, live.loop.time(), live.loop.time()
+        while live.journal.connection_epoch == epoch:
+            recording, now = live.journal.state == "RECORDING", live.loop.time()
+            if recording or live.active or live.ordinary:
+                wanted = now
+            elif now - wanted > self.HOLD:
+                await self._set(handle, 1, 24)
+                return
+            if live._progress() != seen or not (live.active or live.ordinary):
+                seen, moved = live._progress(), now
+            elif phy == 2 and now - moved > (self.STALLED_RECORDING if recording else self.STALLED):
+                phy = 1  # reaches a little further
+                await self._set(handle, phy, 6)
+            await asyncio.sleep(0.25)
+
+
 def chunks(directory):
     return sorted(p for p in directory.glob("*.opus") if re.fullmatch(r"[0-9]{4}", p.stem))
 
@@ -46,6 +105,7 @@ class LiveSync:
         self.firmware = None  # (connection_epoch, version)
         self.glyphy_task = None
         self.anim_lock = asyncio.Lock()
+        self.fast = FastLink(self)
         journal.listener = self.observe
 
     def attach_loop(self, loop):
@@ -68,7 +128,10 @@ class LiveSync:
         if event["type"] == "recording.stopped":
             if sid == self.sid:
                 self.stopped = True
-        elif event["source"] == "device" and not self.active and not self.ordinary and not self.busy():
+            return
+        if event["source"] == "device":
+            self.fast.start()
+        if event["source"] == "device" and not self.active and not self.ordinary and not self.busy():
             self.sid, self.stopped = sid, False
             self.task = asyncio.create_task(self._run(sid))
 

@@ -142,7 +142,7 @@ def test_guard_runs_after_command_settling_before_ble_write(change):
 
 def test_button_pause_requests_one_guarded_stop_and_remains_armed(tmp_path):
     async def run():
-        link,live,journal,store=await fixture(tmp_path)
+        link,live,journal,store=await fixture(tmp_path);link.LEAST_SILENCE=0  # how it ends, not when
         original=journal.__call__;stops=[];audio={}
         async def transport(request):
             if request.method=='POST':
@@ -244,7 +244,7 @@ def test_worker_uses_fresh_recording_telemetry_but_refreshes_idle_or_stale(tmp_p
 
 def test_disable_revokes_inflight_silence_stop_and_suppresses_late_event(tmp_path):
     async def run():
-        link,live,journal,store=await fixture(tmp_path)
+        link,live,journal,store=await fixture(tmp_path);link.LEAST_SILENCE=0  # how it ends, not when
         entered=asyncio.Event();release=asyncio.Event();revoked=[]
         original=journal.__call__;audio={}
         async def transport(request):
@@ -341,7 +341,8 @@ def test_a_first_word_gets_longer_before_silence_ends_it(tmp_path):
                 item['started_at']=time.time()-began
                 audio.update(session_id=SID,connection_epoch=1,voice_seen=True,observed_at=time.time(),quiet_since=time.time()-quiet)
             heard(3,2);await link.poll(link.current);assert not stops      # one second of sound, two of quiet
-            heard(10,2);await link.poll(link.current);assert len(stops)==1 # a real dictation ends as before
+            heard(10,2.3);await link.poll(link.current);assert not stops   # a breath, although the computer asked for 1.5 s
+            heard(10,2.6);await link.poll(link.current);assert len(stops)==1 and stops[0]['silence_seconds']==2.5
         finally:await link.close();await live.close()
     asyncio.run(run())
 

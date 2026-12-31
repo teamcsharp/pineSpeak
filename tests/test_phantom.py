@@ -59,6 +59,12 @@ def test_a_made_up_thank_you_is_taken_off():
     assert heard(TALK, "Make it green\n Thank you.\n Thank you.\n", "Make it green")[0] == "Make it green"
 
 
+def test_a_made_up_okay_is_taken_off_and_a_spoken_one_stays():
+    assert heard(TALK, "When I take a breath. Okay.", "When I take a breath.")[0] == "When I take a breath."
+    assert heard(TALK, "When I take a breath. Okay.", "When I take a breath. Okay.")[0] == "When I take a breath. Okay."
+    assert heard(TALK, "Is that okay?")[0] == "Is that okay?"
+
+
 def test_a_spoken_thank_you_stays():
     assert heard(TALK, "Send it over. Thank you.", "Send it over. Thank you.")[0] == "Send it over. Thank you."
     assert heard(sound((4, 6000)), "Send it over. Thank you.")[0] == "Send it over. Thank you."  # nothing quiet at the end

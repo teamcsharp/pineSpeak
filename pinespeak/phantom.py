@@ -1,4 +1,4 @@
-"""Take out what nobody said: the "Thank you." that Whisper writes for the silence at the end of a recording, and the
+"""Take out what nobody said: the "Thank you." or "Okay." that Whisper writes for the silence at the end of a recording, and the
 sounds it describes, such as "*sad music*"."""
 import array
 import io
@@ -6,7 +6,7 @@ import re
 import sys
 import wave
 
-_PHRASE = r"(?:thank you(?: (?:so|very) much)?(?: for (?:watching|listening))?|thanks(?: for (?:watching|listening))?|bye(?:[ -]bye)?|you)"
+_PHRASE = r"(?:thank you(?: (?:so|very) much)?(?: for (?:watching|listening))?|thanks(?: for (?:watching|listening))?|bye(?:[ -]bye)?|you|ok(?:ay)?|yeah|oh)"
 _SENTENCE = re.compile(r"[.!?\u2026\n]\s*(?:" + _PHRASE + r"[.!?\s]*)+$", re.I)
 FRAME = 480  # 30 ms
 KEEP = 4000  # a quarter of a second after the last word

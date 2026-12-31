@@ -215,6 +215,47 @@ def test_running_download_is_never_disturbed(tmp_path):
     scenario(tmp_path, body)
 
 
+def test_the_link_is_fast_only_while_it_is_needed(tmp_path):
+    async def body(x):
+        sent, live = [], x.live
+        x.device.address = "F9:6B:1C:0B:81:12"
+
+        async def run(*command):
+            sent.append(command)
+            return "\t< LE F9:6B:1C:0B:81:12 handle 512 state 1 lm CENTRAL AUTH ENCRYPT" if command[-1] == "con" else ""
+        live.fast = fast = live_sync.FastLink(live, run)
+        fast.HOLD = fast.STALLED = .3
+        phy = lambda: [c[9] for c in sent if "0x0032" in c]
+        timing = lambda: [c[8] for c in sent if "0x0013" in c]
+        fast.start()
+        fast.start()
+        await asyncio.sleep(.1)
+        assert phy() == ["02"] and timing() == ["06"] and sent[1][5:8] == ("0x0032", "00", "02")
+        x.say("IDLE", SID)
+        await asyncio.sleep(.8)  # nothing arrives any more: the mode that reaches further
+        assert phy() == ["02", "01"] and timing() == ["06", "06"]
+        x.plan["finish"].set()
+        await live.collect(SID)
+        await asyncio.wait_for(fast.task, 3)
+        assert phy()[-1] == "01" and timing() == ["06", "06", "18"]
+    scenario(tmp_path, body)
+
+
+def test_a_radio_that_cannot_be_changed_is_left_alone(tmp_path):
+    async def body(x):
+        x.device.address = "F9:6B:1C:0B:81:12"
+        sent = []
+
+        async def run(*command):
+            sent.append(command)
+        fast = live_sync.FastLink(x.live, run)
+        fast.start()
+        await fast.task
+        assert len(sent) == 1
+        assert await live_sync.hci("no such program") is None
+    scenario(tmp_path, body)
+
+
 def test_glyphy_is_shown_only_on_an_idle_link_with_new_firmware():
     async def main():
         for version, state, expected in (("1.0.2", "IDLE", True), ("1.0.1", "IDLE", False), ("1.0.2", "RECORDING", False)):
