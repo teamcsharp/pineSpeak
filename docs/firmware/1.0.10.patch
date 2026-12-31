@@ -1,0 +1,30 @@
+--- a/applications/clip/Kconfig
++++ b/applications/clip/Kconfig
+@@ -259,7 +259,7 @@
+ 
+ config CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC
+ 	int "Audio segment duration without sync (seconds)"
+-	range 20 3600
++	range 10 3600
+ 	default 300
+ 
+ # =============================================================================
+--- a/applications/clip/VERSION
++++ b/applications/clip/VERSION
+@@ -1,4 +1,4 @@
+ VERSION_MAJOR = 1
+ VERSION_MINOR = 0
+-PATCHLEVEL = 9
++PATCHLEVEL = 10
+ VERSION_TWEAK = 0
+--- a/applications/clip/prj.conf
++++ b/applications/clip/prj.conf
+@@ -298,7 +298,7 @@
+ # from Kconfig to set these values (default: 60s and 300s)
+ # =============================================================================
+ CONFIG_CLIP_AUDIO_SEGMENT_DURATION_SYNC=3
+-CONFIG_CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC=300
++CONFIG_CLIP_AUDIO_SEGMENT_DURATION_NO_SYNC=15
+ 
+ CONFIG_CLIP_STORAGE_FILES_PER_GROUP=100
+ 

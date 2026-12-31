@@ -28,6 +28,7 @@ The pendant listens, and keeps only what follows one of your words: "idea", a pr
 ## The screen
 
 - **Glyphy** follows your voice while you speak, shows an emotion when you stop, and says how far your words are: Sending, Reading, Typed, History.
+- **It records without any connection**, onto its own memory card, and sends the recording when Spark is in reach again. Away from Spark it saves every 15 seconds.
 - **On the idle screen he is the battery**, and fills up with the charge. He winks from the side while recordings are being sent.
 - **Every 15 minutes** the Pine Link animation runs through, unless you choose another interval.
 - **Your own animations:** a GIF, a film or a picture for each of ten moments, in **Pendant > Animations**. At most 120 frames and 15 seconds each.
