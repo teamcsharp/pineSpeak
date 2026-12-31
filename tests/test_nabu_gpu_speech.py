@@ -58,10 +58,11 @@ def sound(seconds, level):
     return array.array("h", [int(rng.gauss(0, level)) for _ in range(int(16000 * seconds))]).tobytes()
 
 
-def run(mod, pieces, replies, chunk=2048, enabled=True, breaks=None):
+def run(mod, pieces, replies, chunk=2048, enabled=True, breaks=None, music=0.0):
     calls = []
     controller = types.SimpleNamespace(last_asr=None, steps=[], kept=[], sent=[], gone=[], enabled=enabled)
     controller.report_activity = controller.steps.append
+    controller.music_seconds = lambda: music
     controller.new_utterance = lambda: "key"
     controller.release = lambda key: None
 
@@ -118,6 +119,14 @@ def test_words_are_ready_when_listening_ends(stt_module):
     assert len(calls) == 1 and calls[0] < total
     assert controller.last_asr[2].endswith("early")
     assert controller.steps == ["transcribing"]
+
+
+def test_music_at_the_end_of_a_silence_does_not_cost_a_second_transcription(stt_module):
+    said = [sound(1, 40), sound(3, 2000), sound(2, 40), sound(.5, 1500)]
+    result, calls, _, _ = run(stt_module, said, ["early words"], music=.6)
+    assert result.text == "early words" and len(calls) == 1
+    result, calls, _, total = run(stt_module, said, ["early words", "all words"])  # no music: it may be speech
+    assert result.text == "all words" and calls[-1] == total
 
 
 def test_silence_is_shown_as_nothing_heard(stt_module):

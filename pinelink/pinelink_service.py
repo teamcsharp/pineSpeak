@@ -1932,7 +1932,7 @@ class AnxietySound:
     OVERS = ("roll", "drums", "buzzer", "bell", "none")  # made by the page; one of the sounds can be chosen as well
     VIDEO = re.compile(r"^https?://(?:www\.|m\.|music\.)?(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/))([\w-]{11})(?![\w-])", re.I)
 
-    def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None, expect: Any = lambda after: None) -> None:
+    def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None, expect: Any = lambda after, source: None) -> None:
         self.folder, self.look, self.cue, self.room, self.expect = folder, look, cue, room, expect
         saved = saved if isinstance(saved, dict) else {}
         self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "none", "over_volume": 0.8, "long": 1.4, "done": "roll", "at_end": True, "begin": "auto", "back": 6.0, "wait": self.WAIT, "fade": 0.9}
@@ -1948,6 +1948,7 @@ class AnxietySound:
         self.step = self.error = ""
         self.lock = threading.Lock()
         self._held: dict[str, float] = {}
+        self.source = "pendant"
         self._following = False
         self.change(saved)
         self.fresh()
@@ -2089,9 +2090,9 @@ class AnxietySound:
 
     # ---- during a recording. The same calls as CaptureMute.
     def hold(self, source: str, seconds: float) -> None:
-        if source == "nabu":  # it does not say how much of its silence is left
-            return
         with self.lock:
+            if source not in self._held:
+                self.source = source  # the one spoken to last
             self._held[source] = time.monotonic() + seconds
             if self._following or not self.chosen():
                 return
@@ -2122,6 +2123,7 @@ class AnxietySound:
 
     def _follow_one(self) -> None:
         self.fresh()
+        source = self.source
         began = heard = time.monotonic()
         told = None
         try:
@@ -2129,8 +2131,8 @@ class AnxietySound:
                 now = time.monotonic()
                 if told is None or now - told > 25:  # the pendant hears the music as well, and must not take it for speech
                     told = now
-                    self.expect(self.settings["wait"])
-                pendant = self.look()
+                    self.expect(self.settings["wait"], source)
+                pendant = self.look(source)
                 if pendant:
                     heard = now
                     self.feed(pendant, now)
@@ -2142,7 +2144,7 @@ class AnxietySound:
         finally:
             if self.playing:
                 self.cue("stop", 0)
-            self.expect(None)
+            self.expect(None, source)
             rest = time.monotonic() + (min(4.0, self.settings["long"] + 1.0) if self.switched and (self.settings["over"], self.settings["done"]) != ("none", "none") else 0)
             while time.monotonic() < rest and not self._recording():  # the last sound rings out
                 time.sleep(0.05)
@@ -3793,12 +3795,16 @@ class PineLinkService:
         err_msg = (jres.get("error") or jres.get("detail")) if isinstance(jres, dict) else "Could not join network"
         return {"ok": False, "ssid": target_ssid, "error": str(err_msg)[:240]}
 
-    def _pendant_now(self) -> dict[str, Any] | None:
+    def _pendant_now(self, source: str = "pendant") -> dict[str, Any] | None:
+        """What the device spoken to is doing, in the pendant's words."""
         status, got = self.spark.get("/notebook/casual", timeout=3.0)
-        return (got.get("doing") or {}).get("pendant") if status == 200 and isinstance(got, dict) else None
+        now = (got.get("doing") or {}).get("nabu" if source == "nabu" else "pendant") if status == 200 and isinstance(got, dict) else None
+        if source == "nabu" and now:
+            now = {**now, "step": {"inserted": "done", "command": "done", "casual": "done", "empty": "failed"}.get(now.get("step"), now.get("step") or "off")}
+        return now
 
-    def _expect_music(self, after: float | None) -> None:
-        status, _ = self.spark.post("/notebook/music", {"after": after}, timeout=3.0)
+    def _expect_music(self, after: float | None, source: str = "pendant") -> None:
+        status, _ = self.spark.post("/notebook/music", {"after": after, "device": "nabu"} if source == "nabu" else {"after": after}, timeout=3.0)
         if status != 200:
             log.info("The pendant's service was not told of the music (%s)", status)
 

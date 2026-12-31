@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pinelink"))
 import pinelink_service as service  # noqa: E402
 
 
-def made(tmp_path, look=lambda: None, room=lambda on: None):
+def made(tmp_path, look=lambda source: None, room=lambda on: None):
     cues, backs, fades = [], [], []
     a = service.AnxietySound(tmp_path / "a", {}, look, lambda do, volume=1.0, music=None, back=None, fade=None: (fades.append(fade), backs.append(back), cues.append((do, round(volume, 2)) if music is None else (do, round(volume, 2), round(music, 2)))), room)
     a.backs, a.fades = backs, fades
@@ -133,7 +134,7 @@ def test_a_breath_does_not_start_it_and_it_fades_in(tmp_path):
 def test_the_pendant_is_told_of_the_music(tmp_path):
     a, _ = made(tmp_path, lambda: {"step": "done"})
     told = []
-    a.expect = told.append
+    a.expect = lambda after, source: told.append(after)
     a.begun = True
     a._follow_one()
     assert told == [.5, None]
@@ -206,31 +207,44 @@ def test_a_recording_without_words_ends_it(tmp_path):
 
 def test_it_follows_each_recording_and_only_when_a_sound_is_chosen(tmp_path):
     now, looked, rooms = {"step": "off"}, [], []
-    a, cues = made(tmp_path, lambda: (looked.append(1), dict(now))[1], rooms.append)
+    a, cues = made(tmp_path, lambda source: (looked.append(source), dict(now))[1], rooms.append)
     a.change({"sound": ""})
     a.hold("clip", 6)
     time.sleep(.2)
     assert not looked
     a.change({"sound": "0" * 12})
-    a.hold("nabu", 3)
-    assert not looked
-    for _ in range(2):
-        a.hold("clip", 6)
+    for source in ("clip", "nabu"):
+        looked.clear()
+        a.hold(source, 6)
         now["step"] = "listening"
         time.sleep(.25)
         now["step"] = "pause"
         time.sleep(.75)
         now.update(step="transcribing", ran_out=True)
-        a.release("clip")
+        a.release(source)
         time.sleep(.2)
         now.update(step="done", ran_out=False)
         time.sleep(.45)
         assert [c[0] for c in cues] == ["play", "end"] and rooms[0] is True and rooms[-1] is False
+        assert set(looked) == {source}
         cues.clear()
         rooms.clear()
     n = len(looked)
     time.sleep(.3)
     assert len(looked) == n  # nothing is asked between recordings
+
+
+def test_nabu_is_read_in_the_pendants_words():
+    doing, sent = {"pendant": {"step": "off"}, "nabu": {"step": "pause", "left": .5}}, []
+    me = types.SimpleNamespace(spark=types.SimpleNamespace(get=lambda *a, **k: (200, {"doing": doing}), post=lambda path, body, **k: (sent.append(body), (200, {}))[1]))
+    now = lambda source: service.PineLinkService._pendant_now(me, source)
+    assert now("nabu") == {"step": "pause", "left": .5} and now("clip")["step"] == "off"
+    for phase, step in (("inserted", "done"), ("casual", "done"), ("empty", "failed"), ("transcribing", "transcribing"), (None, "off")):
+        doing["nabu"] = {"step": phase}
+        assert now("nabu")["step"] == step
+    service.PineLinkService._expect_music(me, 2.0, "nabu")
+    service.PineLinkService._expect_music(me, None, "clip")
+    assert sent == [{"after": 2.0, "device": "nabu"}, {"after": None}]
 
 
 def test_the_page_hears_of_it_at_once(tmp_path):

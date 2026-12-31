@@ -209,7 +209,7 @@ async function watch() {
   if (!widget) return;
   tell(); void lookForUpdate(); countPresses(); pasteKey();
   if (queued && reached && !speaking()) { queued = false; void rebuildAll(); }
-  const busy = ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
+  const busy = ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'pause', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
   timer = setTimeout(watch, !reached ? 5000 : busy ? 200 : 600);
 }
 // A press on the pendant's button while it records: said here at once, as the pendant itself only buzzes.
@@ -518,7 +518,7 @@ let due = false, renewing = false, hovered = false, queued = false, lookedAt = 0
 const MINE = ['pinespeak-window.cjs', 'pinespeak-widget.html', 'pinespeak-widget-preload.cjs', 'pinespeak-voice.html', 'pinespeak-menu.html'];
 const mine = () => MINE.map(f => { try { return fs.readFileSync(path.join(__dirname, f), 'latin1'); } catch { return ''; } }).join('\0');
 const started = mine();
-const speaking = () => ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
+const speaking = () => ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'pause', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
 function ring(change) {
   const was = past(); ({due, renewing, hovered} = {due, renewing, hovered, ...change});
   if (!widget || widget.isDestroyed()) return;

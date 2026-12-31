@@ -87,10 +87,14 @@ class PauseTracker:
             self.snapshot_frames = len(self.levels)
         return due
 
-    def still_valid(self) -> bool:
-        """True only when nothing after the early copy could have been speech."""
+    def still_valid(self, music_seconds: float = 0.0) -> bool:
+        """True only when nothing after the early copy could have been speech.
+
+        The computer's music at the very end of a silence that ran out is not.
+        """
         limit = self.threshold()
-        return self.snapshot_frames > 0 and all(v <= limit for v in self.levels[self.snapshot_frames :])
+        until = len(self.levels) - math.ceil(music_seconds * RATE * 2 / FRAME_BYTES)
+        return self.snapshot_frames > 0 and all(v <= limit for v in self.levels[self.snapshot_frames : max(0, until)])
 
 
 async def async_setup_entry(
@@ -199,7 +203,7 @@ class PineSpeakSpeechToText(stt.SpeechToTextEntity):
                 kept = controller.keep_audio(key, pcm, inject=dictating)
             text = ""
             engine = "gpu-large-v3-turbo"
-            if early is not None and tracker.still_valid():
+            if early is not None and tracker.still_valid(controller.music_seconds()):
                 try:
                     text = await early
                     engine = "gpu-large-v3-turbo-early"

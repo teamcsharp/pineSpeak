@@ -49,7 +49,7 @@ NEEDED = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/
 def dictating(doing: dict) -> bool:
     """Is somebody speaking, or are the words still on their way? A Nabu does not always say that it ended."""
     return ((doing.get("pendant") or {}).get("step") in ("listening", "pause", "transcribing")
-            or (doing.get("nabu") or {}).get("step") in ("listening", "transcribing") and (doing["nabu"].get("age") or 0) < 75)
+            or (doing.get("nabu") or {}).get("step") in ("listening", "pause", "transcribing") and (doing["nabu"].get("age") or 0) < 75)
 
 
 def handed_out(ask=call) -> dict[str, bytes]:

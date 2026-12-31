@@ -1,5 +1,6 @@
 """The on-screen bubble follows a Nabu dictation on the one PC that receives the words."""
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -31,6 +32,27 @@ def test_steps_reach_only_the_active_pc_and_late_ones_are_dropped(tmp_path):
     router.note_activity("transcribing", 101)
     router.activity["at"] -= 80
     assert router.step()["step"] == "failed"  # no words came
+
+
+def test_a_pause_counts_down_and_the_next_words_end_it(tmp_path):
+    router = ExternalDictationRouter(Store(tmp_path / "p.sqlite"))
+    router.note_activity("listening", 100)
+    seq, now = router.activity["seq"], time.time()
+    router.expect_music(2.0)
+    assert router.note_activity("pause", 100, quiet=.6, silence=2.5, at=now)["music"] == 2.0
+    step = router.step()
+    assert step["step"] == "pause" and .6 <= step["quiet"] < .8 and 1.7 < step["left"] <= 1.9 and step["takes"] == 2
+    assert router.activity["seq"] == seq and router.activity["phase"] == "listening"  # the bubble and the muting go on
+    router.note_activity("listening", 100, at=now + .3)
+    assert router.step()["step"] == "listening"
+    assert not router.note_activity("pause", 100, quiet=.6, at=now + .2)["accepted"]  # overtaken on the way
+    router.note_activity("pause", 100, quiet=.6, at=now + 1)
+    router.note_activity("transcribing", 100, ran_out=True)
+    step = router.step()
+    assert step["step"] == "transcribing" and step["ran_out"] and 0 < step["soon"] <= 1.15 and step["left"] is None
+    assert not router.note_activity("pause", 100, quiet=2, at=now + 2)["accepted"]
+    router.expect_music(None)
+    assert router.note_activity("listening", 101)["music"] is None and not router.step()["ran_out"]
 
 
 def test_route_needs_write_and_a_known_step(nabu_app):  # noqa: F811

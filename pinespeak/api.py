@@ -145,8 +145,12 @@ class NabuModeUpdate(BaseModel):
 
 class NabuActivity(BaseModel):
     model_config=ConfigDict(extra="forbid")
-    phase: Literal["listening","transcribing","empty","failed"]
+    phase: Literal["listening","pause","transcribing","empty","failed"]
     turn: int=Field(default=0,ge=0)
+    quiet: float=Field(default=0,ge=0,le=60,allow_inf_nan=False)
+    silence: float=Field(default=2.5,ge=0,le=60,allow_inf_nan=False)
+    ran_out: bool=False
+    at: float|None=Field(default=None,allow_inf_nan=False)
 
 class ExternalDictationIngest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -320,9 +324,10 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         return {"pendant":{**button.now(await button.look()),"marks":worker.parts.latest()},"nabu":nabu.step()}
     buttons.doing=doing
     buttons.music=button.music
+    buttons.nabu_music=nabu.expect_music
     async def resting():
         now=await doing()
-        return now["pendant"]["step"] not in ("listening","pause","transcribing") and now["nabu"]["step"] not in ("listening","transcribing")
+        return now["pendant"]["step"] not in ("listening","pause","transcribing") and now["nabu"]["step"] not in ("listening","pause","transcribing")
     rewriter=Rewriter(plans,config.vllm_url)
     ownwords=app.state.ownwords=OwnWords(store,plans,rewriter,config.words_model,resting)
     notebook.install(app,BASE,store,worker.commands,read,write,lambda pcm:worker.whisper.transcribe_pcm(pcm),FontLibrary(config.font_dirs,config.data_dir/"fonts"),
@@ -914,7 +919,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     def nabu_activity(req:NabuActivity,client=passive_device):
         if "write" not in client["scopes"]:
             raise HTTPException(403,"Nabu activity requires write and device permissions")
-        return nabu.note_activity(req.phase,req.turn)
+        return nabu.note_activity(req.phase,req.turn,quiet=req.quiet,silence=req.silence,ran_out=req.ran_out,at=req.at if req.phase!="pause" else req.at or time.time())
 
     @app.post(BASE+"/nabu/notebook")
     def nabu_notebook(client=passive_device):

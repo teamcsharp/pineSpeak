@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import statistics
 import threading
 import time
 import uuid
@@ -48,6 +49,11 @@ class ExternalDictationRouter:
         self.activity: dict[str, Any] = {"seq": 0, "phase": None, "at": 0.0}
         self._activity_turn = 0
         self._activity_done_turn = -1
+        self._pause: dict[str, float] | None = None  # the speaker is silent since then, and how long that may last
+        self._step_at = 0.0
+        self._ran_out = False
+        self._music = (None, 0.0)  # so far into a silence the computer plays music; true until
+        self._takes = (0.0, 2.0, 1.0)
         # A triple press waiting for the active PC to open the notebook.
         self._notebook: dict[str, Any] | None = None
         self._notebook_seen: deque[str] = deque(maxlen=64)
@@ -65,18 +71,47 @@ class ExternalDictationRouter:
     def page_listens(self) -> bool:
         return time.monotonic() < self._page_until
 
-    def note_activity(self, phase: str, turn: int = 0) -> dict[str, Any]:
+    def note_activity(self, phase: str, turn: int = 0, *, quiet: float = 0.0, silence: float = 2.5, ran_out: bool = False, at: float | None = None) -> dict[str, Any]:
         """Record a step of a dictation. A late step of a finished turn is ignored."""
         now = time.time()
         with self._lock:
+            music = self._music[0] if now < self._music[1] else None
             if turn < self._activity_turn or turn <= self._activity_done_turn:
-                return {"ok": True, "accepted": False}
-            self._activity_turn = turn
+                return {"ok": True, "accepted": False, "music": music}
+            if at is not None:  # a pause within the dictation: two of these can overtake each other on the way
+                if turn == self._activity_turn and self.activity["phase"] == "listening" and at > self._step_at:
+                    self._step_at = at
+                    self._pause = {"since": min(now, at) - quiet, "silence": silence} if phase == "pause" else None
+                    return {"ok": True, "accepted": True, "music": music}
+                return {"ok": True, "accepted": False, "music": music}
+            self._activity_turn, self._pause, self._ran_out = turn, None, ran_out
             if phase in ("empty", "failed"):
                 self._activity_done_turn = turn
             # Time based, so numbers keep rising across a restart.
             self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": phase, "at": now}
-        return {"ok": True, "accepted": True}
+        return {"ok": True, "accepted": True, "music": music}
+
+    def expect_music(self, after: float | None) -> None:
+        """The computer will play music from so far into a silence on: the speaker hears it, and it must not pass for speech."""
+        with self._lock:
+            self._music = (after, time.time() + 60 if after is not None else 0.0)
+
+    def takes(self) -> tuple[float, float]:
+        """Seconds from the end of listening until the words are there, and of writing them down: the middle of the last ones."""
+        now = time.time()
+        if now - self._takes[0] > 60:
+            value = (now, 2.0, 1.0)
+            try:
+                with self.store.connection() as db:
+                    rows = [tuple(r) for r in db.execute(
+                        "SELECT delivered_at-recording_stopped_at,asr_spark_ms/1000.0 FROM dictation_traces WHERE session_id LIKE 'nabu%' "
+                        "AND delivered_at>recording_stopped_at AND asr_spark_ms>0 ORDER BY rowid DESC LIMIT 40")]
+                if len(rows) >= 5:
+                    value = (now, statistics.median(r[0] for r in rows), statistics.median(r[1] for r in rows))
+            except Exception:
+                pass
+            self._takes = value
+        return self._takes[1], self._takes[2]
 
     def request_notebook(self, source: str, gesture_id: str | None = None) -> dict[str, Any]:
         """Open the notebook on the active PC. The same gesture never opens it twice."""
@@ -238,13 +273,21 @@ class ExternalDictationRouter:
 
     def step(self) -> dict[str, Any]:
         """What Nabu is doing. Once its words are on their way it is done, although the bubble is only told of the words."""
+        takes, writing = self.takes()
         with self._lock:
-            phase, age = self.activity["phase"], time.time() - self.activity["at"]
+            now = time.time()
+            phase, age, pause = self.activity["phase"], now - self.activity["at"], self._pause
             if phase in ("listening", "transcribing") and self._activity_done_turn >= self._activity_turn:
                 phase = "inserted"
             elif phase == "transcribing" and age > self.LONGEST_WRITING:
                 phase = "failed"  # no words came, and none will
-        return {"step": phase, "age": round(age, 2)}
+            elif phase != "listening":
+                pause = None
+            quiet = now - pause["since"] if pause and phase == "listening" else None
+            return {"step": "pause" if quiet is not None else phase, "age": round(age, 2), "ran_out": self._ran_out,
+                    "quiet": None if quiet is None else round(quiet, 2),
+                    "left": None if quiet is None else round(max(0.0, pause["silence"] - quiet), 2),
+                    "takes": round(takes, 2), "soon": round(max(0.0, writing + .15 - age), 2) if phase == "transcribing" else None}
 
     def not_ready(self) -> str | None:
         """What would keep words spoken right now from being typed, or None."""

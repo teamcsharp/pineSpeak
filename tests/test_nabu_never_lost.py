@@ -34,7 +34,7 @@ def controller_class(monkeypatch):
     package = types.ModuleType("nabu_pkg")
     package.__path__ = [str(SOURCE)]
     monkeypatch.setitem(sys.modules, "nabu_pkg", package)
-    for name in ("nabu_outbox", "nabu_dictation"):
+    for name in ("nabu_outbox", "nabu_silence", "nabu_dictation"):
         spec = importlib.util.spec_from_file_location("nabu_pkg." + name, SOURCE / (name + ".py"))
         mod = importlib.util.module_from_spec(spec)
         monkeypatch.setitem(sys.modules, "nabu_pkg." + name, mod)

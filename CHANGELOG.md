@@ -2,6 +2,10 @@
 
 ## December 31, 2026
 
+The anxiety sound works with Nabu as well: it starts two seconds into your silence and plays until the drumroll, as with the pendant. The widget and PineNote show Nabu's silence running out too.
+
+Several short breaths no longer end a dictation to Nabu. Its pauses used to be added up; now each one counts for itself, and only two and a half seconds of silence in one go end it.
+
 Turn the mouse wheel over the screen icon in the title bar to go through the entries of the current list: down for the next, up for the previous.
 
 Nabu no longer counts as busy after its words were typed. That kept updates waiting for you to finish speaking.

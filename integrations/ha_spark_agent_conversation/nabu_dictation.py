@@ -24,6 +24,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .nabu_outbox import NabuOutbox
+from .nabu_silence import DictationEnd
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,12 +58,10 @@ NOT_READY_WORDS = {
 }
 
 # Dictation mode dead-air tolerance:
-# Double the silence wait before cutting to transcription + allow slightly more
-# natural breathing/dead-air pauses and up to 5 minutes continuous dictation.
+# Double the silence wait before cutting to transcription, each pause counted
+# for itself (nabu_silence.py), and up to 5 minutes continuous dictation.
 DICTATION_SILENCE_MULTIPLIER = 2.0
 DICTATION_MIN_SILENCE_SECONDS = 2.0
-DICTATION_IN_COMMAND_SPEECH_THRESHOLD = 0.38
-DICTATION_RESET_SECONDS = 1.6
 DICTATION_TIMEOUT_SECONDS = 300.0
 
 _ORIG_SEGMENTER_CLS = assist_vad_mod.VoiceCommandSegmenter
@@ -96,6 +95,10 @@ class NabuDictationController:
         self._token_cache: str | None = None
         # (finished_monotonic, wait_ms, engine) from stt.py for the latency profiler.
         self.last_asr: tuple[float, float, str] | None = None
+        # The rule that ends the dictation of the moment, and how far into a
+        # silence the computer begins to play music, if it does.
+        self.end: DictationEnd | None = None
+        self.music_from: float | None = None
         self._press_handled: str | None = None
         self.ready = False
         self.not_ready_reason: str | None = "starting"
@@ -183,16 +186,14 @@ class NabuDictationController:
                 base_silence = kwargs.get("silence_seconds")
                 if base_silence is None:
                     base_silence = 1.25
-                kwargs["silence_seconds"] = max(
+                silence = max(
                     DICTATION_MIN_SILENCE_SECONDS,
                     round(float(base_silence) * DICTATION_SILENCE_MULTIPLIER, 2),
                 )
-                kwargs.setdefault(
-                    "in_command_speech_threshold",
-                    DICTATION_IN_COMMAND_SPEECH_THRESHOLD,
+                controller.end = DictationEnd(
+                    silence, DICTATION_TIMEOUT_SECONDS, controller.report_pause, lambda: controller.music_from
                 )
-                kwargs.setdefault("reset_seconds", DICTATION_RESET_SECONDS)
-                kwargs.setdefault("timeout_seconds", DICTATION_TIMEOUT_SECONDS)
+                return controller.end
             return _ORIG_SEGMENTER_CLS(*args, **kwargs)
 
         assist_pipeline_mod.VoiceCommandSegmenter = _segmenter_factory  # type: ignore[assignment]
@@ -393,11 +394,32 @@ class NabuDictationController:
             return
         if phase == "listening":
             self._activity_turn = max(self._activity_turn + 1, int(time.time() * 1000))
+            self.end = None
         elif self._activity_phase not in ("listening", "transcribing"):
             return
         self._activity_phase = phase
-        turn = self._activity_turn
+        step: dict[str, Any] = {"phase": phase, "turn": self._activity_turn}
+        if phase == "transcribing":
+            step["ran_out"] = bool(self.end and self.end.finished)
+        self._send_step(step)
 
+    @callback
+    def report_pause(self, quiet: float | None) -> None:
+        """The speaker has been silent for so long, or speaks on (None)."""
+        if not self.enabled or self._activity_phase != "listening":
+            return
+        step: dict[str, Any] = {"phase": "listening", "turn": self._activity_turn, "at": time.time()}
+        if quiet is not None and self.end is not None:
+            step.update(phase="pause", quiet=round(quiet, 2), silence=self.end.silence_seconds)
+        self._send_step(step)
+
+    def music_seconds(self) -> float:
+        """How long music may have been in the last sound, after a silence that ran out."""
+        if self.end is None or not self.end.finished or self.music_from is None:
+            return 0.0
+        return max(0.0, self.end.last_quiet - self.music_from)
+
+    def _send_step(self, step: dict[str, Any]) -> None:
         async def _send() -> None:
             try:
                 token = await self._async_read_token()
@@ -406,11 +428,13 @@ class NabuDictationController:
                 async with async_get_clientsession(self.hass).post(
                     f"{PINESPEAK_URL}/api/v1/pinespeak/nabu/activity",
                     headers={"Authorization": f"Bearer {token}"},
-                    json={"phase": phase, "turn": turn},
+                    json=step,
                     timeout=2,
-                ):
-                    pass
-            except (ClientError, TimeoutError) as err:
+                ) as resp:
+                    if resp.status == 200:
+                        music = (await resp.json()).get("music")
+                        self.music_from = float(music) if isinstance(music, (int, float)) else None
+            except (ClientError, TimeoutError, ValueError) as err:
                 _LOGGER.debug("Could not report Nabu activity: %s", err)
 
         task = self.hass.async_create_task(_send())

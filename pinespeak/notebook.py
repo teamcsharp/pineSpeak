@@ -349,6 +349,7 @@ class Press(BaseModel):
 class MusicExpected(BaseModel):
     model_config = ConfigDict(extra="forbid")
     after: float | None = Field(None, ge=.3, le=10, allow_inf_nan=False)
+    device: Literal["pendant", "nabu"] = "pendant"
 
 
 class CasualDo(BaseModel):
@@ -1205,6 +1206,9 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     @app.post(base + "/notebook/music")
     async def music_expected(req: MusicExpected, client=write):
         """The anxiety sound begins so many seconds into a silence (null: not at all). It must not pass for speech."""
+        if req.device == "nabu":
+            buttons.nabu_music(req.after)
+            return {"ok": True}
         try:
             return {"ok": await buttons.music(req.after)}
         except httpx.HTTPError as exc:
