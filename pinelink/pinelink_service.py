@@ -155,16 +155,52 @@ def person_in(window: str) -> tuple[str, str] | None:
     return None
 
 
-def portrait_of(name: str, pictures: list[dict[str, Any]], top: int) -> dict[str, Any] | None:
-    """The largest picture that is called after this person; else the only profile picture in the chat's header."""
-    who = name.casefold()
-    called = lambda p: re.split(r", |'s |\u2019s ", str(p.get("name") or "").casefold())
-    mine = [p for p in pictures if who in called(p) or str(p.get("name") or "").casefold().endswith(" of " + who)]
-    if not mine:
-        mine = [p for p in pictures if p["top"] - top < 130 and re.search(r", (?:online|idle|do not disturb|offline|invisible|streaming)$", str(p.get("name") or ""), re.I)]
-        if len(mine) != 1:
-            return None
-    return max(mine, key=lambda p: p["width"])
+_STATUS = re.compile(r", (?:online|idle|do not disturb|offline|invisible|streaming|mobile)$", re.I)
+
+
+def portraits_of(name: str, pictures: list[dict[str, Any]], top: int) -> list[dict[str, Any]]:
+    """Where this person's picture may be in the window of their chat, the best place first.
+
+    The title has the name a person shows, the picture often the one of their account, such as "kim.lee" for "Kim".
+    Anything may lie over a picture, so whoever cuts it out looks at more than the first."""
+    who, plain = name.casefold(), lambda n: re.sub(r"[^\w]|_", "", n.casefold())
+    named = lambda p: str(p.get("name") or "")
+    large = lambda found: sorted(found, key=lambda p: -p["width"])
+    exact = [p for p in pictures if who in re.split(r", |'s |\u2019s ", named(p).casefold()) or named(p).casefold().endswith(" of " + who)]
+    faces = [p for p in pictures if _STATUS.search(named(p))]
+    account = lambda p: _STATUS.sub("", named(p))
+    found = large(exact)
+    # The profile beside the chat has the only large picture, and the chat's header the only small one.
+    for place in ([p for p in faces if p["width"] >= 60 and p["top"] - top < 330], [p for p in faces if p["top"] - top < 130]):
+        if not exact and len({account(p) for p in place}) == 1:
+            found += large(place)
+    # The same person in the list of chats: known by the account found above, or as the only one whose account begins with the name.
+    accounts = {account(p) for p in found if _STATUS.search(named(p))}
+    if not accounts and len(plain(name)) >= 4:
+        close = {account(p) for p in faces if plain(account(p)).startswith(plain(name))}
+        accounts = close if len(close) == 1 else set()
+    return found + [p for p in large(faces) if account(p) in accounts and p not in found]
+
+
+def round_picture(wide: int, high: int, raw: bytes, dot: bool) -> bytes | None:
+    """The picture without the dot of the status at its lower right. None if this is no round picture, but what lies over it."""
+    at = lambda x, y: raw[(y * wide + x) * 4:(y * wide + x) * 4 + 3]
+    middle, side = (wide - 1) / 2, min(wide, high)
+    if side < 16 or abs(wide - high) > 3:
+        return None
+    around = [at(x, y) for y in range(high) for x in range(wide) if (x < middle or y < middle) and ((x - middle) ** 2 + (y - middle) ** 2) ** .5 > side / 2 + 1.5]
+    if not around or any(max(p[k] for p in around) - min(p[k] for p in around) > 24 for k in range(3)):
+        return None  # letters or another picture reach into the corners
+    if len({at(x, y) for y in range(high // 4, high * 3 // 4) for x in range(wide // 4, wide * 3 // 4)}) < 2:
+        return None
+    if not dot:
+        return raw
+    out, spot, size = bytearray(raw), side * .845, side * (.27 if side < 60 else .2)
+    for y in range(high):
+        for x in range(wide):
+            if (x - spot) ** 2 + (y - spot) ** 2 <= size ** 2:  # the other side of the picture takes its place
+                out[(y * wide + x) * 4:(y * wide + x) * 4 + 4] = raw[(y * wide + wide - 1 - x) * 4:(y * wide + wide - 1 - x) * 4 + 4]
+    return bytes(out)
 
 
 _WEB_WINDOWS = {"msedge.exe": "Edge", "chrome.exe": "Chrome", "brave.exe": "Brave"}
@@ -2928,16 +2964,29 @@ class PineLinkService:
         u32.GetWindowRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
         if not u32.GetWindowRect(window, ctypes.byref(r)):
             return None
-        spot = portrait_of(name, self.win32.pictures_in(window), r.top)
-        if not spot:
-            return None
-        _, _, wide, high, raw = grab_window({"hwnd": window, **{k: spot[k] for k in ("left", "top", "width", "height")}})
-        now = ctypes.create_unicode_buffer(512)
-        u32.GetWindowTextW(ctypes.wintypes.HWND(window), now, 512)
-        # Another chat may have been opened meanwhile, and a window may draw nothing at all for others.
-        if (person_in(now.value) or ("", ""))[1] != name or min(wide, high) < 16 or len(set(raw[k:k + 3] for k in range(0, len(raw), 4 * 7))) < 2:
-            return None
-        return screen_png(wide, high, raw)
+        title_now = ctypes.create_unicode_buffer(512)
+        for spot in portraits_of(name, self.win32.pictures_in(window), r.top)[:5]:
+            _, _, wide, high, raw = grab_window({"hwnd": window, **{k: spot[k] for k in ("left", "top", "width", "height")}})
+            u32.GetWindowTextW(ctypes.wintypes.HWND(window), title_now, 512)
+            if (person_in(title_now.value) or ("", ""))[1] != name:  # another chat was opened meanwhile
+                return None
+            clean = round_picture(wide, high, raw, bool(_STATUS.search(str(spot.get("name") or ""))))
+            if clean:
+                return screen_png(wide, high, clean)
+        return None
+
+    def meet_open_chats(self) -> None:
+        """Whoever has a chat open gets their picture without waiting until something is said to them."""
+        def look() -> None:
+            try:
+                for one in open_windows():
+                    if person_in(one["title"]):
+                        self.show_person(one, one["title"])
+            except Exception as exc:
+                log.debug("The open chats could not be looked at: %s", type(exc).__name__)
+
+        if os.name == "nt":
+            threading.Thread(target=look, daemon=True).start()
 
     def show_program(self, front: dict[str, Any], name: str) -> None:
         """Give the library the icon of a program, once for each program while PineLink runs."""
@@ -4553,6 +4602,8 @@ def make_handler(service: PineLinkService):
                 if not re.match(r"/(?:notebook|commands)(?:/|$)", sub):
                     self._send_raw(404, b'{"detail":"Not found"}')
                     return
+                if sub == "/notebook/people" and method == "GET":
+                    service.meet_open_chats()
                 media = sub in ("/notebook/products", "/notebook/camera/cut", "/notebook/camera/clip")  # pictures, clips and recordings
                 try:
                     body = self._read_body((64 if media else 4) * 1024 * 1024) if method == "POST" else None

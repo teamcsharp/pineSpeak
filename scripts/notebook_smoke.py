@@ -2560,7 +2560,11 @@ def people(page, app, shots):
         db.execute("INSERT INTO dictation_traces(session_id,created_at,updated_at,target_app,client_name,delivery_mode,status) VALUES(?,1,1,?,'PineBox@DESK','inserted','delivered')", (sid, window))
     page.evaluate("day = null; load()")
     row = page.locator('#rows .row[data-id="' + pid + '"]')
-    until(lambda: row.locator("span.person").count() == 1 and row.locator(".whom").inner_text() == "Kim Lee-Montgomery", "a letter and the name in the list")
+    until(lambda: row.locator("span.person").count() == 1 and row.locator(".prog").count() == 1, "the program and a letter in the list")
+    assert "Kim Lee" not in row.inner_text()
+    page.evaluate("document.querySelector('.list').classList.add('words')")  # with the icons switched off, a chat still says where and with whom
+    assert row.locator(".prog").is_visible() and row.locator(".person").is_visible()
+    page.evaluate("document.querySelector('.list').classList.remove('words')")
     page.evaluate("""async () => { const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = c.height = 40; g.fillStyle = '#d95926'; g.fillRect(0, 0, 40, 40); g.fillStyle = '#ffe0b0'; g.beginPath(); g.arc(20, 17, 9, 0, 7); g.arc(20, 42, 15, 0, 7); g.fill();
       await api('/notebook/people', {window: '@Kim Lee-Montgomery - Discord', icon: c.toDataURL('image/png').split(',')[1]}); await loadPeople(); }""")
     until(lambda: row.locator("img.person").count() == 1, "the picture takes the letter's place")

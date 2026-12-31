@@ -26,13 +26,40 @@ def picture(name, width, top=500):
     return {"name": name, "left": 0, "top": top, "width": width, "height": width}
 
 
+def best(*a):
+    return next(iter(pinelink.portraits_of(*a)), None)
+
+
 def test_the_picture_is_the_persons_and_never_somebody_elses():
-    kim, small, other = picture("Kim, Online", 80), picture("kim, Idle", 24, 40), picture("Kimberly, Online", 120)
-    assert pinelink.portrait_of("Kim", [small, other, kim], 0) is kim
-    assert pinelink.portrait_of("Kim", [other], 0) is None
+    kim, small, other = picture("Kim, Online", 80), picture("kim, Idle", 24, 40), picture("Kimberly, Online", 50, 600)
+    assert best("Kim", [small, other, kim], 0) is kim
+    assert best("Kim", [other], 0) is None
     header = picture("kim_lee, Do Not Disturb", 24, 60)  # the title has another name than the picture: the only one in the chat's header
-    assert pinelink.portrait_of("Kim Lee", [header, other, picture("Text icon", 22, 60)], 0) is header
-    assert pinelink.portrait_of("Kim Lee", [header, picture("sam, Online", 24, 60)], 0) is None
+    assert best("Kim Lee", [header, other, picture("Text icon", 22, 60)], 0) is header
+    assert best("Kim Lee", [header, picture("sam, Online", 24, 60)], 0) is header
+    assert best("Night Owl", [header, picture("sam, Online", 24, 60)], 0) is None
+
+
+def test_the_account_has_another_name_than_the_title():
+    beside, chats, me = picture("kim.lee, Do Not Disturb", 88, 172), picture("kim.lee, Do Not Disturb", 35, 386), picture("ehm, Online", 32, 990)
+    assert pinelink.portraits_of("kim", [chats, me, beside], 0) == [beside, chats]
+    assert pinelink.portraits_of("Star Pilot", [chats, me, beside], 0) == [beside, chats]
+    assert pinelink.portraits_of("Star Pilot", [chats, me], 0) == []  # nobody says whose these are
+    assert pinelink.portraits_of("Kim L.", [chats, me], 0) == [chats]
+    assert pinelink.portraits_of("Kim L.", [chats, picture("kimlock, Idle", 35, 420)], 0) == []
+    assert pinelink.portraits_of("Star", [picture("star.one, Idle", 35, 300), picture("starlet, Idle", 35, 420)], 0) == []
+
+
+def test_what_lies_over_a_picture_is_not_taken_for_it():
+    side, far = 35, lambda x, y: ((x - 17) ** 2 + (y - 17) ** 2) ** .5
+    draw = lambda paint: b"".join(bytes(paint(x, y)) + b"\xff" for y in range(side) for x in range(side))
+    face = draw(lambda x, y: (0, 0, 255) if (x - 29.5) ** 2 + (y - 29.5) ** 2 < 30 else (x * 7, 90, 90) if far(x, y) < 17.5 else (50, 50, 50))
+    clean = pinelink.round_picture(side, side, face, True)
+    assert b"\0\0\xff\xff" in face and b"\0\0\xff\xff" not in clean and clean[:side * 4 * 15] == face[:side * 4 * 15]
+    assert pinelink.round_picture(side, side, face, False) == face
+    letters = draw(lambda x, y: (255, 255, 255) if y in (4, 5, 14, 15) and x % 5 < 3 else (10, 10, 10))
+    assert pinelink.round_picture(side, side, letters, True) is None
+    assert pinelink.round_picture(side, side, bytes(side * side * 4), True) is None
 
 
 def test_entries_say_who_they_went_to_and_are_found_by_it(config):  # noqa: F811

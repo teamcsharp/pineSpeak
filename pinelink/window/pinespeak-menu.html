@@ -54,7 +54,7 @@ const human=name=>{const src=(faces.people||{})[name],n=src?picture('data:image/
 // The icons of what the entry belongs to come first, then its words; a product named in them has its icon in front of it.
 function story(i){const n=el('span');
  if(i.app&&i.app!=='Other windows'){const p=OWN[i.app]?svg(OWN[i.app]):faces.programs[i.app]?picture('data:image/png;base64,'+faces.programs[i.app]):svg('window');n.append(p);}
- if(i.person){n.append(human(i.person),el('b','',i.person));}
+ if(i.person){const who=human(i.person);who.title=i.person;n.append(who);}
  for(const id of i.projects||[]){const p=faces.products.find(x=>x.id===id);if(p)n.append(p.icon?picture(p.icon):svg('folder'));}
  if(i.idea)n.append(svg('idea'));if(i.reminder)n.append(svg('remind'));
  const words=(i.text||'').replace(/\s+/g,' ').trim()||i.title||'',named=faces.products.filter(p=>p.icon&&p.name);
