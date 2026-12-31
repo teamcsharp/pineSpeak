@@ -3278,6 +3278,56 @@ def other_devices(browser, playwright, app, port, shots, problems):
     assert pc.locator("#net").get_attribute("aria-pressed") == "false"
 
 
+def card(browser, port, shots, problems):
+    """The entry shown beside the widget: dragging marks words and copies them at once, Shift adds more, a click copies all."""
+    page = browser.new_page(viewport={"width": 480, "height": 900})
+    page.set_default_timeout(8000)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.add_init_script("""window.told = []; window.pineCard = {on: f => { window.show = f; }, ready: () => told.push(['ready']), size: () => {}, now: () => {}, turn: by => told.push(['turn', by]), hold: on => told.push(['hold', on]),
+        copy: () => told.push(['all']), part: (text, html, n) => { told.push(['part', text, html, n]); show({part: true}); }}""")
+    page.goto(f"http://127.0.0.1:{port}/notebook")
+    page.evaluate("""async key => { const r = await fetch('/api/v1/pinespeak/notebook/pages', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key}, body: JSON.stringify({title: 'Marked words',
+        page: '<p>First line with <b>bold words</b> in it.</p><p>Second paragraph.</p><ol><li>Apples</li><li>Pears and <i>plums</i></li><li>Cherries</li></ol><p>The end.</p>'})}); if (!r.ok) throw Error(await r.text()); }""", "t" * 20)
+    page.fill("#token", "t" * 20)
+    page.click("#connect button")
+    until(lambda: page.evaluate("told.some(x => x[0] === 'ready')"), "the card is ready")
+    page.evaluate("show({by: 0, clock: false, left: false, high: 880})")
+    until(lambda: "Marked words" in page.locator("#card").inner_text(), "the entry")
+    page.wait_for_timeout(300)
+    where = lambda word, end=False: page.evaluate("""([word, end]) => { const w = document.createTreeWalker(document.querySelector('#card .ctext'), NodeFilter.SHOW_TEXT); for (let n; n = w.nextNode();) { const k = n.data.indexOf(word); if (k < 0) continue;
+        const r = document.createRange(); r.setStart(n, k); r.setEnd(n, k + word.length); const b = r.getBoundingClientRect(); return [end ? b.right - .5 : b.left + .5, b.top + b.height / 2]; } }""", [word, end])
+    marked = lambda: page.evaluate("[...CSS.highlights.get('picked')].map(r => r.toString())")
+    last = lambda: page.evaluate("told.filter(x => x[0] === 'part').at(-1)")
+
+    def drag(a, b):
+        page.mouse.move(*where(a))
+        page.mouse.down()
+        page.mouse.move(*[(x + y) / 2 for x, y in zip(where(a), where(b, True))], steps=4)
+        page.mouse.move(*where(b, True), steps=4)
+        page.mouse.up()
+    drag("line", "bold")
+    assert last()[1:] == ["line with bold", "<p>line with <b>bold</b></p>", 1], last()
+    until(lambda: "Copied to the clipboard" in page.locator(".ccount").inner_text() and page.locator("canvas.shock").count() == 1, "said, and the letters shake")
+    page.screenshot(path=shots[0]) if shots else None
+    assert marked() == ["line with bold"] and not page.evaluate("told.some(x => x[0] === 'all')"), "marking is no click"
+    page.keyboard.down("Shift")
+    drag("Pears", "Cherries")
+    page.keyboard.up("Shift")
+    assert last()[1] == "line with bold\n2. Pears and plums\n3. Cherries" and last()[3] == 2, last()
+    assert last()[2] == '<p>line with <b>bold</b></p><ol start="2"><li>Pears and <i>plums</i></li><li>Cherries</li></ol>', last()
+    until(lambda: "2 pieces copied" in page.locator(".ccount").inner_text(), "how many")
+    page.wait_for_timeout(1200)
+    page.screenshot(path=shots[0].replace(".png", "-two.png")) if shots else None
+    drag("end", "Second")  # backwards, over several paragraphs, in place of the pieces before
+    assert last()[1] == "paragraph.\n1. Apples\n2. Pears and plums\n3. Cherries\nThe" and last()[3] == 1, last()
+    x, y = where("Apples")
+    page.mouse.click(x, y)
+    until(lambda: page.evaluate("told.at(-1)[0]") == "all" and marked() == [], "a click still copies all of it")
+    holds = page.evaluate("told.filter(x => x[0] === 'hold').map(x => x[1])")
+    assert holds == [True, False] * 3, holds
+    page.close()
+
+
 def pocket(browser, playwright, port, shots, problems):
     """PineNote on an iPhone and an iPad, upright and on its side."""
     for name, device, turned in (("iPhone", "iPhone 13", False), ("iPhone-side", "iPhone 13 landscape", True), ("iPad", "iPad Pro 11", False), ("iPad-side", "iPad Pro 11 landscape", True)):
@@ -3393,13 +3443,13 @@ def main():
         problems = []
         with sync_playwright() as p:
             browser = p.webkit.launch() if "--safari" in sys.argv else p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--host-resolver-rules=MAP pine.local 127.0.0.1", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
-            if "--pocket" in sys.argv:
-                pocket(browser, p, port, shots, problems)
+            if "--pocket" in sys.argv or "--card" in sys.argv:
+                card(browser, port, shots, problems) if "--card" in sys.argv else pocket(browser, p, port, shots, problems)
                 browser.close()
                 server.should_exit = True
                 thread.join(10)
                 assert not problems, problems
-                print("notebook pocket passed")
+                print("notebook card passed" if "--card" in sys.argv else "notebook pocket passed")
                 return
             context = browser.new_context(viewport={"width": 1400, "height": 860}, permissions=["clipboard-read", "clipboard-write", "microphone"])
             page = context.new_page()

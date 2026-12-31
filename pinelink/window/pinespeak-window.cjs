@@ -417,7 +417,7 @@ function openPanel() {
 
 // ---- rolling the wheel over the widget: one entry of PineNote at a time beside it, with its clock, and a click copies it.
 // PineNote itself draws the entry (its address ends in #card), so it looks there as it does here.
-let card = null, cardReady = false, cardUp = false, cardAt = null, cardSize = null, cardWatch = null, cardSince = 0, waiting = 0;
+let card = null, cardReady = false, cardUp = false, cardAt = null, cardSize = null, cardWatch = null, cardSince = 0, cardHeld = 0, waiting = 0;
 function makeCard() {
   if (card) return;
   const w = card = new BrowserWindow({...cardPlace([480, 300]).box, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true,
@@ -447,7 +447,7 @@ function turnCard(by) {
     clearInterval(cardWatch);
     cardWatch = setInterval(() => {  // it stays while the mouse is on the widget or on the entry
       const p = screen.getCursorScreenPoint(), on = (w, m) => { if (!w || w.isDestroyed() || !w.isVisible()) return false; const b = w.getBounds(); return p.x >= b.x - m && p.y >= b.y - m && p.x < b.x + b.width + m && p.y < b.y + b.height + m; };
-      away = on(hand, 2) || on(card, 14) ? 0 : away + 1;
+      away = Date.now() - cardHeld < 60000 || on(hand, 2) || on(card, 14) ? 0 : away + 1;
       if (away > 2) hideCard();
     }, 120);
   }
@@ -458,7 +458,7 @@ function turnCard(by) {
 function hideCard() {
   clearInterval(cardWatch); cardWatch = null; waiting = 0;
   if (!cardUp) return;
-  cardUp = false; cardAt = null; cardSize = null; setup();
+  cardUp = false; cardAt = null; cardSize = null; cardHeld = 0; setup();
   if (!card || card.isDestroyed()) return;
   card.hide(); cardSend({closed: true});
   if (Date.now() - cardSince > 600000) { cardReady = false; cardSince = Date.now(); card.webContents.reload(); }  // PineNote may be newer by now
@@ -474,6 +474,14 @@ ipcMain.on('card:turn', (e, by) => { if (from(e, card) && cardUp && Number.isInt
 ipcMain.on('card:ready', e => { if (!from(e, card)) return; cardReady = true; if (cardUp) turnCard(waiting); waiting = 0; });
 ipcMain.on('card:now', (e, id, text) => { if (from(e, card)) cardAt = {id, text}; });
 ipcMain.on('card:copy', e => { if (from(e, card)) void copyCard().catch(x => note(x.message)); });
+// Words marked in the entry shown go to the clipboard at once, as they are written there.
+ipcMain.on('card:part', (e, text, html, n) => {
+  if (!from(e, card) || !cardUp || typeof text !== 'string' || typeof html !== 'string' || !text.trim() && !/<img/i.test(html) || html.length > 20e6) return;
+  clipboard.write({text, html});
+  cardSend({part: true}); widget?.webContents.send('fire', 'copy'); note(n > 1 ? n + ' pieces copied to the clipboard' : 'Copied to the clipboard');
+});
+// While words are being marked the mouse may leave the entry.
+ipcMain.on('card:hold', (e, on) => { if (from(e, card)) cardHeld = on === true ? Date.now() : 0; });
 ipcMain.on('card:size', (e, w, h) => {
   if (!from(e, card) || !cardUp || !widget || ![w, h].every(Number.isFinite)) return;
   cardSize = [Math.min(900, Math.max(100, Math.round(w))), Math.min(4000, Math.max(40, Math.round(h)))];
