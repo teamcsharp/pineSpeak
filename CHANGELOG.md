@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+PineNote is laid out like an app on phones and tablets. On a phone, the list or a page fills the screen, with All, Ideas, Reminders, Projects and More at the bottom, and Undo, Write It Again, Share and Tools above a page. Menus and windows come up from the bottom, titles wrap, and a bar for formatting appears while you write. On a tablet the list and the page stay side by side, with larger buttons, and the ribbon opens when you tap a tab. Holding text brings up the device's own selection. PineNote can go on the home screen with its own icon.
+
 Mark some text, hold Ctrl and turn the wheel: it gets a pixel larger or smaller with each notch, keeping the differences between headings and text.
 
 Point at the widget and press Ctrl+V: whatever is on the clipboard goes into PineShare, whether files, folders, text, a link or a picture. The particles take it in as they do with something dropped.

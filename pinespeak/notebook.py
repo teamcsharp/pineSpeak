@@ -407,6 +407,11 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return HTMLResponse((Path(__file__).parent / "static/notebook.html").read_text(encoding="utf-8"),
                             headers={"Cache-Control": "no-cache"})
 
+    @app.get("/notebook/icon.png")
+    def notebook_icon():
+        """What a phone shows on its home screen."""
+        return FileResponse(Path(__file__).parent / "static/pinenote.png", media_type="image/png")
+
     @app.get(base + "/notebook/clips")
     def clip_list(client=read):
         """The rolling clipboard: macros first, then what was copied last."""

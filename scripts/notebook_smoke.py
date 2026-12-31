@@ -3278,6 +3278,88 @@ def other_devices(browser, playwright, app, port, shots, problems):
     assert pc.locator("#net").get_attribute("aria-pressed") == "false"
 
 
+def pocket(browser, playwright, port, shots, problems):
+    """PineNote on an iPhone and an iPad, upright and on its side."""
+    for name, device, turned in (("iPhone", "iPhone 13", False), ("iPhone-side", "iPhone 13 landscape", True), ("iPad", "iPad Pro 11", False), ("iPad-side", "iPad Pro 11 landscape", True)):
+        if os.environ.get("POCKET", name) != name:  # one device at a time, to run them side by side
+            continue
+        how = {k: v for k, v in playwright.devices[device].items() if k != "default_browser_type"}
+        page = browser.new_context(**how).new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        page.goto(f"http://127.0.0.1:{port}/notebook")
+        page.fill("#token", "t" * 20)
+        page.tap("#connect button")
+        page.locator("#rows .row").first.wait_for()
+        shot = lambda what: (page.wait_for_timeout(700), page.screenshot(path=shots[0].replace(".png", f"-{name}-{what}.png"))) if shots else None
+        shot("list")
+        phone = name.startswith("iPhone")
+        shown = lambda q: page.locator(q).is_visible()
+        fits = lambda: page.evaluate("[document.documentElement.scrollWidth <= innerWidth, document.querySelector('#page').scrollWidth <= document.querySelector('#page').clientWidth]") == [True, True]
+        state = page.evaluate("""() => ({body: document.body.className, status: document.querySelector('.status').checkVisibility(), wide: [document.documentElement.scrollWidth, innerWidth, document.querySelector('#page').scrollWidth, document.querySelector('#page').clientWidth], screen: [screen.width, screen.height], over: [...document.querySelectorAll('body *')].filter(n => n.checkVisibility() && n.getBoundingClientRect().right > innerWidth + 1).slice(0, 6).map(n => n.tagName + '#' + n.id + '.' + n.className)})""")
+        assert ("phone" in state["body"].split()) is phone and not state["status"] and fits(), state
+        assert page.evaluate("[...document.querySelectorAll('#rows .row .t')].every(n => n.scrollWidth <= n.clientWidth + 1)"), "a title is cut off"
+        small = page.evaluate("""() => [...document.querySelectorAll('button')].filter(b => { const r = b.getBoundingClientRect(); return r.width && b.checkVisibility({visibilityProperty: true}) && r.height < 36 && b.closest('#dock,#appbar,.listhead,#rows,.side,.meta'); }).map(b => b.id || b.title || b.textContent)""")
+        assert not small, ("too small for a finger", small)
+        if phone:
+            page.locator("#dock button", has_text="Ideas").tap()
+            until(lambda: page.locator("#listTitle").inner_text() == "Idea board" and page.locator("#rows .row").count() == 1, "ideas")
+            page.locator("#dock button", has_text="More").tap()
+            until(lambda: shown("#side"), "everything else")
+            shot("more")
+            page.locator("#side .row", has_text="All requests").tap()
+            until(lambda: not shown("#side") and page.locator("#rows .row").count() > 3, "all of them again")
+        page.locator("#rows .row").nth(2 if phone else 1).tap()
+        page.locator("#doc .sec .title").wait_for()
+        page.wait_for_timeout(3000)
+        shot("page")
+        assert fits()
+        body = page.locator("#doc .body").first
+        body.tap()
+        until(lambda: shown("#touchbar"), "the bar for formatting")
+        page.keyboard.press("Control+A")
+        page.locator('#touchbar [title="Bold"]').tap()
+        until(lambda: page.evaluate("document.queryCommandState('bold') && document.activeElement.matches('.body')"), "bold, and still writing")
+        shot("writing")
+        page.locator("#touchbar .done").tap()
+        until(lambda: not shown("#touchbar"), "done writing")
+        if phone:
+            assert not shown("#tabs") and not page.locator("#rows").is_visible()
+            page.locator('#appbar [title="Tools"]').tap()
+            until(lambda: shown("#ribbon") and shown("#tabs"), "the tools")
+            page.locator("#tabs .tab", has_text="Insert").tap()
+            shot("tools")
+            page.locator("#veil").tap(position={"x": 60, "y": 20})
+            until(lambda: not shown("#ribbon"), "away with a tap")
+            page.locator('#appbar [title="Share"]').tap()
+            until(lambda: shown("#menu"), "a sheet")
+            page.wait_for_timeout(400)
+            b = page.locator("#menu").bounding_box()
+            assert b["x"] == 8 and abs(b["y"] + b["height"] - page.evaluate("innerHeight") + 8) < 2, b
+            shot("menu")
+            page.keyboard.press("Escape")
+            page.go_back()
+            until(lambda: page.locator("#rows").is_visible() and shown("#dock"), "back to the list")
+            page.locator("#rows .row").first.tap()
+            until(lambda: shown("#toList"), "a page")
+            page.tap("#toList")
+            until(lambda: shown("#dock"), "back with the arrow")
+        else:
+            assert shown("#rows") and shown("#doc") and not shown("#ribbon")
+            page.locator("#tabs .tab", has_text="Home").tap()
+            until(lambda: shown("#ribbon"), "the ribbon opens")
+            shot("ribbon")
+        over = page.evaluate("(() => { const all = [...document.querySelectorAll('#tabs>button')].filter(b => b.checkVisibility()).map(b => [b.id || b.textContent, b.getBoundingClientRect()]).sort((a, b) => a[1].left - b[1].left); return all.filter((x, k) => k && x[1].left < all[k - 1][1].right - 1).map(x => x[0]); })()")
+        assert not over, ("on top of one another", over)
+        assert page.evaluate("[...document.querySelectorAll('#tabs>button')].every(b => !b.checkVisibility() || b.getBoundingClientRect().right <= innerWidth)"), "a button is off the bar"
+        page.evaluate("void lettersDialog(null)")
+        until(lambda: shown("#dialog"), "a window")
+        b = page.locator("#dialog").bounding_box()
+        assert b["x"] >= 0 and b["x"] + b["width"] <= page.evaluate("innerWidth") and b["y"] >= 0 and b["y"] + b["height"] <= page.evaluate("innerHeight") + 1, b
+        shot("window")
+        page.context.close()
+
+
 def main():
     shots = [a for a in sys.argv[1:] if a.endswith(".png")]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, socket.socket() as probe:
@@ -3310,7 +3392,15 @@ def main():
             time.sleep(.02)
         problems = []
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--host-resolver-rules=MAP pine.local 127.0.0.1", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            browser = p.webkit.launch() if "--safari" in sys.argv else p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--host-resolver-rules=MAP pine.local 127.0.0.1", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            if "--pocket" in sys.argv:
+                pocket(browser, p, port, shots, problems)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook pocket passed")
+                return
             context = browser.new_context(viewport={"width": 1400, "height": 860}, permissions=["clipboard-read", "clipboard-write", "microphone"])
             page = context.new_page()
             page.set_default_timeout(8000)

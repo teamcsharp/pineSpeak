@@ -226,7 +226,11 @@ Press the computer symbol in the middle of PineNote's title bar. It switches Pin
 
 `pine.note` works on a device that asks Spark for names, because `.note` is not an ending the internet knows. On an iPhone or iPad: Settings, Wi-Fi, the i beside your network, Configure DNS, Manual, and only Spark's address. Type it as `http://pine.note` the first time. That device then needs Spark to be running to find anything on that Wi-Fi.
 
-On a touch screen, press and hold for the right-click menu. On a phone, "All entries" goes back to the list. The camera, recording with the device's own microphone, and copying pictures need PineNote on the computer, because browsers allow them only on encrypted pages; what is said to the pendant, the Nabu and the Pine Box arrives as always. The connection inside the house is not encrypted, and only a computer with PineLink can let devices in or remove them.
+**On a phone** the list or a page fills the screen. At the bottom are All, Ideas, Reminders, Projects and More; More has the other views, the days and PineShare. Above a page are "All entries" (back to the list; the phone's own back works too), Undo, Write It Again, Share and Tools. Tools opens the tabs of the computer's window, from File to Pendant. **On a tablet** the list and the page stand side by side, and tapping a tab opens its ribbon. On both, a bar appears while you write: to do, bold, italic, underline, lists, indents, picture, correct a word, undo and Done.
+
+**On the home screen.** On an iPhone or iPad: Share in Safari, then Add to Home Screen. PineNote then opens without Safari's bars. It may ask for the code once more, because it keeps its own sign-in.
+
+On a touch screen, press and hold an entry for the right-click menu. The camera, recording with the device's own microphone, and copying pictures need PineNote on the computer, because browsers allow them only on encrypted pages; what is said to the pendant, the Nabu and the Pine Box arrives as always. The connection inside the house is not encrypted, and only a computer with PineLink can let devices in or remove them.
 
 On Spark, PineSpeak itself opens port 80 while it is on (`pinespeak/share.py`, state in `data/share.json`), and `pinespeak-names.service` (dnsmasq, `/etc/pinespeak-names.conf`) answers for `pine.note`.
 
