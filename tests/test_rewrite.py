@@ -139,5 +139,11 @@ def test_two_wordings_become_one_without_touching_the_page(made):
         return job
     job = asyncio.run(go())
     assert job["state"] == "done" and "The blue car on Sundays." in job["html"], job
+    assert job["lost"] == [] and 'instead of "red" write "blue"' in asked[0][1]["messages"][1]["content"]
+    # It is asked once more when a word is missing, and what is still missing is said.
+    asked.clear()
+    left.append({"blocks": [{"kind": "paragraph", "text": "The red car.", "items": []}]})
+    job = asyncio.run(go())
+    assert len(asked) == 2 and job["lost"] == [] and "blue, sundays" in asked[1][1]["messages"][0]["content"].replace("on, ", "")
     with store.connection() as db:
         assert archive.get(db, pid) == before

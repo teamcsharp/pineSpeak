@@ -6,6 +6,7 @@ import asyncio
 import html
 import json
 import re
+from difflib import SequenceMatcher
 import time
 
 import httpx
@@ -164,6 +165,28 @@ def put_together(blocks, things):
     return "".join(out)
 
 
+_WORD = re.compile(r"[^\W_]+(?:['\u2019-][^\W_]+)*")
+
+
+def _changes(before, after):
+    a, b = before.split(), after.split()
+    for what, i, j, k, m in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        old, new, near = " ".join(a[i:j]), " ".join(b[k:m]), " ".join(b[max(0, k - 3):k])
+        if what == "replace":
+            yield f'instead of "{old}" write "{new}"'
+        elif what == "delete":
+            yield f'take out "{old}"'
+        elif what == "insert":
+            yield f'add "{new}"' + (f' after "{near}"' if near else " at the beginning")
+
+
+def _lost(before, one, two, got):
+    """The words that one of them brought in and that are not there any more."""
+    said = lambda text: [w.lower() for w in _WORD.findall(text)]
+    there, had = set(said(got)), set(said(before))
+    return list(dict.fromkeys(w for w in said(one) + said(two) if w not in had and w not in there))[:40]
+
+
 class Rewriter:
     """Uses the queue and the jobs of Plans: one thing is written at a time."""
 
@@ -204,12 +227,23 @@ class Rewriter:
         """One wording out of two that were made from the same line at the same time."""
         if not self.plans.model:
             raise ValueError("No model is set for this on Spark")
-        how = {"model": "", "rules": "Two people changed the same passage at the same time. Write the one passage that contains what both of them changed or added. "
-               "Leave nothing out that either of them wrote, add nothing of your own, and where they truly contradict each other keep both statements."}
-        words = f"BEFORE:\n{before or '(nothing)'}\n\nVERSION A:\n{one or '(removed)'}\n\nVERSION B:\n{two or '(removed)'}"
+        how = {"model": "", "rules": "Two people changed the same passage at the same time. Write the one passage in which the changes of both are made. The list of changes "
+               "says what each of them did to the passage as it was before: carry out every one of them. Add nothing of your own. If two changes contradict each other, "
+               "put both wordings into the passage."}
+        words = f"BEFORE:\n{before or '(nothing)'}\n\nVERSION A:\n{one or '(removed)'}\n\nVERSION B:\n{two or '(removed)'}\n\nCHANGES TO CARRY OUT:\n" + "\n".join(
+            [f"- {c}" for side in (one, two) for c in _changes(before, side)])
         if len(words) > LONGEST:
             raise ValueError("That is too long for the model. Settle it by hand")
-        return self.plans.begin({"kind": "rewrite", "name": "Merge", "page": pid, "html": None}, self.run, how, words, [], True)
+        return self.plans.begin({"kind": "rewrite", "name": "Merge", "page": pid, "html": None, "lost": []}, self.combine, how, words, [], (before, one, two))
+
+    async def combine(self, client, job, how, words, things, sides):
+        """Asks again if something that one of them wrote is missing, and says so if it still is."""
+        for _ in range(2):
+            await self.run(client, job, how, words, things, True)
+            job["lost"] = _lost(*sides, archive.plain(job["html"]))
+            if not job["lost"]:
+                return
+            how = {**how, "rules": how["rules"] + " These words must be in the passage: " + ", ".join(job["lost"]) + "."}
 
     async def run(self, client, job, how, words, things, part):
         job["state"] = "writing"
