@@ -13,6 +13,7 @@ HEARD = {
     "PineSpeak": r"pine[ -]?spea(?:k|ch)|pine[ -]?speech|pine[ -]peak", "PineNote": r"pine[ -]?note", "PineShare": r"pine[ -]?share", "PineCam": r"pine[ -]?cam",
     "PinePip": r"pine[ -]?pip", "PineLink": r"pine[ -]?link", "PineNet": r"pine[ -]?net", "PineVoice": r"pine[ -]?voice",
     "DocBox": r"doc?k?[ -]?box", "nSolve": r"n[ -]?solve", "gBox": r"g[ -]?box", "fBox": r"f[ -]?box", "vSnip": r"v[ -]?snip",
+    "stageFright": r"stage[ -]?(?:fright|fried)", "vidBox": r"vid[ -]?box|vid[ai]vox",
     "bTok": r"b[ -]?(?:tok|toc|tock|talk)|bee[ -]?to(?:k|ck)|box[ -]?tok", "Tailscale": r"tail[ -]?scale",
     # Apart, these are ordinary words as well.
     "PowerSave": r"power-?save", "PowerLink": r"power-?link", "PowerBackup": r"power-?backup",

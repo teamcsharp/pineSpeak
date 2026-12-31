@@ -13,6 +13,7 @@ from pinespeak import names
     ("restart this pine box dude", "restart this PineBox dude"), ("Pinebox's radio, Pine Box and PINEBOX.", "PineBox's radio, PineBox and PineBox."),
     ("runs B-Toc, Btalk and b tok", "runs bTok, bTok and bTok"), ("the pinecam in dock box", "the PineCam in DocBox"),
     ("G-Box and g box, vid box, end", "gBox and gBox, vidBox, end"), ("hard ops with box cutter", "HardOps with BoxCutter"),
+    ("Stage Fried, stagefried and stage fright in Vidavox", "stageFright, stageFright and stageFright in vidBox"),
     ("pine speak and pine notes", "PineSpeak and pine notes"),
     # Ordinary words, and names of files and addresses, stay.
     ("a monk had the power to save a doctor", "a monk had the power to save a doctor"), ("we will be talking about a big box", "we will be talking about a big box"),
