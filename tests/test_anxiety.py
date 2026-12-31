@@ -14,7 +14,7 @@ import pinelink_service as service  # noqa: E402
 
 def made(tmp_path, look=lambda: None, room=lambda on: None):
     cues = []
-    a = service.AnxietySound(tmp_path / "a", {}, look, lambda do, volume=1.0: cues.append((do, round(volume, 2))), room)
+    a = service.AnxietySound(tmp_path / "a", {}, look, lambda do, volume=1.0, music=None: cues.append((do, round(volume, 2)) if music is None else (do, round(volume, 2), round(music, 2))), room)
     (tmp_path / "a").mkdir(exist_ok=True)
     a.sounds = [{"id": "0" * 12, "name": "x", "url": "", "start": 0, "end": 1, "at": 1}]
     a.change({"sound": "0" * 12, "volume": .5, "over": "none"})
@@ -42,7 +42,40 @@ def test_it_plays_from_the_silence_until_the_words_are_there(tmp_path):
     run(a, ("transcribing", 3, OUT))
     assert cues == [("play", .5)] and not a.over
     run(a, ("done", .1, OUT))
-    assert cues[1:] == [("over", .5)] and a.over
+    assert cues[1:] == [("end", .5)] and a.over
+
+
+def test_a_drumroll_as_the_recording_stops_and_the_music_goes_on(tmp_path):
+    a, cues = made(tmp_path)
+    a.change({"over": "roll", "over_volume": .9})
+    run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", 3, OUT))
+    assert cues == [("play", .5), ("switch", .9, .5)] and a.playing and not a.over  # once, over the music
+    run(a, ("done", .1, OUT))
+    assert cues[2:] == [("end", .5)] and a.over
+    cues.clear(); a.fresh(); a.change({"done": "bell"})
+    run(a, ("listening", 2, {}), ("pause", 1, {}), ("transcribing", 1, OUT), ("done", .1, OUT))
+    assert cues == [("play", .5), ("switch", .9, .5), ("over", .9)]
+    cues.clear(); a.fresh()
+    run(a, ("listening", 2, {}), ("pause", 1, {}), ("done", .1, OUT))  # written down at once
+    assert cues == [("play", .5), ("switch", .9, 0), ("stop", .5)]
+    cues.clear(); a.fresh()
+    run(a, ("listening", 2, {}), ("pause", 1, {}), ("transcribing", 2, {"ran_out": False}), ("done", .1, {}))
+    assert cues == [("play", .5), ("stop", .5)]  # the button: nothing to hear
+
+
+def test_its_choices(tmp_path):
+    a, cues = made(tmp_path)
+    assert service.AnxietySound(tmp_path / "b", {"over": "drums"}, None, None).settings["over"] == "roll"  # chosen before there was a drumroll
+    assert service.AnxietySound(tmp_path / "b", {"over": "drums", "over_volume": .8}, None, None).settings["over"] == "drums"
+    a.change({"over": "0" * 12, "long": 99, "over_volume": -1, "done": "f" * 12})
+    assert (a.settings["over"], a.settings["long"], a.settings["over_volume"], a.settings["done"]) == ("0" * 12, 4.0, 0.0, "none")
+    assert a.chosen()["clips"] == {"0" * 12: 1}
+    a.hear("over")
+    assert cues == [("try-over", 0)]
+    a.remove("0" * 12)
+    assert a.settings["over"] == "roll" and a.settings["sound"] == ""
+    with pytest.raises(ValueError, match="Choose an anxiety sound"):
+        a.hear("over")
 
 
 def test_speaking_on_stops_it_and_the_next_silence_starts_it_again(tmp_path):
@@ -94,7 +127,7 @@ def test_it_follows_each_recording_and_only_when_a_sound_is_chosen(tmp_path):
         time.sleep(.2)
         now.update(step="done", ran_out=False)
         time.sleep(.45)
-        assert [c[0] for c in cues] == ["play", "over"] and rooms[0] is True and rooms[-1] is False
+        assert [c[0] for c in cues] == ["play", "end"] and rooms[0] is True and rooms[-1] is False
         cues.clear()
         rooms.clear()
     n = len(looked)
@@ -108,7 +141,7 @@ def test_the_page_hears_of_it_at_once(tmp_path):
     assert s.wait("", 0)["anxiety"] is None
     s.anxiety = a
     first = s.wait("", 0)
-    assert first["anxiety"] == {"mark": "0" * 12 + ":1", "over": "none"} and first["cue"]["do"] == "stop"
+    assert first["anxiety"] == {"mark": "0" * 12 + ":1", "over": "none", "done": "none", "long": 1.4, "clips": {}} and first["cue"]["do"] == "stop"
     threading.Timer(.1, lambda: s.cue("play", .3)).start()
     began = time.monotonic()
     got = s.wait(first["known"], 5)

@@ -183,20 +183,39 @@ let tuning=0;async function tune(on){clearTimeout(tuning);tuning=0;if(on){tuning
  else if(trial?.held){const t=trial;t.held=false;void t.on(false);setTimeout(()=>{if(trial===t&&!t.held){trial=null;t.close();}},4800);}}
 async function preview(){trial?.close();trial=null;try{const t=trial=await engine('',true);await t.on(true);setTimeout(()=>{if(trial===t)void t.on(false);},7000);setTimeout(()=>{if(trial===t){trial=null;t.close();}},12000);}catch(e){trouble=e.message;}}
 // The anxiety sound: on this computer alone, while a silence runs out and until the words are there. Never into the virtual microphone.
-const nerve={ctx:null,mark:'',buffer:null,loading:null,playing:null,cue:null,over:'drums'};
+const nerve={ctx:null,mark:'',buffer:null,loading:null,playing:null,cue:null,over:'roll',done:'none',long:1.4,clips:new Map(),last:null};
 function nerveReady(){const c=nerve.ctx||=new AudioContext({latencyHint:'interactive'});clearTimeout(nerve.rest);if(c.state!=='running')void c.resume();return c;}
-const nerveRest=()=>{clearTimeout(nerve.rest);nerve.rest=setTimeout(()=>{if(!nerve.playing)void nerve.ctx?.suspend();},4000);};
+const nerveRest=()=>{clearTimeout(nerve.rest);nerve.rest=setTimeout(()=>{if(!nerve.playing)void nerve.ctx?.suspend();},Math.max(4000,(nerve.until||0)-Date.now()));};
 function nerveLoad(){const mark=nerve.mark;nerve.buffer=null;return nerve.loading=(async()=>{try{const data=await stand.anxiety(),b=await nerveReady().decodeAudioData(data);if(mark===nerve.mark)nerve.buffer=b;}catch(e){console.warn('The anxiety sound could not be read: '+e.message);}finally{nerveRest();}})();}
 async function nervePlay(volume){const cue=nerve.cue;if(!nerve.buffer)await nerve.loading;if(cue!==nerve.cue||!nerve.buffer)return;nerveStop();const c=nerveReady(),src=new AudioBufferSourceNode(c,{buffer:nerve.buffer,loop:true}),gain=new GainNode(c,{gain:0});
- gain.gain.linearRampToValueAtTime(volume,c.currentTime+.04);src.connect(gain).connect(c.destination);src.start();nerve.playing={src,gain};live?.apply();}
+ gain.gain.linearRampToValueAtTime(volume,c.currentTime+.04);src.connect(gain).connect(c.destination);src.start();nerve.playing={src,gain,volume};live?.apply();}
 function nerveStop(fade=.09){const p=nerve.playing;if(!p)return;nerve.playing=null;const t=nerve.ctx.currentTime;p.gain.gain.cancelScheduledValues(t);p.gain.gain.setValueAtTime(p.gain.gain.value,t);p.gain.gain.linearRampToValueAtTime(0,t+fade);p.src.stop(t+fade+.02);live?.apply();nerveRest();}
-// Time is up: made here, so that it needs no file.
-function nerveOver(c,to,kind,volume,at=c.currentTime+.02){const note=(type,f0,f1,from,long,loud)=>{const o=new OscillatorNode(c,{type,frequency:f0}),g=new GainNode(c,{gain:0});o.frequency.setValueAtTime(f0,at+from);if(f1!==f0)o.frequency.exponentialRampToValueAtTime(f1,at+from+long*.35);g.gain.setValueAtTime(0,at+from);g.gain.linearRampToValueAtTime(loud*volume,at+from+.006);g.gain.exponentialRampToValueAtTime(.0004,at+from+long);o.connect(g).connect(to);o.start(at+from);o.stop(at+from+long+.02);};
+// The short sounds, as the recording stops and when the words are there: made here, or a part of a video.
+function nerveClips(all){for(const k of nerve.clips.keys())if(all[k.split(':')[0]]!==+k.split(':')[1])nerve.clips.delete(k);
+ for(const [id,at]of Object.entries(all)){const k=id+':'+at;if(!nerve.clips.has(k))nerve.clips.set(k,(async()=>{try{return await nerveReady().decodeAudioData(await stand.anxiety(id));}catch(e){console.warn('A sound could not be read: '+e.message);return null;}finally{nerveRest();}})());}}
+function nerveHush(fade,own){const l=nerve.last;if(!l||own&&!l.clip)return;nerve.last=null;const t=nerve.ctx.currentTime;l.out.gain.setValueAtTime(l.out.gain.value,t);l.out.gain.linearRampToValueAtTime(0,t+fade);setTimeout(()=>l.out.disconnect(),fade*1000+60);}
+async function nerveLast(kind,volume){nerveHush(.05);if(kind==='none')return;const cue=nerve.cue,c=nerveReady(),k=[...nerve.clips.keys()].find(k=>k.startsWith(kind+':')),clip=k&&await nerve.clips.get(k);if(cue!==nerve.cue||/^[0-9a-f]{12}$/.test(kind)&&!clip)return;
+ const out=new GainNode(c,{gain:1});out.connect(c.destination);nerve.last={out,clip:!!clip};let long=nerve.long+.2;if(clip){const s=new AudioBufferSourceNode(c,{buffer:clip}),g=new GainNode(c,{gain:volume});s.connect(g).connect(out);s.start();long=clip.duration;}else nerveOver(c,out,kind,volume,c.currentTime+.02,nerve.long);
+ const p=nerve.playing;if(p){const t=c.currentTime,g=p.gain.gain;g.cancelScheduledValues(t);g.setValueAtTime(g.value,t);g.linearRampToValueAtTime(p.volume*.35,t+.08);g.setValueAtTime(p.volume*.35,t+Math.min(long,6));g.linearRampToValueAtTime(p.volume,t+Math.min(long,6)+.5);} // the music steps back for it, and goes on
+ nerve.until=Date.now()+(long+4)*1000;nerveRest();}
+function nerveOver(c,to,kind,volume,at=c.currentTime+.02,long=1.4){const note=(type,f0,f1,from,long,loud)=>{const o=new OscillatorNode(c,{type,frequency:f0}),g=new GainNode(c,{gain:0});o.frequency.setValueAtTime(f0,at+from);if(f1!==f0)o.frequency.exponentialRampToValueAtTime(f1,at+from+long*.35);g.gain.setValueAtTime(0,at+from);g.gain.linearRampToValueAtTime(loud*volume,at+from+.006);g.gain.exponentialRampToValueAtTime(.0004,at+from+long);o.connect(g).connect(to);o.start(at+from);o.stop(at+from+long+.02);};
+ if(kind==='roll'){volume*=.85;const rate=c.sampleRate,noise=new AudioBuffer({length:Math.ceil(rate*(long+1.4)),sampleRate:rate}),d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+  const src=new AudioBufferSourceNode(c,{buffer:noise}),band=new BiquadFilterNode(c,{type:'bandpass',frequency:2100,Q:.55}),g=new GainNode(c,{gain:0});src.connect(band).connect(g).connect(to);
+  for(let k=0,t=0;t<long;k++){const how=t/long,loud=volume*(.16+.62*how*how)*(k%2?.82:1),next=.052-.012*how+(k*7%5-2)*.0012;g.gain.setValueAtTime(loud,at+t);g.gain.exponentialRampToValueAtTime(Math.max(.0004,loud*.3),at+t+next*.95);note('triangle',205,170,t,.07,(.05+.16*how*how)*(k%2?.8:1));t+=next;}
+  g.gain.setValueAtTime(volume*.95,at+long);g.gain.exponentialRampToValueAtTime(.0004,at+long+.22);note('sine',150,58,long,.5,.75); // and the stroke it leads up to
+  const high=new BiquadFilterNode(c,{type:'highpass',frequency:5200}),ring=new GainNode(c,{gain:0});src.connect(high).connect(ring).connect(to);ring.gain.setValueAtTime(volume*.42,at+long);ring.gain.exponentialRampToValueAtTime(.0004,at+long+1.2);src.start(at);src.stop(at+long+1.3);}
  if(kind==='drums')for(const [from,loud]of [[0,.75],[.24,1]]){note('sine',128,74,from,.62,loud*.8);note('triangle',196,110,from,.2,loud*.3);note('sine',410,150,from,.05,loud*.35);}
  if(kind==='buzzer')for(const f of [147,151,220])for(let k=0;k<3;k++)note('sawtooth',f,f,k*.17,.24,.17);
  if(kind==='bell')for(const [f,loud,long]of [[880,.45,1],[1760,.2,.7],[2637,.12,.5],[4186,.05,.3]])note('sine',f,f,0,long,loud);}
-stand.on('voice',m=>{if(m.anxiety!==undefined){const mark=m.anxiety?.mark||'';nerve.over=m.anxiety?.over||'none';if(mark!==nerve.mark){nerve.mark=mark;if(mark)void nerveLoad();else{nerve.buffer=null;nerveStop();}}}
- if(m.cue&&m.cue.n!==nerve.cue){const first=nerve.cue===null;nerve.cue=m.cue.n;if(m.cue.do==='play')void nervePlay(m.cue.volume);else if(!first){nerveStop(m.cue.do==='over'?.05:.09);if(m.cue.do==='over'){const c=nerveReady();nerveOver(c,c.destination,nerve.over,m.cue.volume);nerveRest();}}}
+stand.on('voice',m=>{if(m.anxiety!==undefined){const mark=m.anxiety?.mark||'';nerve.over=m.anxiety?.over||'none';nerve.done=m.anxiety?.done||'none';nerve.long=m.anxiety?.long||1.4;nerveClips(m.anxiety?.clips||{});if(mark!==nerve.mark){nerve.mark=mark;if(mark)void nerveLoad();else{nerve.buffer=null;nerveStop();}}}
+ if(m.cue&&m.cue.n!==nerve.cue){const first=nerve.cue===null;nerve.cue=m.cue.n;const {do:what,volume,music}=m.cue;
+  if(what==='play')void nervePlay(volume);
+  else if(first){}
+  else if(what==='switch')void(async()=>{if(music&&!nerve.playing)await nervePlay(music);await nerveLast(nerve.over,volume);})();
+  else if(what==='try-over'||what==='try-done')void nerveLast(what==='try-done'?nerve.done:nerve.over,volume);
+  else if(what==='over'){nerveStop(.3);void nerveLast(nerve.done,volume);}
+  else if(what==='end'){nerveStop(.6);nerveHush(.6,true);} // the words are there: a drumroll may finish
+  else{nerveStop();nerveHush(.09);}}
  if(m.recording!==undefined&&m.recording!==recording){recording=m.recording;void live?.on(recording);void report().catch(()=>{});if(!recording&&due)setTimeout(()=>{if(!recording&&due)void renew(true);},5000);}
  if(m.settings){const old=set;set=m.settings;if(!old||old.mic!==set.mic||(old.style==='off')!==(set.style==='off')){song=null;void rebuild();}else{if(old.style!==set.style||old.file!==set.file||old.folder!==set.folder)song=null;live?.apply();trial?.apply();if(trial?.held&&old.style!==set.style){void trial.on(false);void trial.on(true);}if(['songs','file'].includes(set.style)&&!song)void fetchSong();}}
  if(m.trying!==undefined&&(m.trying||trial?.held))void tune(m.trying);

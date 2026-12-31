@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+A drumroll marks the moment the recording stops and your words are being written down. The anxiety sound goes on under it until they are typed. What plays there is yours to choose: drumroll, drum hits, buzzer, bell, nothing or a part of a YouTube video, with its own volume and length. Choosing one lets you hear it.
+
 Paste pictures, films and files of any kind on the line you write on, on phones and tablets too. The bar above a phone's keyboard now begins with **Take a picture** and **Pictures, films and files**. The cursor stays where you write while they are sent.
 
 Pictures in documents are never over 5 MB: Spark makes larger ones smaller, stands photos upright and turns an iPhone's HEIC into JPEG. Files in PineShare stay exactly as they are.

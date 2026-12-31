@@ -581,8 +581,11 @@ async function rebuildAll() {
 function anxietyMenu(got) {
   if (!got?.supported) return [];
   const pick = sound => () => void ask('/local/anxiety', {sound}).catch(e => note(e.message));
+  const last = over => () => void ask('/local/anxiety', {over, hear: 'over'}).catch(e => note(e.message));
   return [{type: 'separator'}, {label: 'Anxiety sound', submenu: [{label: 'Off', type: 'radio', checked: !got.settings.sound, click: pick('')},
     ...got.sounds.map(s => ({label: plain(s.name), type: 'radio', checked: s.id === got.settings.sound, click: pick(s.id)})),
+    {type: 'separator'}, {label: 'When the recording stops', enabled: !!got.settings.sound, submenu: [...[['roll', 'Drumroll'], ['drums', 'Two drum hits'], ['buzzer', 'Buzzer'], ['bell', 'Bell'], ['none', 'Nothing']], ...got.sounds.map(s => [s.id, plain(s.name)])]
+      .map(([k, label]) => ({label, type: 'radio', checked: got.settings.over === k, click: last(k)}))},
     {type: 'separator'}, {label: 'From a YouTube link...', click: () => { const link = clipboard.readText().trim(); openAt({anxiety: /^https?:\/\/\S*youtu\S+$/i.test(link) ? link : ' '}); }}, {label: 'Settings...', click: () => openAt({anxiety: ''})}]}];
 }
 function optionsMenu(mutes, standing, nerves) {
@@ -690,7 +693,7 @@ async function hearRadio(w, mine) {
   }
   mine.abort(); if (tuned === mine) tuned = null;
 }
-ipcMain.handle('stand:anxiety', async e => from(e, voice) ? fs.promises.readFile((await ask('/local/anxiety/path')).path).then(b => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) : null);
+ipcMain.handle('stand:anxiety', async (e, id) => from(e, voice) ? fs.promises.readFile((await ask('/local/anxiety/path' + (/^[0-9a-f]{12}$/.test(id) ? '?id=' + id : ''))).path).then(b => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) : null);
 ipcMain.handle('stand:song', async e => {
   if (!from(e, voice)) return null;
   const s = await ask('/local/voice/song');

@@ -3,7 +3,7 @@ const {contextBridge, ipcRenderer, webUtils} = require('electron');
 // For the hidden page that feeds the virtual microphone.
 if (location.pathname.endsWith('/pinespeak-voice.html')) contextBridge.exposeInMainWorld('stand', {
   on: (what, told) => { if (['voice', 'radio'].includes(what)) ipcRenderer.on(what, (e, data) => told(data)); },
-  radio: on => ipcRenderer.send('stand:radio', on === true), song: () => ipcRenderer.invoke('stand:song'), anxiety: () => ipcRenderer.invoke('stand:anxiety'), status: s => ipcRenderer.send('stand:status', s), level: bars => ipcRenderer.send('stand:level', bars), ready: () => ipcRenderer.send('stand:ready')
+  radio: on => ipcRenderer.send('stand:radio', on === true), song: () => ipcRenderer.invoke('stand:song'), anxiety: id => ipcRenderer.invoke('stand:anxiety', id), status: s => ipcRenderer.send('stand:status', s), level: bars => ipcRenderer.send('stand:level', bars), ready: () => ipcRenderer.send('stand:ready')
 });
 // The veil over the screens on which a window or region is chosen.
 else if (location.protocol === 'data:') contextBridge.exposeInMainWorld('area', {done: a => ipcRenderer.send('area:done', a)});
