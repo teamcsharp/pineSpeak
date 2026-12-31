@@ -2,6 +2,12 @@
 
 ## December 31, 2026
 
+A recording from the pendant is never forgotten when listening moves to another computer or Spark restarts. It is fetched by its own name and appears in PineNote.
+
+The pendant lists 200 recordings at most, so newer ones were missing from its list. When it holds more than 120, those whose words were already used leave it after 2 hours instead of 24. Spark keeps its copies.
+
+PineNote can be installed on another Windows computer with one line. Open pine.local there, or click the icon for your other devices in PineNote. If the installation fails, Spark gets the details and PineNote shows them.
+
 In the MCP tab, a click on a command's icon runs it. A terminal unfolds below with the answer, how long it took, and any picture that came with it. A command that needs values asks for them, and one that may change something waits for Run. What it does lists everything the command says about itself. The icon folds the terminal away and brings it back with what it showed.
 
 What others hear instead of your voice is now as loud as your voice. PineSpeak measures how loud you speak and how loud the sound is, and matches them. In the widget's right-click menu, Others hear instead, a line below In every program shows the volume and opens a slider that makes it softer. The slider in PineNote does the same.

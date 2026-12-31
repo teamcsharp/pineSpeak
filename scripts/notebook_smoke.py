@@ -3392,8 +3392,9 @@ def other_devices(browser, playwright, app, port, shots, problems):
     pc.locator(".netqr svg").wait_for()
     assert share.open and pc.locator("#net").get_attribute("aria-pressed") == "true"
     code, at = pc.locator(".netcode").inner_text(), f"http://pine.local:{share.port_now}/"
-    pc.locator(".macs .macline").wait_for()
-    assert pc.locator(".macs code").inner_text().endswith("/install | bash -s " + code.replace(" ", ""))
+    pc.locator(".macs .macline").first.wait_for()
+    assert pc.locator(".macs .macline code").nth(1).inner_text().endswith("/install/windows | iex")
+    assert pc.locator(".macs code").first.inner_text().endswith("/install | bash -s " + code.replace(" ", ""))
     app.state.reports.add("10.0.0.9", "mini", "run", False, "PROBLEM: It could not reach Spark")
     pc.keyboard.press("Escape")
     pc.click("#net")

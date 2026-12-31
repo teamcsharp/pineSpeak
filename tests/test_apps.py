@@ -269,3 +269,59 @@ def test_the_seal_names_everything_macos_looks_at(tmp_path):
     assert apps.unsealed(app) == ["Resources/a.txt"]
     (app / "Contents/Resources/a.txt").unlink()
     assert apps.unsealed(app) == ["Resources/a.txt"]
+
+
+def test_a_windows_computer_gets_the_parts_pine_box_installs(config):  # noqa: F811
+    import io
+    import zipfile
+
+    from pinespeak.notebook import PARTS
+    app = create_app(config, start_worker=False, mount_mcp=False)
+    with TestClient(app) as c:
+        script = c.get("/install/windows")
+        assert script.status_code == 200 and app.state.apps.addresses[0] in script.text and "@SPARK@" not in script.text
+        with zipfile.ZipFile(io.BytesIO(c.get("/install/windows.zip").content)) as z:
+            assert set(z.namelist()) == set(PARTS)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the installer in Windows PowerShell")
+@pytest.mark.parametrize("signed_in,code,answers,ok,step,word", [(True, 0, True, 1, "done", "PineLink runs"), (False, 0, True, 0, "check", "not signed in"),
+                                                              (True, 1, True, 0, "install", "Python is missing here"), (True, 0, False, 0, "spark", "PineNote does not open")])
+def test_the_windows_line(tmp_path, signed_in, code, answers, ok, step, word):
+    import io
+    import os
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    made, reports = io.BytesIO(), []
+    with zipfile.ZipFile(made, "w") as z:  # a stand-in: nothing is installed on this computer
+        z.writestr("pinelink/install-pinelink.ps1", "param([switch]$SystemService)\n" + ('throw "Python is missing here"' if code else 'Write-Host "Preparing $env:USERPROFILE"'))
+
+    class Spark(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = made.getvalue() if self.path.endswith(".zip") else b'{"ok":true}'
+            self.send_response(200 if answers or self.path != "/notebook" else 500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            reports.append((self.path, self.rfile.read(int(self.headers["Content-Length"])).decode()))
+            self.do_GET()
+    web = HTTPServer(("127.0.0.1", 0), Spark)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    (tmp_path / "pinebox-desktop").mkdir()
+    if signed_in:
+        (tmp_path / "pinebox-desktop/pinebox-desktop.json").write_text('{"baseUrl":"http://x","apiKey":"private-key"}')
+    at = f"http://127.0.0.1:{web.server_port}"
+    line = tmp_path / "line.ps1"
+    line.write_text((ROOT / "pinelink/windows/get-pinelink.ps1").read_text(encoding="utf-8").replace("@SPARK@", at), encoding="utf-8")
+    said = subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"Get-Content -Raw '{line}' | iex"], capture_output=True, text=True, timeout=90,
+                          env={**os.environ, "APPDATA": str(tmp_path), "PINELINK_URL": at})
+    web.shutdown()
+    assert word in said.stdout, said.stdout + said.stderr
+    path, log = reports[-1]
+    assert f"ok={ok}&step={step}&name=" in path and "private-key" not in log and os.environ["USERPROFILE"] not in log

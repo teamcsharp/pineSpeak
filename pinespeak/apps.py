@@ -7,6 +7,7 @@ checked against known fingerprints, and signed without a certificate, as macOS a
 """
 import ast
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -18,6 +19,7 @@ import tarfile
 import threading
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -302,7 +304,7 @@ class Reports:
 def install(app, base, read, write, folder, address):
     """The routes. Those under /install are open to the house: they give out the program, which holds nothing private, and take reports."""
     from fastapi import HTTPException, Path as RoutePath, Query, Request
-    from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+    from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
     apps, reports = Apps(folder, address), Reports(folder)
     app.state.apps, app.state.reports = apps, reports
@@ -328,6 +330,20 @@ def install(app, base, read, write, folder, address):
     @app.get("/install")
     def script():
         return PlainTextResponse((ROOT / "mac/install.sh").read_text(encoding="utf-8").replace("@SPARK@", apps.addresses[0]), headers=fresh)
+
+    @app.get("/install/windows")
+    def windows_script():
+        return PlainTextResponse((ROOT / "pinelink/windows/get-pinelink.ps1").read_text(encoding="utf-8").replace("@SPARK@", apps.addresses[0]), headers=fresh)
+
+    @app.get("/install/windows.zip")
+    def windows_parts():
+        """What Pine Box's install button uses too: PineLink, the window and the widget. Nothing private is in it."""
+        from .notebook import PARTS
+        made = io.BytesIO()
+        with zipfile.ZipFile(made, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, place in PARTS.items():
+                z.writestr(name, (ROOT / place).read_bytes())
+        return Response(made.getvalue(), media_type="application/zip", headers=fresh)
 
     @app.get("/install/mac.zip")
     def program():
