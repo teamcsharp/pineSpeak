@@ -22,6 +22,10 @@ class ButtonEvents:
     # stays around level 1 with short tips above; a voice at the pendant has level 3 and more for most of a syllable.
     VOICE_LEVEL = 3
     VOICE_FRAMES = 4  # of 20 ms each, within one notification
+    # Something that hums or drives past gets as loud, but stays level. A voice falls off between its syllables.
+    VOICE_SWING = 2
+    SWING_PACKETS = 3
+    LONGEST_GAP = 15.0  # a weak link holds the notifications back, sometimes for seconds
 
     STATES = frozenset(("IDLE", "RECORDING", "PAUSED", "STREAMING", "WIFI_SYNC", "UNINITIALIZED", "ERROR"))
 
@@ -44,6 +48,7 @@ class ButtonEvents:
         self.command_sessions = OrderedDict()
         self.command_token = 0
         self.audio_activity = None
+        self.recent = []  # the last few notifications
         self.music = (None, 0.0)  # so many seconds into a silence music begins; known until
         self.revoked_leases = {}
         self.history_gesture_supported = False
@@ -255,8 +260,12 @@ class ButtonEvents:
                 return
             now = self.clock()
             old = self.audio_activity
-            # Missing telemetry is not silence. Require a fresh contiguous run.
-            quiet_since = old.get("quiet_since") if old and now - old["observed_at"] <= .8 else None
+            # Missing telemetry is not silence, and not speech either: the silence before it goes on where it was.
+            gap = now - old["observed_at"] if old else 0.0
+            quiet_since, held = (old.get("quiet_since"), old.get("held", 0.0)) if old else (None, 0.0)
+            if gap > .8 and quiet_since is not None:
+                quiet_since, held = (quiet_since + gap, held + gap) if gap <= self.LONGEST_GAP else (None, held)
+            recent = self.recent = (self.recent if old else [])[1 - self.SWING_PACKETS:] + [levels]
             voice_seen = bool(old and old["voice_seen"])
             # Firmware orders 20 ms frame energies oldest to newest and sends them
             # about every 200 ms. The pause starts after the last loud one, so that a
@@ -266,8 +275,8 @@ class ButtonEvents:
             calm = old.get("calm", 0) if old and quiet_since is not None else 0
             begins, known_until = self.music
             music = begins is not None and now < known_until and quiet_since is not None and now - quiet_since >= begins
-            if music and sum(level >= self.VOICE_LEVEL for level in levels) < self.VOICE_FRAMES:
-                pass  # only the music: the silence goes on
+            if music and not self.like_a_voice(levels, recent):
+                pass  # only the music, or something that hums: the silence goes on
             elif after is not None:
                 voice_seen, calm, loud_until = True, 0, now - after * .02
                 quiet_since = None if after < 5 else loud_until
@@ -285,8 +294,13 @@ class ButtonEvents:
             self.audio_activity = {"session_id": self.active["session_id"],
                 "connection_epoch": self.connection_epoch, "observed_at": now,
                 "voice_seen": voice_seen, "quiet_since": quiet_since,
-                "loud_until": loud_until, "calm": calm,
+                "loud_until": loud_until, "calm": calm, "held": held,
                 "level": levels[-1], "packets": (old["packets"] if old else 0) + 1}
+
+    def like_a_voice(self, levels, recent):
+        every = sorted(level for packet in recent for level in packet)
+        swing = every[-1 - len(every) // 10] - every[len(every) // 10]
+        return sum(level >= self.VOICE_LEVEL for level in levels) >= self.VOICE_FRAMES and swing >= self.VOICE_SWING
 
     def expect_music(self, after, seconds):
         """From so far into a silence on, only a voice at the pendant itself counts as speech. None: there is no music."""

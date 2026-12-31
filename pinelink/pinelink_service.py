@@ -1927,6 +1927,7 @@ class AnxietySound:
     they speak on or press the button. The sounds are parts of videos, cut out here."""
 
     WAIT = 1.0  # in recordings from before there was music, speech went on after 0.45 s of silence eight times each, after 1 s once
+    TALKED = 1.5
     LONGEST = 900
     OVERS = ("roll", "drums", "buzzer", "bell", "none")  # made by the page; one of the sounds can be chosen as well
     VIDEO = re.compile(r"^https?://(?:www\.|m\.|music\.)?(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/))([\w-]{11})(?![\w-])", re.I)
@@ -2106,8 +2107,9 @@ class AnxietySound:
 
     def fresh(self) -> None:
         self.playing = self.begun = self.over = self.switched = False
-        self.quiet_at = self.spoke_at = self.stopped_at = None
-        self.soft = 1.0
+        self.quiet_at = self.stopped_at = self.fed_at = None
+        self.played = self.rolling = False
+        self.talked = self.burst = 0.0  # seconds spoken since it played, and in this stretch
 
     def _follow(self) -> None:
         while True:
@@ -2154,47 +2156,51 @@ class AnxietySound:
         return round((number(pendant.get("left"), 1.0) if left is None else left) + number(pendant.get("takes"), 4.0), 2)
 
     def _play(self, pendant: dict[str, Any], left: float | None = None) -> None:
-        if self.soft < 0.2 or self.playing:
+        if self.playing or not self.again():
             return
-        self.playing = True
+        self.playing = self.played = True
+        self.talked = 0.0
         self.room(True)
-        self.cue("play", self.settings["volume"] * self.soft, back=self.back(pendant, left), fade=min(0.15, self.settings["fade"]) if left == 0 else self.settings["fade"])
+        self.cue("play", self.settings["volume"], back=self.back(pendant, left), fade=min(0.15, self.settings["fade"]) if left == 0 else self.settings["fade"])
+
+    def again(self) -> bool:
+        """Once in a silence. A noise that passed for speech does not start it a second time: only going on to talk does."""
+        return not self.played or self.talked >= self.TALKED
 
     def _stop(self, do: str = "stop") -> None:
         if self.playing:
             self.playing = False
-            self.cue(do, self.settings["volume"] * self.soft)
+            self.cue(do, self.settings["volume"])
             if do == "stop":
                 self.room(None)
 
     def _switch(self, pendant: dict[str, Any], music: bool) -> None:
         """The recording has stopped, and the words are being written down: its own sound, over the music, which goes on."""
         self.switched = True
-        music = music and self.soft >= 0.2
+        music = music and (self.playing or self.again())
         if self.settings["over"] == "none":
             return self._play(pendant, 0.0) if music else None
         self.room(True)
-        self.playing = self.playing or music
-        self.cue("switch", self.settings["over_volume"], self.settings["volume"] * self.soft if music else 0.0, back=self.back(pendant, 0.0))
+        self.playing, self.played = self.playing or music, self.played or music
+        self.cue("switch", self.settings["over_volume"], self.settings["volume"] if music else 0.0, back=self.back(pendant, 0.0))
 
     def feed(self, pendant: dict[str, Any], now: float) -> None:
         step = pendant.get("step")
+        since, self.fed_at = 0.0 if self.fed_at is None else max(0.0, min(1.0, now - self.fed_at)), now
         if step in ("listening", "pause"):
             self.begun, self.stopped_at, self.switched = True, None, False
         elif not self.begun:
             return  # still about the recording before
         if step == "listening":
-            if self.playing:
-                self.spoke_at = now
+            self.burst += since
             self.quiet_at = None
             self._stop()
         elif step == "pause":
             if self.quiet_at is None:
                 self.quiet_at = now
-                # Nobody says so little. It was the music, which the pendant hears from the speakers: softer, or it would never end.
-                if self.spoke_at is not None and now - self.spoke_at < 0.35:
-                    self.soft *= 0.6
-                self.spoke_at = None
+                if self.burst >= 0.35:  # shorter is a click, or the music itself
+                    self.talked += self.burst
+                self.burst = 0.0
             quiet = max(now - self.quiet_at, pendant.get("quiet") or 0.0)
             # Long pauses are for thinking, and speech goes on after them more often: at least half of the silence is waited for.
             if quiet >= max(self.settings["wait"], (quiet + (pendant.get("left") or 0.0)) / 2) - 0.01:
@@ -2205,6 +2211,11 @@ class AnxietySound:
             if pendant.get("ran_out"):
                 if not self.switched:
                     self._switch(pendant, True)
+                # The drumroll leads up to the words, and its last stroke falls as they are typed.
+                if self.settings["done"] == "roll" and not self.rolling and isinstance(pendant.get("soon"), (int, float)) and pendant["soon"] <= self.settings["long"]:
+                    self.rolling = True
+                    self.room(True)
+                    self.cue("roll", self.settings["over_volume"])
             elif now - self.stopped_at > 0.3 or not self.playing:  # the button ended it: nothing to be anxious about
                 self._stop()
                 self.over = True
@@ -2223,6 +2234,8 @@ class AnxietySound:
                     self.playing = False
                     self.cue("over", self.settings["over_volume"])
                 self._stop("end")
+            if self.rolling and not self.playing and step != "done":
+                self.cue("stop", 0)  # no words came
             self._stop()
             self.over = True
 

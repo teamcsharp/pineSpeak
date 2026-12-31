@@ -2,6 +2,10 @@
 
 ## December 31, 2026
 
+The anxiety sound no longer plays twice for one recording. When the pendant's link dropped out for a second, the countdown started over, and a steady noise in the room passed for speech. Now the countdown goes on where it was, a steady noise does not break it off, and the music starts again only if you really spoke on.
+
+The drumroll begins just before your words come, while Spark is writing them down, and its last stroke falls as the text drops. Until now it began only when the text was already there.
+
 Below the clock of a page is a second gizmo, **Media**: every picture, film and sound of the page and its sub pages, in equal sizes, to scroll through. Films and sounds play right there, with play, start over, volume, slow motion, 0.5×, 1×, 1.5× and 2×. The top left corner of each has a copy button, and a click on a picture goes to it on the page. Double-click the gizmo to fold it into a line; click the line to open it.
 
 Files listed below a page in the list show their whole name, with the time below it.

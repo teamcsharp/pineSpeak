@@ -228,7 +228,7 @@ def test_pinelink_tells_of_an_update_on_either_computer(tmp_path, monkeypatch):
 def test_words_that_nobody_waits_for_do_not_hold_up_the_update():
     from pinespeak.button_link import ButtonLink
     me = ButtonLink.__new__(ButtonLink)
-    me.current = {"closed": False, "expires_at": service.time.time() + 60, "pending": {}}
+    me.current = {"closed": False, "expires_at": service.time.time() + 60, "pending": {}, "silence_seconds": 1.5}
     at = service.time.time()
     me.step = ("transcribing", at - 1)
     assert me.now("IDLE")["step"] == "transcribing"

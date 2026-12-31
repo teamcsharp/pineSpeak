@@ -162,11 +162,29 @@ def test_the_button_ends_it_without_a_sound(tmp_path):
     assert cues == [("play", .5), ("stop", .5)] and a.over  # pressed while it played: no last sound either
 
 
-def test_music_heard_by_the_pendant_itself_dies_away_instead_of_going_on_for_ever(tmp_path):
+def test_a_silence_that_is_broken_off_by_a_noise_does_not_play_it_twice(tmp_path):
     a, cues = made(tmp_path)
     run(a, ("listening", 2, {}), *[("pause", .8, {}), ("listening", .2, {})] * 8, ("pause", 2, {}))
-    played = [v for do, v in cues if do == "play"]
-    assert played[0] == .5 and played == sorted(played, reverse=True) and len(played) == 4
+    assert cues == [("play", .5), ("stop", .5)]
+    run(a, ("transcribing", 2, OUT))
+    assert len(cues) == 2  # and not as the recording stops either
+    run(a, ("listening", 2, {}), ("pause", 1, {}))
+    assert cues[2:] == [("play", .5)]  # really spoken on
+
+
+def test_the_drumroll_leads_up_to_the_words(tmp_path):
+    a, cues = made(tmp_path)
+    a.change({"done": "roll", "over_volume": .9, "long": 1.4})
+    run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", 2, {**OUT, "soon": None}), ("transcribing", .5, {**OUT, "soon": 2.0}))
+    assert cues == [("play", .5)]
+    run(a, ("transcribing", 1.5, {**OUT, "soon": 1.3}))
+    assert cues[1:] == [("roll", .9)]  # once
+    run(a, ("done", .1, OUT))
+    assert cues[2:] == [("over", .9)] and a.over  # its last stroke
+    for step, end in (("failed", 0), ("off", 0)):
+        cues.clear(); a.fresh()
+        run(a, ("listening", 2, {}), ("transcribing", 1, {**OUT, "soon": .5}), (step, .1, OUT))
+        assert ("over", .9) not in cues and cues[-1][0] == "stop"
 
 
 def test_a_recording_without_words_ends_it(tmp_path):

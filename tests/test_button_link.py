@@ -584,3 +584,37 @@ def test_how_long_the_words_usually_take(tmp_path):
     link.takes(s)
     db.close()
     assert link.takes(s) == ButtonLink.TAKES  # asked ten times a second, looked up every few seconds
+
+
+def test_when_the_words_are_about_to_come_and_a_silence_the_link_interrupts():
+    import contextlib
+    import sqlite3
+    import time
+    import types
+
+    from pinespeak.button_link import ButtonLink
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE dictation_traces(session_id,audio_duration_sec,asr_started_at,asr_completed_at,delivered_at,client_received_at,final_emitted_at,recording_stopped_at,recording_started_at)")
+    link = ButtonLink.__new__(ButtonLink)
+    link.worker = types.SimpleNamespace(store=types.SimpleNamespace(connection=lambda: contextlib.nullcontext(db)))
+    link.last_snapshot = None
+    for n in range(40):  # short ones are written down in 1 second, long ones in 5
+        db.execute("INSERT INTO dictation_traces VALUES(?,?,?,?,NULL,NULL,NULL,NULL,?)", (str(n), 90 if n % 2 else 10, 100, 105 if n % 2 else 101, n))
+    now = time.time()
+    link.current = {"closed": False, "expires_at": now + 60, "silence_seconds": 2, "pending": {"new": {"started_at": now - 90, "stopped": True}}}
+    link.step = ("transcribing", now)
+    assert link.now("IDLE")["soon"] is None  # not being written down yet
+    db.execute("INSERT INTO dictation_traces VALUES('new',88,?,NULL,NULL,NULL,NULL,NULL,99)", (now,))
+    assert 4.9 < link.now("IDLE")["soon"] <= 5.15
+    link.step = ("listening", now)
+    link.current["pending"]["new"]["stopped"] = False
+    link.current["pause"] = {"session_id": "new", "since": now - 5, "seconds": 2}
+    link.last_snapshot = {"audio_activity": {"observed_at": now - 4.8}}
+    told = link.now("RECORDING")
+    assert told["quiet"] == 1.0 and told["left"] == 1.0 and told["soon"] is None  # it stands still
+    item = {}
+    link.picked_up(item, now - 5)
+    link.picked_up(item, now - 1, 4)
+    assert not item.get("picked_up")  # the same silence
+    link.picked_up(item, None, 4)
+    assert item["picked_up"] == 1

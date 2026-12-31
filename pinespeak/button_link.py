@@ -50,10 +50,16 @@ class ButtonLink:
             step, at = self.step = ("off", time.time())  # its words went another way: nobody would ever say that they came
         s = self.current if self.current and not self.current["closed"] else None
         pause = s.get("pause") if s and step == "listening" else None
+        until = time.time()
+        if pause:  # nothing heard for a while because of a weak link: the silence does not run on meanwhile
+            seen = ((self.last_snapshot or {}).get("audio_activity") or {}).get("observed_at")
+            if isinstance(seen, (int, float)) and seen >= pause["since"]:
+                until = min(until, seen + .8)
         return {"step": "pause" if pause else step if s or state or step != "listening" else "off", "age": round(time.time() - at, 2), "ran_out": self.ran_out,
-                "left": round(max(0, pause["seconds"] - (time.time() - pause["since"])), 2) if pause else None,
-                "quiet": round(max(0, time.time() - pause["since"]), 2) if pause else None,
-                "silence": self.current["silence_seconds"] if self.current else 1.5, "takes": self.takes(s)}
+                "left": round(max(0, pause["seconds"] - (until - pause["since"])), 2) if pause else None,
+                "quiet": round(max(0, until - pause["since"]), 2) if pause else None,
+                "silence": self.current["silence_seconds"] if self.current else 1.5, "takes": self.takes(s),
+                "soon": self.soon() if step == "transcribing" else None}
 
     async def music(self, after):
         """The computer will play music from so far into a silence on: the pendant hears it, and it must not pass for speech."""
@@ -82,6 +88,28 @@ class ButtonLink:
             value = self.TAKES
         self._takes = (since, now, value)
         return value
+
+    _writing = (None, 0.0)
+
+    def soon(self):
+        """Seconds until the words of the last recording are there, from the moment they are being written down on."""
+        sid = next((k for k, i in reversed((self.current or {}).get("pending", {}).items()) if i.get("stopped")), None)
+        if not sid:
+            return None
+        if self._writing[0] != sid:
+            try:
+                with self.worker.store.connection() as db:
+                    row = db.execute("SELECT asr_started_at,audio_duration_sec FROM dictation_traces WHERE session_id=? AND asr_started_at IS NOT NULL", (sid,)).fetchone()
+                    if not row:
+                        return None
+                    long = row[1] or 20
+                    took = [r[0] for r in db.execute(
+                        "SELECT asr_completed_at-asr_started_at FROM (SELECT * FROM dictation_traces WHERE asr_completed_at>asr_started_at AND audio_duration_sec>0 "
+                        "ORDER BY recording_started_at DESC LIMIT 120) ORDER BY abs(audio_duration_sec-?) LIMIT 15", (long,))]
+            except Exception:
+                return None
+            self._writing = (sid, row[0] + (statistics.median(took) if len(took) >= 5 else 1.2) + .15)
+        return round(max(0, self._writing[1] - time.time()), 2)
 
     def expecting(self, age):
         """Are the words of a recording still on their way to the computer that holds the link?"""
@@ -748,15 +776,16 @@ class ButtonLink:
             return False
 
     @staticmethod
-    def picked_up(item, quiet):
-        """Count how often speech went on after a pause that was already running out."""
+    def picked_up(item, quiet, held=0):
+        """Count how often speech went on after a pause that was already running out. `held`: how long nothing arrived in it."""
+        heard, quiet = quiet, None if quiet is None else quiet - held
         before, seen = item.get("quiet"), item.get("quiet_for", 0)
         if quiet is None or before is None or quiet > before + .05:
             if before is not None and seen >= .7:
                 item["picked_up"] = item.get("picked_up", 0) + 1
             item["quiet_for"] = 0
         if quiet is not None:
-            item["quiet_for"] = max(item.get("quiet_for", 0), time.time() - quiet)
+            item["quiet_for"] = max(item.get("quiet_for", 0), time.time() - heard)
         item["quiet"] = quiet
 
     @staticmethod
@@ -773,7 +802,7 @@ class ButtonLink:
         """Only the exact new physical recording may be stopped on fresh silence."""
         heard = snapshot.get("audio_activity")
         if isinstance(heard, dict) and s["pending"].get(heard.get("session_id")):
-            self.picked_up(s["pending"][heard["session_id"]], heard.get("quiet_since"))
+            self.picked_up(s["pending"][heard["session_id"]], heard.get("quiet_since"), heard.get("held") or 0)
         if snapshot.get("state") != "RECORDING" or not isinstance(heard, dict) or heard.get("quiet_since") is None:
             self.show_pause(s)
         if s["closed"] or not s["observing"] or snapshot.get("silence_stop_supported") is not True:

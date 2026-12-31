@@ -224,6 +224,15 @@ def test_music_from_the_computer_does_not_pass_for_speech():
     owner.expect_music(None, 60)
     assert hear([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]) is None
     owner.expect_music(1.0, 60)
+    # A weak link holds everything back for seconds, then something drives past: nobody has spoken, and the silence ends.
+    hear(voice, *[still] * 5)
+    now[0] += 4.3
+    assert .7 < hear(still) < 1.1
+    hear(still)
+    now[0] += 3
+    hum = [1] * 12 + [2], [2, 1, 1, 2, 2, 1, 1, 2, 2, 1, 1, 1, 2], [2] * 12 + [4], [2] * 13, [2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2], [3] * 13, [3, 3, 3, 3, 2, 3, 2, 2, 2, 3, 2, 3, 3]
+    assert hear(*hum) > 2
+    assert hear([2, 2, 2, 1, 2, 3, 3, 3, 2, 1, 0, 0, 0], [0, 2, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 3]) is None  # as this was said
     now[0] += 61  # a computer that went away
     hear(voice, *[still] * 6)
     assert hear([2] * 13) is None
