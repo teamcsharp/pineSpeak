@@ -280,8 +280,8 @@ def test_the_page_hears_of_it_at_once(tmp_path):
 @pytest.mark.parametrize("url,video", [
     ("https://www.youtube.com/watch?v=09FF5_aM9rY&list=RD09FF5_aM9rY&start_radio=1", "09FF5_aM9rY"), ("https://www.youtube.com/watch?list=x&v=09FF5_aM9rY", "09FF5_aM9rY"),
     ("https://youtu.be/09FF5_aM9rY?t=15", "09FF5_aM9rY"), ("https://m.youtube.com/shorts/09FF5_aM9rY", "09FF5_aM9rY"),
-    ("https://example.com/watch?v=09FF5_aM9rY", None), ("https://youtube.com.evil.net/watch?v=09FF5_aM9rY", None), ("--exec=calc", None), ("https://www.youtube.com/watch?v=short", None)])
-def test_only_a_video_of_youtube_is_fetched(tmp_path, url, video):
+    ("https://example.com/song.mp3?x=1", "https://example.com/song.mp3?x=1"), ("https://soundcloud.com/a/b", "https://soundcloud.com/a/b"), ("--exec=calc", None), ("file:///c:/x.mp3", None), ("https://localhost/x", None), ("https://a.b/x y", None)])
+def test_any_address_is_fetched_and_nothing_else(tmp_path, url, video):
     a, _ = made(tmp_path)
     got = []
     a._fetch = got.append
@@ -291,14 +291,14 @@ def test_only_a_video_of_youtube_is_fetched(tmp_path, url, video):
     else:
         a.fetch(url)
         time.sleep(.05)
-        assert got == [video]
+        assert got == [video if video.startswith("http") else "https://www.youtube.com/watch?v=" + video]
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 def test_a_part_is_cut_kept_changed_and_deleted(tmp_path):
     a = service.AnxietySound(tmp_path / "a", {}, None, None)
     a._download = lambda video, to: subprocess.run([shutil.which("ffmpeg"), "-loglevel", "error", "-f", "lavfi", "-i", "sine=440:duration=6", "-f", "wav", str(to)], check=True) and "Think Music"
-    a._fetch("09FF5_aM9rY")
+    a._fetch("https://youtu.be/09FF5_aM9rY")
     assert a.error == "" and a.draft["name"] == "Think Music" and a.chosen() is None
     key = a.draft["id"]
     for bad in ({"start": 3, "end": 3}, {"start": "0", "end": 2}, {"start": float("nan"), "end": 2}):
@@ -424,3 +424,31 @@ def types_service(tmp_path, speakers, programs, mixer=None):
     for c in (one.capture_mute, one.other_sounds):
         threading.Thread(target=c.run, daemon=True).start()
     return one
+
+
+def test_a_sound_from_a_link_is_what_others_hear(tmp_path):
+    sounds, stand = service.AnxietySound(tmp_path, {"sound": ""}, None, None), service.StandIn({})
+    stand.anxiety, stand.keep_running = sounds, lambda *a: None
+    me = type("Me", (), {"anxiety": sounds, "stand_in": stand, "win32": type("W", (), {"is_win": True})(), "_pendant_now": lambda self: {}, "_others_hear": service.PineLinkService._others_hear,
+                         "voice_state": lambda self: {"ok": 1}})()
+    keys = "a" * 12, "b" * 12
+    for k in keys:
+        (tmp_path / f"{k}.mp3").write_bytes(b"x")
+        sounds.sounds.append({"id": k, "name": "Song " + k[0], "url": "", "start": 0, "end": 1, "at": 1})
+    kept, before = [], service.save_config_values
+    service.save_config_values = kept.append
+    try:
+        ask = lambda body: service.PineLinkService.voice_request(me, "/local/voice", "POST", "", body)  # noqa: E731
+        assert ask({"clip": keys[0]})[0] == 200 and stand.settings["style"] == "file" and stand.song() == {"path": str(tmp_path / f"{keys[0]}.mp3"), "name": "Song a"}
+        assert kept[-1]["stand_in"]["file"].endswith("a.mp3") and ask({"clip": "c" * 12})[0] == 422
+        first = stand.wait("")["settings"]["file"]
+        time.sleep(.02)
+        (tmp_path / f"{keys[0]}.mp3").write_bytes(b"another part")
+        assert stand.wait("")["settings"]["file"] != first  # the page fetches it again
+        sounds._make = lambda what, to: to.write_bytes(b"cut")
+        (tmp_path / f"{keys[1]}.whole.mp3").write_bytes(b"w")
+        assert service.PineLinkService.anxiety_request(me, "POST", {"cut": {"id": keys[1], "start": 0, "end": 1, "use": "others"}})[0] == 200
+        assert stand.settings["file"].endswith("b.mp3") and sounds.settings["sound"] == ""  # what you hear yourself stays as it was
+        assert service.PineLinkService.anxiety_request(me, "POST", {"remove": keys[1]})[0] == 200 and stand.settings["style"] == "off"
+    finally:
+        service.save_config_values = before

@@ -2121,6 +2121,65 @@ def touch_up(page, app, shots):
     until(lambda: page.evaluate("told") == [{"screenshot_then": "keep"}], "the choice")
 
 
+def web_videos(page, app, shots, folder):
+    """A link to a video of any site: its title, playing it, a right-click, and the video and its sound in the page. The downloader is a stand-in."""
+    import shutil as files
+    fake = folder / "fake.py"
+    fake.write_text(f"""import json, subprocess, sys
+from pathlib import Path
+a = sys.argv[1:]
+if "--version" in a: print("new"); raise SystemExit
+if "--dump-single-json" in a: print(json.dumps({{"title": "A film from elsewhere", "duration": 3, "url": "x"}})); raise SystemExit
+sound = "-x" in a
+out = Path(a[a.index("-o") + 1].replace("%(ext)s", "mp3" if sound else "mp4"))
+subprocess.run([{files.which("ffmpeg")!r}, "-loglevel", "error", *([] if sound else ["-f", "lavfi", "-i", "testsrc=s=320x180:d=3:r=10"]), "-f", "lavfi", "-i", "sine=440:duration=3", *([] if sound else ["-pix_fmt", "yuv420p"]), str(out)], check=True)
+print("T A film from elsewhere"); print("F " + str(out))
+""")
+    web = app.state.videos
+    web.program, web.inside = [sys.executable, str(fake)], True
+    web.site = lambda url: "niconico" if "nicovideo.jp/watch" in url else None
+
+    async def newest(early=False, every=0):
+        return False
+    web.update = newest
+    app.state.store.save_capture("nabu_w1", "nabu", [("nabu_w1", "Look at this film from another site")], complete=True, started_at=time.time())
+    page.evaluate("day = null; load()")
+    page.locator("#rows .row", has_text="another site").click()
+    body, film = page.locator("#doc .body"), page.locator("#films .film")
+    body.click()
+    page.keyboard.press("Control+End")
+    for line in ("https://www.nicovideo.jp/watch/sm533458?utm_source=chatgpt.com", "after the film", "https://example.com/clip/7"):
+        page.keyboard.press("Enter")
+        page.keyboard.type(line)
+    until(lambda: film.count() == 1 and "A film from elsewhere" in film.inner_text(), "its title in the page")
+    until(lambda: page.locator("#saved").inner_text() == "Saved", "saved")
+    if shots:
+        page.screenshot(path=shots[0])
+    names = lambda: page.locator("#menu button").all_inner_texts()  # noqa: E731
+    film.click(button="right", position={"x": 60, "y": 60})
+    until(lambda: any("Extract the Video" in n for n in names()), names)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-menu.png"))
+    page.keyboard.press("Escape")
+    film.click(position={"x": 150, "y": 90})
+    until(lambda: page.evaluate("[...document.querySelectorAll('#films video')].some(v => v.videoWidth === 320 && v.currentTime > .2)"), "it plays in the page")
+    page.locator(".filmbar button").first.click()
+    page.locator("#menu button", has_text="Extract the Sound").click()
+    until(lambda: page.locator("#doc .file", has_text="A film from elsewhere.mp3").count() == 1, "its sound in the page")
+    page.locator(".filmbar button").first.click()
+    page.locator("#menu button", has_text="Extract the Video").click()
+    until(lambda: page.evaluate("items.get([...selected][0]).files.some(f => f.name.endsWith('.mp4'))"), "the film itself in the page")
+    # A site that is not known: the link's own menu asks.
+    spot = page.evaluate("""() => { const w = document.createTreeWalker($('doc').querySelector('.body'), 4); let n; while ((n = w.nextNode())) if (n.data.includes('example.com')) { const r = document.createRange(); r.selectNodeContents(n); r.startContainer.parentElement.scrollIntoView({block: 'center'}); const b = r.getBoundingClientRect(); return [b.x + 20, b.y + b.height / 2]; } }""")
+    page.mouse.click(*spot, button="right")
+    until(lambda: any("Show It as a Video" in n for n in names()), names)
+    page.locator("#menu button", has_text="Show It as a Video").click()
+    until(lambda: film.count() == 2, "a player for it as well")
+    if shots:
+        page.wait_for_timeout(400)
+        page.screenshot(path=shots[0].replace(".png", "-after.png"))
+
+
 def films_and_learning(page, app, shots):
     """A player under a video link, out of the way of a selection, and words learned from a correction."""
     from pinespeak import learning
@@ -2880,7 +2939,7 @@ def anxiety_sound(browser, port, shots, problems):
     real = AnxietySound(folder / "anxiety", {}, lambda: None, lambda *a: None)
 
     def download(video, to):  # 40 seconds, loud from the twelfth on
-        assert video == "09FF5_aM9rY"
+        assert video.endswith("watch?v=09FF5_aM9rY"), video
         subprocess.run([files.which("ffmpeg"), "-loglevel", "error", "-f", "lavfi", "-i", "sine=330:duration=40", "-af", "tremolo=f=2:d=0.8,volume='if(lt(t,12),0.05,1)':eval=frame", "-f", "wav", str(to)], check=True)
         return "Think Music with a 30 second timer"
     real._download = download
@@ -2955,8 +3014,8 @@ def anxiety_sound(browser, port, shots, problems):
     assert over.locator("option").all_inner_texts() == ["Drumroll", "Two drum hits", "Buzzer", "Bell", "Nothing", "Think Music with a 30 second timer"] and over.input_value() == "none"
     done = page.locator("select[aria-label='As your words are typed']")
     assert done.input_value() == "roll"
-    page.locator("[aria-label='Length of the drumroll']").evaluate("n => { n.value = 2.5; n.dispatchEvent(new Event('input')); n.dispatchEvent(new Event('change')); }")
-    until(lambda: (page.wait_for_timeout(50), real.settings["long"] == 2.5)[1], "a longer drumroll")
+    page.locator("[aria-label='Length of the drumroll']").evaluate("n => { n.value = 1.5; n.dispatchEvent(new Event('input')); n.dispatchEvent(new Event('change')); }")
+    until(lambda: (page.wait_for_timeout(50), real.settings["long"] == 1.5)[1], "a longer drumroll")
     done.select_option("bell")
     until(lambda: (page.wait_for_timeout(50), real.settings["done"] == "bell" and not page.locator("[aria-label='Length of the drumroll']").is_visible())[1], "a bell")
     begins = page.locator("select[aria-label='Where the music begins']")
@@ -2983,15 +3042,16 @@ def anxiety_sound(browser, port, shots, problems):
         page.screenshot(path=shots[0].replace(".png", "-use.png"))
     page.click(".cutout >> text=Use this part")
     until(lambda: (page.wait_for_timeout(50), real.settings["done"] == kept["id"] == done.input_value())[1], "a part of a video as the words are typed")
-    page.fill(".nerveurl input", "https://example.com/watch?v=09FF5_aM9rY")
+    page.locator(".nerveurl").evaluate("n => n.noValidate = true")
+    page.fill(".nerveurl input", "not a link")
     page.click(".nerveurl button")
-    until(lambda: "YouTube" in page.locator("#dialog [role=status]").inner_text() or "YouTube" in page.locator("#say").inner_text(), "another address is turned away")
+    until(lambda: "Paste the address" in page.locator("#dialog [role=status]").inner_text() or "Paste the address" in page.locator("#say").inner_text(), "another address is turned away")
     page.click("#dialog >> text=Done")
     until(lambda: page.evaluate("nerves.sounds.length") == 1, "known")
     page.locator("#micTop").click(button="right")
     page.locator("#menu select").first.wait_for()
     pick = page.locator("#menu select[aria-label='Anxiety sound']")
-    assert pick.locator("option").all_inner_texts() == ["Off", "Think Music with a 30 second timer", "From a YouTube Link..."] and pick.input_value() == kept["id"]
+    assert pick.locator("option").all_inner_texts() == ["Off", "Think Music with a 30 second timer", "From a Link..."] and pick.input_value() == kept["id"]
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-menu.png"))
     pick.select_option("")
@@ -3514,12 +3574,32 @@ def mcp(browser, playwright, port, shots, problems):
     until(lambda: "Launched Metal Gear without sound" in row.inner_text(), "the answer")
     page.locator("#mcp form button", has_text="Save").click()
     until(lambda: "4926" in row.locator(".mine").inner_text(), "the words beside the command")
+    # The words can be tried at once, by the same road as when they are spoken.
+    assert row.locator(".msay input").input_value() == "4926 " and "Halo" not in row.locator(".msay").inner_text()
+    page.keyboard.type("Sonic")
+    page.keyboard.press("Enter")
+    until(lambda: "Launched Sonic without sound" in row.locator(".mterm").inner_text(), "the words ran")
+    page.fill("#mcp input[type=search]", "status")
+    until(lambda: rows.count() == 1, "the other one")
+    at("status").locator("button", has_text="Give it words").click()
+    page.fill("#mcp form textarea", "lab check")
+    page.locator("#mcp form button", has_text="Save").click()
+    until(lambda: "\u201clab check\u201d" in at("status").locator(".mterm").inner_text() and at("status").locator(".mterm > div").count() == 2, "one that only looks runs by itself")
+    at("status").locator(".try").click()
+    until(lambda: at("status").locator(".mterm > div.done").count() == 3, "and again")
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-try.png"))
+    at("status").locator(".mbar button", has_text="Collapse").click()
+    at("status").locator(".mine .words").click()
+    page.once("dialog", lambda d: d.accept())
+    page.locator("#mcp form button", has_text="Delete").click()
+    until(lambda: at("status").locator(".mine").count() == 0, "its words are gone")
     page.fill("#mcp input[type=search]", "")
     page.locator("#mcp .chip", has_text="With your words").click()
     until(lambda: rows.count() == 1, "only those with words")
     page.locator("#mcp .chip", has_text="All").click()
     until(lambda: rows.count() == 4, "all again")
-    row.locator(".mine button").click()
+    row.locator(".mine .words").click()
     assert page.input_value("#mcp form textarea") == "4926\nlaunch the game" and page.locator("#mcp form select").nth(2).input_value() == "true"
     row.locator("button", has_text="Close").click()
     page.wait_for_timeout(300)
@@ -3972,8 +4052,10 @@ def reel(browser, port, shots, problems):
     film.scroll_into_view_if_needed()
     state = lambda: film.locator("video").evaluate("v => ({on: !v.paused, at: v.currentTime, rate: v.playbackRate, volume: v.volume, muted: v.muted, long: v.duration})")
     wait(lambda: state()["long"] > 5, "read")
-    film.get_by_role("button", name="Play").click()
-    wait(lambda: state()["on"] and state()["at"] > .3, state)
+    shown = lambda: page.evaluate("[...document.querySelectorAll('#reel .mctl')].filter(n => n.offsetHeight).length")
+    assert shown() == 0, "only the pictures"
+    film.locator(".mpic").click()
+    wait(lambda: state()["on"] and state()["at"] > .3 and shown() == 1, state)
     for label, rate in (("Slow motion, a quarter of the speed", .25), ("Half the speed", .5), ("One and a half times the speed", 1.5), ("Twice the speed", 2), ("Normal speed", 1)):
         film.get_by_role("button", name=label).click()
         wait(lambda: state()["rate"] == rate, state)
@@ -3998,8 +4080,9 @@ def reel(browser, port, shots, problems):
     wait(lambda: "Once more" in page.locator("#doc .body").first.inner_text(), "changed")
     assert state()["on"], "it went on"
     # One at a time.
-    page.locator("#reel .mtile.audio").get_by_role("button", name="Play").click()
+    page.locator("#reel .mtile.audio .mpic").click()
     wait(lambda: not state()["on"] and page.locator("#reel audio").evaluate("a => !a.paused"), "the other one stops")
+    assert shown() == 1 and page.locator("#reel .mtile.chosen.audio").count() == 1, "its controls are the ones shown"
     # The button in the left corner.
     page.evaluate("""() => { window.taken = []; navigator.clipboard.write = async list => { for (const i of list) taken.push(i.types.join()); }; }""")
     page.evaluate("document.querySelector('.mlist').scrollTop = 0")
@@ -4658,6 +4741,15 @@ def main():
                 thread.join(10)
                 assert not problems, problems
                 print("notebook touch-up passed")
+                return
+            if "--web" in sys.argv:
+                web_videos(page, app, shots, root)
+                problems[:] = [x for x in problems if "404" not in x]  # the stand-in has no picture
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook web passed")
                 return
             if "--film" in sys.argv:
                 record_a_film(page, context, app, shots)

@@ -589,7 +589,8 @@ class CommandCenter:
                                  (state, reply, time.time(), run["id"])).rowcount
             if changed and state not in ("running", "waiting"):
                 self.store.event(db, "command.finished", {"run_id": run["id"], "prompt_id": run["prompt_id"], "state": state,
-                                                          "command": run["command_name"], "target": run["target"]})
+                                                          "command": run["command_name"], "target": run["target"],
+                                                          **({"why": " ".join(str(reply).split())[:300]} if state == "failed" and reply else {})})
         return bool(changed)
 
     async def perform(self, run):

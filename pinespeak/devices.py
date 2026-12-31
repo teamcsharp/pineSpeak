@@ -91,7 +91,7 @@ def describe(db, name, data):
         return "nabu", "Dictation mode " + ("on" if data.get("mode") == "dictation" else "off"), False
     if name == "command.finished":
         return ("gbox" if data.get("target") == "gbox" else "pinebox" if data.get("target") in ("pinebox", "radio", "repair") else "app",
-                f"Command \"{data.get('command')}\" {data.get('state')}", data.get("state") == "failed")
+                f"Command \"{data.get('command')}\" {data.get('state')}" + (f": {data['why']}" if data.get("why") else ""), data.get("state") == "failed")
     return ("pendant" if name.startswith(("device.", "recording.")) else "app", _EVENTS.get(name, name.replace(".", " ").replace("_", " ").capitalize()), bad)
 
 

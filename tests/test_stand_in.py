@@ -108,7 +108,7 @@ def test_your_own_microphone_stays_shut_unless_only_pinespeak_listens(monkeypatc
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows")
 def test_the_notebook_gets_the_whole_picture(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "pinelink_data_dir", lambda: tmp_path)
-    me = types.SimpleNamespace(every_program=types.SimpleNamespace(active=False), stand_in=service.StandIn({}), win32=types.SimpleNamespace(is_win=True), mic_mute=types.SimpleNamespace(enabled=True))
+    me = types.SimpleNamespace(every_program=types.SimpleNamespace(active=False), stand_in=service.StandIn({}), win32=types.SimpleNamespace(is_win=True), anxiety=types.SimpleNamespace(sounds=[]), mic_mute=types.SimpleNamespace(enabled=True))
     me.voice_state = lambda: service.PineLinkService.voice_state(me)
     ask = lambda sub, method="GET", query="", body=None: service.PineLinkService.voice_request(me, sub, method, query, body or {})
     status, now = ask("/local/voice", "POST", body={"style": "robot"})  # the microphones are only looked at

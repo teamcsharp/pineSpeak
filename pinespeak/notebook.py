@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import archive, board, camera, clips, commands, devices, learning, names, news, pictures, product_icons, references, relay, rewrite, stagefright, versions
 from . import ink as drawn
 from . import words as spoken
+from . import videos as web_videos
 from . import fonts as font_library
 from .casual import Casual
 from .live_link import LiveError
@@ -367,6 +368,24 @@ class Transcript(BaseModel):
     seconds: float | None = Field(None, ge=0, le=864000, allow_inf_nan=False)
     takes: list[int] = Field([], max_length=20000)  # all the recordings it was said in
     title: str = Field("", max_length=1000)
+
+
+class VideoLinks(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    links: list[Annotated[str, Field(max_length=4000)]] = Field(max_length=200)
+
+
+class VideoGet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=8, max_length=4000)
+    what: Literal["video", "sound"] = "video"
+
+
+class VideoKeep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    page: str = Field(pattern=archive.ID)
+    win: str = Field("", max_length=40)
 
 
 class MusicExpected(BaseModel):
@@ -788,6 +807,90 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             draft.unlink(missing_ok=True)
             if not kept:
                 path.unlink(missing_ok=True)
+
+    # ---- videos of other sites
+    web = app.state.videos = web_videos.Videos(store, board_dir.parent / "videos")
+
+    @app.post(base + "/notebook/videos/known")
+    def videos_known(req: VideoLinks, client=read):
+        """Which of these links are a video of a known site. Nothing is asked online."""
+        return {"links": web.known(req.links)}
+
+    @app.get(base + "/notebook/videos/about")
+    async def videos_about(url: str = Query(min_length=8, max_length=4000), client=read):
+        """The title and length of a video, from its site."""
+        try:
+            row = await web.about(url)
+        except web_videos.VideoError as exc:
+            raise HTTPException(422, str(exc))
+        return {"site": row["site"], "title": row["title"], "seconds": row["seconds"], "picture": row["picture"] is not None}
+
+    @app.get(base + "/notebook/videos/picture")
+    async def videos_picture(url: str = Query(min_length=8, max_length=4000), client=read):
+        try:
+            row = await web.about(url)
+        except web_videos.VideoError as exc:
+            raise HTTPException(404, str(exc))
+        if row["picture"] is None:
+            raise HTTPException(404, "This video has no picture")
+        return Response(row["picture"], media_type="image/jpeg", headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400"})
+
+    @app.post(base + "/notebook/videos/get")
+    async def videos_get(req: VideoGet, client=write):
+        """Fetch a video, or its sound alone, to play or keep it. Answers at once; asked again it says how far it is."""
+        try:
+            return web.shown(web.get(req.url, req.what))
+        except web_videos.VideoError as exc:
+            raise HTTPException(422, str(exc))
+
+    def fetched(key):
+        job = web.jobs.get(key)
+        if job is None or job["state"] == "done" and not Path(job["path"]).is_file():
+            raise HTTPException(404, "Fetch the video again")
+        return job
+
+    @app.get(base + "/notebook/videos/get/{key}")
+    async def videos_far(key: str = RoutePath(pattern=board.ID), client=read):
+        return web.shown(fetched(key))
+
+    @app.get(base + "/notebook/videos/file/{key}")
+    async def videos_file(key: str = RoutePath(pattern=board.ID), save: bool = False, client=read):
+        job = fetched(key)
+        if job["state"] != "done":
+            raise HTTPException(409, "It is still being fetched")
+        name = web.name(job)
+        return FileResponse(job["path"], media_type=board.media_type(name), filename=name, content_disposition_type="attachment" if save else "inline",
+                            headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
+
+    @app.post(base + "/notebook/videos/keep")
+    async def videos_keep(req: VideoKeep, pc: str = Query("", max_length=80), client=write):
+        """Put a fetched video into a page, as a file of the page's own."""
+        job = fetched(req.id)
+        if job["state"] != "done":
+            raise HTTPException(409, "It is still being fetched")
+
+        def keep():
+            source, blob = Path(job["path"]), uuid.uuid4().hex
+            board_dir.mkdir(parents=True, exist_ok=True)
+            size, path = source.stat().st_size, board_dir / blob
+            if shutil.disk_usage(board_dir).free - size < board.KEEP_FREE:
+                raise HTTPException(507, "Spark's disk is nearly full")
+            try:
+                shutil.copyfile(source, path)
+                with path.open("rb") as file:
+                    sha = hashlib.file_digest(file, "sha256").hexdigest()
+                with store.connection() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    fid = board.add(db, req.page, web.name(job), blob, size, sha)
+                    news.touch(db, req.page, named(client, pc), req.win, fid)
+                    return {"page": archive.get(db, req.page), "file": fid}
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+        try:
+            return await asyncio.to_thread(keep)
+        except KeyError:
+            raise HTTPException(404, "Page not found")
 
     pinecam = camera.PineCam(*pinecam)
     filming = asyncio.Semaphore(2)

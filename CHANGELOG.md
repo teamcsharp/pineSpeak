@@ -2,6 +2,16 @@
 
 ## December 31, 2026
 
+A link to a video of almost any site, such as niconico, shows its picture and title in the page and plays there. Right-click it, or press Extract below it, to put the video or only its sound into the page or into Downloads. For a site that is not recognised, right-click the link and choose Show It as a Video.
+
+Downloads go through Spark, whose downloader updates itself and tries several ways before it gives up. This also gets the YouTube links that ended with "403 Forbidden".
+
+What Others Hear Instead has From a Link: paste a link to a video, a song or an MP3, choose where it begins and ends, and others hear that part in place of your voice while you dictate.
+
+The media beside a page shows only the pictures. Click one to play it, and its controls appear.
+
+Words given to an MCP command can be tried the moment they are saved. The button beside them does exactly what saying them does, and shows the answer below. When a command fails, the bottom bar says why.
+
 Say "bTok, show me a report" and a window opens on the computer you are using. Every program is a column: the taller it is, the more memory it uses, and the brighter, the more of the processor. Beside it is what stands out, such as a drive that is almost full or a program that does not answer, with buttons for what can be done. Nothing is closed or changed unless you choose it, and closing asks once more.
 
 StageFright sends one entry for a whole moment instead of one for each break, with a title of its own. Entries that are now part of a longer one are no longer listed separately. They are kept, and one you edited, filed or added a file to stays in the list.

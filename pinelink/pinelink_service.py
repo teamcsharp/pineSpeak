@@ -1674,7 +1674,7 @@ class StandIn:
                 ends = max(self._holds.values(), default=0) if on else until
                 self._change.wait(max(0.01, min(until, ends) - time.monotonic()))
             preview = self._preview == self._turn and turn != str(self._turn)
-            return {"known": f"{self._turn}-{int(on)}-{self._cue['n']}", "anxiety": self.anxiety.chosen() if self.anxiety else None, "cue": dict(self._cue), "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real}, "preview": preview, "trying": self._trying > time.monotonic()}
+            return {"known": f"{self._turn}-{int(on)}-{self._cue['n']}", "anxiety": self.anxiety.chosen() if self.anxiety else None, "cue": dict(self._cue), "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real, "file": self._version(self.settings["file"])}, "preview": preview, "trying": self._trying > time.monotonic()}
 
     def cue(self, do: str, volume: float = 1.0, music: float | None = None, back: float | None = None, fade: float | None = None) -> None:
         with self._change:
@@ -1710,11 +1710,23 @@ class StandIn:
             self._launched = time.monotonic()
             self.launch()
 
+    @staticmethod
+    def _version(file: str) -> str:
+        """The page fetches a sound again when this changes, as it does when another part of it was cut out."""
+        try:
+            return f"{file}|{Path(file).stat().st_mtime_ns}" if file else ""
+        except OSError:
+            return file
+
+    def named(self, path: Path) -> str:
+        """The name of a sound that was cut out of a link."""
+        return next((s["name"] for s in self.anxiety.sounds if self.anxiety.path(s["id"]) == path), "") if self.anxiety else ""
+
     def song(self) -> dict[str, str] | None:
         """A song by chance, not the same twice in a row. Finished mixes, not single inputs."""
         if self.settings["style"] == "file":
             path = Path(self.settings["file"])
-            return {"path": str(path), "name": path.name} if path.suffix.lower() in self.KINDS and path.is_file() else None
+            return {"path": str(path), "name": self.named(path) or path.name} if path.suffix.lower() in self.KINDS and path.is_file() else None
         folder, at, songs = self._songs
         if folder != self.settings["folder"] or time.monotonic() - at > 1800 or not songs:
             folder, songs = self.settings["folder"], []
@@ -1935,8 +1947,8 @@ class AnxietySound:
     OVERS = ("roll", "drums", "buzzer", "bell", "none")  # made by the page; one of the sounds can be chosen as well
     VIDEO = re.compile(r"^https?://(?:www\.|m\.|music\.)?(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/))([\w-]{11})(?![\w-])", re.I)
 
-    def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None, expect: Any = lambda after, source: None) -> None:
-        self.folder, self.look, self.cue, self.room, self.expect = folder, look, cue, room, expect
+    def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None, expect: Any = lambda after, source: None, spark: Any = None) -> None:
+        self.folder, self.look, self.cue, self.room, self.expect, self.spark = folder, look, cue, room, expect, spark
         saved = saved if isinstance(saved, dict) else {}
         self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "none", "over_volume": 0.8, "long": 1.4, "done": "roll", "at_end": True, "end_only": True, "begin": "auto", "back": 6.0, "wait": self.WAIT, "fade": 0.9}
         if "over_volume" not in saved and saved.get("over") == "drums":  # what it was before there was a drumroll
@@ -1994,16 +2006,19 @@ class AnxietySound:
                               env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
 
     def fetch(self, url: str) -> None:
-        video = self.VIDEO.match(url.strip())
-        if not video:
-            raise ValueError("Paste the address of a YouTube video")
+        url = url.strip()
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or "." not in parts.hostname or re.search(r"[\s\x00-\x1f]", url) or len(url) > 4000:
+            raise ValueError("Paste the address of a video or a sound")
+        video = self.VIDEO.match(url)  # without the list it was found in
+        url = "https://www.youtube.com/watch?v=" + video[1] if video else url
         with self.lock:
             if self.step:
-                raise ValueError("Another video is still being fetched")
-            self.step, self.error, self.draft = "Fetching the sound of the video", "", None
-        threading.Thread(target=self._fetch, args=(video.group(1),), name="pinelink-anxiety-fetch", daemon=True).start()
+                raise ValueError("Another sound is still being fetched")
+            self.step, self.error, self.draft = "Fetching the sound", "", None
+        threading.Thread(target=self._fetch, args=(url,), name="pinelink-anxiety-fetch", daemon=True).start()
 
-    def _fetch(self, video: str) -> None:
+    def _fetch(self, url: str) -> None:
         key = uuid.uuid4().hex[:12]
         raw = self.folder / f"{key}.raw"
         try:
@@ -2011,33 +2026,79 @@ class AnxietySound:
             for old in self.folder.glob("*.whole.mp3"):  # looked at once, and never kept
                 if not any(old.name.startswith(s["id"]) for s in self.sounds):
                     old.unlink(missing_ok=True)
-            title = self._download(video, raw)
+            title = self._download(url, raw)
             self.step = "Making an MP3 of it"
-            self._make(["-i", str(raw)], self.folder / f"{key}.whole.mp3")
-            self.draft = {"id": key, "name": title[:200] or "YouTube", "url": "https://www.youtube.com/watch?v=" + video}
+            self._make(["-t", str(self.LONGEST), "-i", str(raw)], self.folder / f"{key}.whole.mp3")
+            self.draft = {"id": key, "name": title[:200] or urllib.parse.urlsplit(url).hostname, "url": url}
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            self.error = str(exc) if not isinstance(exc, subprocess.TimeoutExpired) else "YouTube took too long. Try again"
+            self.error = str(exc) if not isinstance(exc, subprocess.TimeoutExpired) else "The site took too long. Try again"
             log.warning("The sound of a video could not be fetched: %s", exc)
         finally:
             raw.unlink(missing_ok=True)
             self.step = ""
 
-    def _download(self, video: str, to: Path) -> str:
+    def _download(self, url: str, to: Path) -> str:
+        """The sound of anything on the internet, and its title. Spark fetches it with a downloader that keeps itself up to date;
+        should that fail, this computer tries by itself, and brings its own up to date first when it has to."""
+        try:
+            return self._from_spark(url, to)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            problem = str(exc) or "Spark did not answer"
+            log.info("Spark could not fetch the sound (%s): this computer tries", problem)
+        self.step = "Trying it from this computer"
+        try:
+            return self._from_here(url, to)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            log.info("Nor could this computer: %s", exc)
+            raise ValueError(problem) from exc
+
+    def _from_spark(self, url: str, to: Path) -> str:
+        if self.spark is None or not self.spark.configured:
+            raise ValueError("Spark is not connected")
+        until = time.monotonic() + 1800
+        status, job = self.spark.post("/notebook/videos/get", {"url": url, "what": "sound"}, timeout=30.0)
+        while True:
+            if status != 200:
+                raise ValueError(str(job.get("detail") or "Spark did not answer"))
+            if job["state"] == "failed":
+                raise ValueError(job.get("error") or "It could not be fetched")
+            if job["state"] == "done":
+                break
+            if time.monotonic() > until:
+                raise ValueError("It took too long")
+            self.step = job["step"] if job.get("step") else "Fetching the sound" + (f", {job['part']}%" if job.get("part") else "")
+            time.sleep(0.7)
+            status, job = self.spark.get("/notebook/videos/get/" + job["id"], timeout=20.0)
+        resp = self.spark.stream("GET", "/notebook/videos/file/" + job["id"], None, {}, timeout=120.0)
+        try:
+            if resp.status != 200:
+                raise ValueError("Spark did not hand the sound out")
+            with to.open("wb") as file:
+                shutil.copyfileobj(resp, file, 1 << 18)
+        finally:
+            resp.connection.close()
+        return str(job.get("title") or "")
+
+    def _from_here(self, url: str, to: Path) -> str:
         import importlib.util
-        program = [sys.executable, "-m", "yt_dlp"] if importlib.util.find_spec("yt_dlp") else [shutil.which("yt-dlp") or ""]
-        if not program[0]:
-            raise ValueError("yt-dlp is needed for this. Install it with: pip install -U yt-dlp")
-        said = ""
-        for more in ([], ["--js-runtimes", "node"]):
-            got = self._run([*program, "--ignore-config", "--no-playlist", "--no-progress", "--force-overwrites", "--no-part", *more, "--match-filters", f"!is_live & duration<={self.LONGEST}",
-                             "-f", "bestaudio/best", "--max-filesize", "300M", "-o", str(to), "--print", "after_move:%(title)s", "--", "https://www.youtube.com/watch?v=" + video], 240)
-            if to.is_file():
-                return got.stdout.decode("utf-8", "replace").strip().splitlines()[-1] if got.stdout.strip() else ""
-            said = got.stderr.decode("utf-8", "replace")
-            if "does not pass filter" in got.stdout.decode("utf-8", "replace") + said or not said.strip():
-                raise ValueError("That video is longer than 15 minutes, or is live")
-        problem = next((x for x in reversed(said.splitlines()) if x.startswith("ERROR")), "").removeprefix("ERROR:").strip()
-        raise ValueError((problem[:300] or "YouTube did not hand it out") + ". If other videos fail as well, update yt-dlp: pip install -U yt-dlp")
+        own, updated = importlib.util.find_spec("yt_dlp") is not None, False
+        while True:
+            program = [sys.executable, "-m", "yt_dlp"] if own else [shutil.which("yt-dlp") or ""]
+            said = ""
+            for more in ([], ["--js-runtimes", "node"]) if program[0] else ():
+                got = self._run([*program, "--ignore-config", "--no-playlist", "--playlist-items", "1", "--no-progress", "--force-overwrites", "--no-part", *more, "--match-filters", "!is_live",
+                                 "-f", "bestaudio/best", "--max-filesize", "1G", "-o", str(to), "--print", "after_move:%(title)s", "--", url], 600)
+                if to.is_file():
+                    return got.stdout.decode("utf-8", "replace").strip().splitlines()[-1] if got.stdout.strip() else ""
+                said = got.stderr.decode("utf-8", "replace")
+            if updated:
+                problem = next((x for x in reversed(said.splitlines()) if x.startswith("ERROR")), "").removeprefix("ERROR:").strip()
+                raise ValueError(problem[:300] or "The site did not hand it out")
+            self.step = "Updating the downloader"
+            self._run([sys.executable, "-m", "pip", "install", "-q", "--no-input", "--disable-pip-version-check", "--upgrade", "yt-dlp[default]"], 240)
+            importlib.invalidate_caches()
+            own, updated = importlib.util.find_spec("yt_dlp") is not None, True
+            self.step = "Trying it from this computer"
 
     def _make(self, what: list[str], to: Path) -> None:
         ffmpeg = shutil.which("ffmpeg")
@@ -2064,7 +2125,8 @@ class AnxietySound:
         kept = {"id": key, "name": str(asked.get("name") or known["name"]).strip()[:200] or known["name"], "url": known["url"], "start": round(start, 3), "end": round(end, 3), "at": int(time.time() * 1000)}
         self.sounds = [kept if s["id"] == key else s for s in self.sounds] if any(s["id"] == key for s in self.sounds) else [*self.sounds, kept]
         self.draft = None
-        self.settings[asked["use"] if asked.get("use") in ("over", "done") else "sound"] = key
+        if asked.get("use") != "others":  # that one is for the people in a call
+            self.settings[asked["use"] if asked.get("use") in ("over", "done") else "sound"] = key
         self._keep()
 
     def remove(self, key: str) -> None:
@@ -4227,7 +4289,7 @@ class PineLinkService:
         self.snapshots.when = config.get("screenshot_when") if config.get("screenshot_when") in Snapshots.WHEN else "start"
         self.snapshots.presses = self._presses
         self.snapshots.area = clean_area(config.get("screenshot_area")) if self.win32.is_win else None
-        self.anxiety = AnxietySound(pinelink_data_dir() / "anxiety", config.get("anxiety"), self._pendant_now, self.stand_in.cue, self._room_for_anxiety, self._expect_music)
+        self.anxiety = AnxietySound(pinelink_data_dir() / "anxiety", config.get("anxiety"), self._pendant_now, self.stand_in.cue, self._room_for_anxiety, self._expect_music, self.spark)
         self.stand_in.anxiety = self.anxiety
         self._anxious = False
         self.other_sounds = CaptureMute(pinelink_data_dir() / "programs-muted.json", False, kind=OtherSounds)
@@ -4659,8 +4721,14 @@ class PineLinkService:
                     a.fetch(body["fetch"])
                 if isinstance(body.get("cut"), dict):
                     a.cut(body["cut"])
+                    if body["cut"].get("use") == "others":
+                        self._others_hear(body["cut"].get("id"))
                 if isinstance(body.get("remove"), str):
+                    gone = a.path(body["remove"])
                     a.remove(body["remove"])
+                    if gone and str(gone) == self.stand_in.settings["file"]:
+                        self.stand_in.change({"file": "", **({"style": "off"} if self.stand_in.settings["style"] == "file" else {})})
+                        save_config_values({"stand_in": self.stand_in.settings})
                 a.change(body)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 return 422, {"detail": str(exc)}
@@ -4679,6 +4747,14 @@ class PineLinkService:
             except (OSError, KeyError, TypeError, ValueError):
                 pass
         return 200, {"supported": self.win32.is_win and (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), "usual_back": getattr(self, "_usual_back", 5.5), **a.state()}
+
+    def _others_hear(self, key: Any) -> None:
+        """A sound that was cut out of a link plays in place of your voice."""
+        path = self.anxiety.path(str(key))
+        if path is None:
+            raise ValueError("That sound is no longer there")
+        self.stand_in.change({"style": "file", "file": str(path)})
+        save_config_values({"stand_in": self.stand_in.settings})
 
     def _start_voice(self) -> None:
         program = Path(__file__).resolve().parent / "window" / "PineSpeak.exe"
@@ -4721,7 +4797,8 @@ class PineLinkService:
                 mics.close()
         if any(o["program"] == "Discord" for o in others):
             discord = "real"
-        return {"supported": (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), "settings": s.settings, "running": s.running, "status": s.status if s.running else {},
+        return {"supported": (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), "settings": s.settings, "running": s.running,
+                "clips": [{"id": x["id"], "name": x["name"]} for x in self.anxiety.sounds], "clip": next((x["id"] for x in self.anxiety.sounds if str(self.anxiety.path(x["id"])) == s.settings["file"]), ""), "status": s.status if s.running else {},
                 "virtual": next((d["name"] for d in ours if d["id"].startswith("{0.0.1.")), ""), "ready": bool(ours) and all(d["on"] for d in ours),
                 "discord": discord, "others": others, "hearing": sorted(hearing), "everywhere": self.every_program.active, "mute": self.mic_mute.enabled}
 
@@ -4786,6 +4863,11 @@ class PineLinkService:
             return 200, self.voice_state()
         if sub == "/local/voice":
             if method == "POST":
+                if isinstance(body.get("clip"), str):
+                    try:
+                        self._others_hear(body["clip"])
+                    except ValueError as exc:
+                        return 422, {"detail": str(exc)}
                 before = s.settings
                 s.change(body)
                 if s.settings != before:
@@ -6088,7 +6170,7 @@ def make_handler(service: PineLinkService):
                     status, answer = service.copy_board_files(asked.get("id"), asked.get("file"), asked.get("files"), asked.get("whole") is True, asked.get("text"))
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
-                if (method == "POST" and sub == "/notebook/board") or (method == "GET" and re.fullmatch(r"/notebook/files/[0-9a-f]{32}", sub)):
+                if (method == "POST" and sub == "/notebook/board") or (method == "GET" and re.fullmatch(r"/notebook/(?:files|videos/file)/[0-9a-f]{32}", sub)):
                     self._pass_through(method, sub + ("?" + query if query else ""))
                     return
                 if sub == "/local/open" and method == "POST":  # clicking the title of Clipboard History
@@ -6192,7 +6274,7 @@ def make_handler(service: PineLinkService):
                     return
                 if method == "POST" and sub.startswith("/notebook/pages"):  # who changed it: Spark knows only that it was a computer with PineLink
                     query = (query + "&" if query else "") + urllib.parse.urlencode({"pc": socket.gethostname()[:80]})
-                more = {"timeout": 200.0} if media else {"timeout": 3600.0} if re.fullmatch(r"/notebook/files/[0-9a-f]{32}/words", sub) else {}
+                more = {"timeout": 200.0} if media or sub in ("/notebook/videos/about", "/notebook/videos/picture") else {"timeout": 3600.0} if re.fullmatch(r"/notebook/files/[0-9a-f]{32}/words", sub) else {}
                 status, raw, kind = service.spark.fetch(method, sub + ("?" + query if query else ""), body, **more)
             self._send_raw(status, raw, kind)
 
