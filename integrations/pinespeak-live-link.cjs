@@ -1712,7 +1712,8 @@ const PINELINK_FILES=Object.freeze(['pinelink/pinelink_service.py','pinelink/pin
   'pinespeak-local-asr.py','pinespeak-live-input.cs']);
 const PINELINK_NEEDED=Object.freeze(['pinelink/pinelink_service.py','pinelink/install-pinelink.ps1','pinespeak-local-asr.py','pinespeak-live-input.cs']);
 class PineLinkUpdater{
-  // sources: desktop folders, newest first. runInstaller(ps1) replaces the copy and
+  // sources: where Spark's newest parts are: a folder, or a function that brings them. Never this program's own
+  // folder: it may be older than what is installed. runInstaller(ps1) replaces the copy and
   // restarts it. isRunning() asks PineLink itself. isBusy() is true during any capture.
   constructor({sources,installDir,workDir,runInstaller,isRunning,isBusy,trace=()=>{},wait=ms=>new Promise(r=>setTimeout(r,ms)),settleMs=3000,healthTries=60}){
     Object.assign(this,{sources,installDir,workDir,runInstaller,isRunning,isBusy,trace,wait,settleMs,healthTries});this.working=false;this.closed=false;
@@ -1731,12 +1732,12 @@ class PineLinkUpdater{
     return hash.digest('hex').slice(0,16);
   }
   async newest(){
-    for(const dir of this.sources){
+    for(const from of this.sources){
       try{
-        const files=await this.read(dir);if(!PINELINK_NEEDED.every(name=>files.get(name)?.length))continue;
+        const get=typeof from==='function'?from:()=>this.read(from),files=await get();if(!PINELINK_NEEDED.every(name=>files.get(name)?.length))continue;
         // Spark may be replacing these files right now: take only a set that holds still.
         await this.wait(this.settleMs);
-        if(this.version(await this.read(dir))===this.version(files))return files;
+        if(this.version(await get())===this.version(files))return files;
       }catch{}
     }
     return null;
@@ -2135,7 +2136,8 @@ function install(options){
   let updateTimer=null,updater=null;
   if(usePineLinkFastPath&&userData&&process.env.LOCALAPPDATA&&process.env.PINE_NO_SELFSYNC!=='1'&&options.pineLinkUpdates!==false){
     updater=new PineLinkUpdater({
-      sources:[path.join(process.env.PINE_AGENT_ROOT||'\\\\10.89.1.246\\ehm_eckx\\pinevoice-stack\\spark-agent','desktop'),__dirname],
+      sources:[path.join(process.env.PINE_AGENT_ROOT||'\\\\10.89.1.246\\ehm_eckx\\pinevoice-stack\\spark-agent','desktop'),
+        async()=>{const got=await pineLinkRequest('GET','/notebook/api/notebook/parts?whole=true',undefined,20000);return new Map(PINELINK_FILES.filter(name=>got?.data?.[name]).map(name=>[name,Buffer.from(got.data[name],'base64')]));}],
       installDir:path.join(process.env.LOCALAPPDATA,'PineLink'),workDir:path.join(userData,'pinelink-update'),
       runInstaller:file=>child('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',file],'',600000),
       isRunning:async()=>(await getPineLinkStatus()).running,

@@ -36,3 +36,9 @@ test('Spark sends every file an update needs',()=>{
   const sync=read(path.join(__dirname,'../bin/pinespeak_deploy_sync'));
   for(const name of PINELINK_FILES)assert.ok(sync.includes(path.basename(name)),name);
 });
+test('when the folder cannot be read, Spark is asked, and never this program\'s own older copy',async()=>{
+  const f=setup({offered:null}),spark=async()=>new Map(PINELINK_FILES.map(n=>[n,Buffer.from('spark '+path.basename(n))]));
+  assert.equal(await f.make({sources:[f.dir('share'),spark]}).check(),'updated');assert.equal(f.live(),'spark');
+  assert.equal(await f.make({sources:[f.dir('share'),async()=>{throw Error('away');}]}).check(),'no_source');assert.equal(f.live(),'spark');f.done();
+  assert.doesNotMatch(read(path.join(__dirname,'../integrations/pinespeak-live-link.cjs')),/sources:\[[^\]]*__dirname/);
+});
