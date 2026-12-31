@@ -511,6 +511,13 @@ def test_routes_scopes_pages_and_command_editing(config):
         assert "Kettle" not in {i["name"] for i in c.get(BASE + "/commands", headers=auth()).json()["items"]}
 
 
+def test_the_home_screen_icon_needs_no_sign_in_but_the_library_does(config):
+    with TestClient(create_app(config, start_worker=False, mount_mcp=False)) as c:
+        icon = c.get("/notebook/icon.png")
+        assert icon.status_code == 200 and icon.headers["content-type"] == "image/png" and icon.content[:4] == b"\x89PNG"
+        assert c.get(BASE + "/notebook/entries").status_code == 401 and c.get("/notebook/icon.png/x").status_code == 401
+
+
 def test_nabu_commands_are_not_typed_and_assistant_words_are_not_run_twice(config, monkeypatch):
     key = config.clients_file.parent / "box.key"
     key.write_text("box-key")
