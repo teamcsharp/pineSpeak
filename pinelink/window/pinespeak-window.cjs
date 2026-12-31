@@ -16,16 +16,21 @@ const STORE = path.join(HOME, 'widget.json');
 const PRESS = {click: 'Click', double: 'Double-click', triple: 'Triple-click', shift: 'Shift+Click', ctrl: 'Ctrl+Click', alt: 'Alt+Click'};
 const TASKS = [['capture', 'Repeat capture'], ['casual', 'Casual speak on or off'], ['notebook', 'Open PineNote'], ['document', 'Open the casual speak document'], ['new', 'Start a new document'],
   ['watch', 'Watch mode on or off'], ['dictation', 'Nabu dictation on or off'], ['sync', 'Fetch new recordings'], ['none', 'Nothing']];
+const WHEEL = {plain: 'Wheel', shift: 'Shift+Wheel', ctrl: 'Ctrl+Wheel', alt: 'Alt+Wheel'};
+// The lists of PineNote the wheel can go through.
+const LISTS = [['all', 'All requests'], ['board', 'PineShare'], ['ideas', 'Idea board'], ['projects', 'By project'], ['requests', 'General requests'], ['commands', 'Commands'], ['reminders', 'Reminders'], ['updated', 'Recently updated'], ['none', 'Nothing']];
+const listName = id => LISTS.find(x => x[0] === id)?.[1] || '';
 const SIZES = [[72, 'Small'], [104, 'Medium'], [144, 'Large'], [196, 'Extra large']];
 const LEAST = 40, MOST = 420;  // a corner can be dragged to any size between
 const NEW = {on: false, startup: true, size: 104, top: true, clock: true, x: null, y: null, seen: 0,
-  tasks: {click: {do: 'casual'}, double: {do: 'none'}, triple: {do: 'none'}, shift: {do: 'capture'}, ctrl: {do: 'document'}, alt: {do: 'new'}}};
+  tasks: {click: {do: 'casual'}, double: {do: 'none'}, triple: {do: 'none'}, shift: {do: 'capture'}, ctrl: {do: 'document'}, alt: {do: 'new'}}, wheel: {plain: 'all', shift: 'board', ctrl: 'ideas', alt: 'reminders'}};
 function read() {
   let kept = {};
   try { kept = JSON.parse(fs.readFileSync(STORE, 'utf8')) || {}; } catch {}
   if (kept.tasks?.shift?.do === 'notebook' && !kept.capture) kept.tasks = {...kept.tasks, shift: {do: 'capture'}};  // once: Repeat capture came with Shift+Click
   kept.capture = true;
   const s = {...NEW, ...kept, tasks: {...NEW.tasks, ...kept.tasks}};
+  s.wheel = Object.fromEntries(Object.entries(NEW.wheel).map(([k, d]) => [k, listName(kept.wheel?.[k]) ? kept.wheel[k] : d]));
   if (!Number.isFinite(s.size)) s.size = NEW.size;
   s.size = Math.round(Math.min(MOST, Math.max(LEAST, s.size)));
   return s;
@@ -38,8 +43,8 @@ function keep(change) {
 }
 const shown = () => ({on: !!widget, startup: state.startup});
 
-async function ask(route, body) {
-  const r = await fetch(API + route, {method: body ? 'POST' : 'GET', headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(12000)});
+async function ask(route, body, ms = 12000) {
+  const r = await fetch(API + route, {method: body ? 'POST' : 'GET', headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(ms)});
   const answer = await r.json().catch(() => null);
   if (!r.ok) throw Error(typeof answer?.detail === 'string' ? answer.detail : 'PineLink answered ' + r.status);
   return answer;
@@ -385,8 +390,8 @@ const taskName = t => t.do === 'command' ? t.text : TASKS.find(x => x[0] === t.d
 const STANDINS = [['off', 'Off'], ['radio', 'Pine Box DJ'], ['wah', 'Nanny'], ['brr', 'Brr brr brr'], ['robot', 'Broken robot'], ['melody', 'Gentle melody'], ['chorus', 'Ambient chorus'], ['tinkle', 'Tinkle'], ['chord', 'HiChord'], ['lofi', 'Lo-fi beat'], ['hiphop', 'Hip-hop beat'], ['dubstep', 'Dubstep beat'], ['violin', 'Somber violin'], ['songs', 'Parts of my songs'], ['file', 'A sound of mine'], ['silence', 'Silence']];
 // An entry of PineNote on the clipboard: its words, or its files.
 async function copyEntry(item) {
-  if (item.text?.trim()) clipboard.writeText(item.text);
-  else await ask('/local/copy', {id: item.id});
+  if (item.text?.trim() && !item.files) clipboard.writeText(item.text);
+  else await ask('/local/copy', {id: item.id, whole: true, text: item.text || ''}, 60000);
   widget?.webContents.send('fire', 'copy');
   note('Copied');
 }
@@ -440,7 +445,7 @@ function openPanel() {
 
 // ---- rolling the wheel over the widget: one entry of PineNote at a time beside it, with its clock, and a click copies it.
 // PineNote itself draws the entry (its address ends in #card), so it looks there as it does here.
-let card = null, cardReady = false, cardUp = false, cardAt = null, cardSize = null, cardWatch = null, cardSince = 0, cardHeld = 0, waiting = 0;
+let card = null, cardReady = false, cardUp = false, cardAt = null, cardSize = null, cardWatch = null, cardSince = 0, cardHeld = 0, waiting = 0, cardList = 'all';
 function makeCard() {
   if (card) return;
   const w = card = new BrowserWindow({...cardPlace([480, 300]).box, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true,
@@ -462,8 +467,11 @@ function cardPlace([w, h] = cardSize) {  // to the right of the box, or to the l
   const left = right + w > a.x + a.width && g.x - gap - w >= a.x;
   return {left, high: a.height - 12, box: {x: Math.round(left ? g.x - gap - w : Math.min(right, a.x + a.width - w)), y: Math.round(Math.max(a.y + 6, Math.min(g.y, a.y + a.height - 6 - h))), width: w, height: h}};
 }
-function turnCard(by) {
+function turnCard(by, key) {  // over the entry itself, without a key, the list that is shown goes on
   if (!widget || sizing || drag || panel?.isVisible()) return;
+  const list = key in WHEEL ? state.wheel[key] : cardList;
+  if (list === 'none') return;
+  if (list !== cardList) { cardList = list; cardAt = null; waiting = 0; }
   makeCard();
   if (!cardUp) {
     cardUp = true; setup(); let away = 0;
@@ -476,7 +484,7 @@ function turnCard(by) {
   }
   if (!cardReady) { waiting += by; note('Opening your entries'); return; }
   const {left, high} = cardPlace([480, 100]);
-  cardSend({by, clock: state.clock, left, high});
+  cardSend({by, view: cardList, clock: state.clock, left, high});
 }
 function hideCard() {
   clearInterval(cardWatch); cardWatch = null; waiting = 0;
@@ -487,15 +495,15 @@ function hideCard() {
   if (Date.now() - cardSince > 600000) { cardReady = false; cardSince = Date.now(); card.webContents.reload(); }  // PineNote may be newer by now
 }
 async function copyCard() {
-  if (!cardUp || !cardAt) return;
+  if (!cardUp || !cardAt?.id) return;
   const id = cardAt.id;
   await copyEntry(cardAt);
   cardSend({copied: id});
 }
-ipcMain.on('orb:turn', (e, by) => { if (from(e, hand) && Number.isInteger(by) && Math.abs(by) <= 5) turnCard(by); });
-ipcMain.on('card:turn', (e, by) => { if (from(e, card) && cardUp && Number.isInteger(by) && Math.abs(by) <= 5) turnCard(by); });
+ipcMain.on('orb:turn', (e, by, key) => { if (from(e, hand) && Number.isInteger(by) && Math.abs(by) <= 5) turnCard(by, String(key)); });
+ipcMain.on('card:turn', (e, by, key) => { if (from(e, card) && cardUp && Number.isInteger(by) && Math.abs(by) <= 5) turnCard(by, key === 'plain' ? '' : String(key)); });
 ipcMain.on('card:ready', e => { if (!from(e, card)) return; cardReady = true; if (cardUp) turnCard(waiting); waiting = 0; });
-ipcMain.on('card:now', (e, id, text) => { if (from(e, card)) cardAt = {id, text}; });
+ipcMain.on('card:now', (e, id, text, files) => { if (from(e, card)) cardAt = {id, text, files}; });
 ipcMain.on('card:copy', e => { if (from(e, card)) void copyCard().catch(x => note(x.message)); });
 // Words marked in the entry shown go to the clipboard at once, as they are written there.
 ipcMain.on('card:part', (e, text, html, n) => {
@@ -609,6 +617,7 @@ function optionsMenu(mutes, standing, nerves) {
     ...Object.entries(PRESS).map(([k, label]) => ({label: label + ':  ' + plain(taskName(state.tasks[k])), submenu: chooser(k)})),
     {type: 'separator'},
     {label: 'Size', submenu: [...SIZES.map(([n, label]) => ({label, type: 'radio', checked: n === state.size, click: () => resize(n)})), {type: 'separator'}, {label: 'Now ' + state.size + ' × ' + state.size + '. Drag a corner for any size', enabled: false}]},
+    ...Object.entries(WHEEL).map(([k, label]) => ({label: label + ':  ' + listName(state.wheel[k]), submenu: LISTS.map(([id, name]) => ({label: name, type: 'radio', checked: state.wheel[k] === id, click: () => keep({wheel: {...state.wheel, [k]: id}})}))})),
     {label: 'Rolling the wheel shows', submenu: [[true, 'The clock, the title and the text'], [false, 'Only the title and the text']].map(([on, label]) => ({label, type: 'radio', checked: state.clock === on, click: () => keep({clock: on})}))},
     {label: 'Always on top', type: 'checkbox', checked: state.top, click: m => { keep({top: m.checked}); widget?.setAlwaysOnTop(m.checked, 'floating'); hand?.setAlwaysOnTop(m.checked, 'floating'); }},
     {label: 'Show when Windows starts', type: 'checkbox', checked: state.startup, click: m => keep({startup: m.checked})},

@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+Hold Shift and turn the wheel over the widget to go through everything in PineShare, with its pictures. A click copies what is shown: the words, the files, or a picture that can be pasted anywhere. Ctrl goes through your ideas and Alt through your reminders. What the wheel does alone and with each key is chosen under Options in the widget's right-click menu.
+
 The anxiety sound works with Nabu as well: it starts two seconds into your silence and plays until the drumroll, as with the pendant. The widget and PineNote show Nabu's silence running out too.
 
 Several short breaths no longer end a dictation to Nabu. Its pauses used to be added up; now each one counts for itself, and only two and a half seconds of silence in one go end it.

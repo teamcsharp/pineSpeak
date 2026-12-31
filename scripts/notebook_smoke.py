@@ -3449,7 +3449,7 @@ def card(browser, port, shots, problems):
     page = browser.new_page(viewport={"width": 480, "height": 900})
     page.set_default_timeout(8000)
     page.on("pageerror", lambda e: problems.append(str(e)))
-    page.add_init_script("""window.told = []; window.pineCard = {on: f => { window.show = f; }, ready: () => told.push(['ready']), size: () => {}, now: () => {}, turn: by => told.push(['turn', by]), hold: on => told.push(['hold', on]),
+    page.add_init_script("""window.told = []; window.pineCard = {on: f => { window.show = f; }, ready: () => told.push(['ready']), size: () => {}, now: (id, text, files) => told.push(['now', id, text, files]), turn: (by, key) => told.push(['turn', by, key]), hold: on => told.push(['hold', on]),
         copy: () => told.push(['all']), part: (text, html, n) => { told.push(['part', text, html, n]); show({part: true}); }}""")
     page.goto(f"http://127.0.0.1:{port}/notebook")
     page.evaluate("""async key => { const r = await fetch('/api/v1/pinespeak/notebook/pages', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key}, body: JSON.stringify({title: 'Marked words',
@@ -3491,6 +3491,33 @@ def card(browser, port, shots, problems):
     until(lambda: page.evaluate("told.at(-1)[0]") == "all" and marked() == [], "a click still copies all of it")
     holds = page.evaluate("told.filter(x => x[0] === 'hold').map(x => x[1])")
     assert holds == [True, False] * 3, holds
+    # Shift and the wheel: PineShare, with the pictures themselves. Every list begins at its newest entry.
+    page.evaluate("""async key => { const c = document.createElement('canvas'); c.width = 300; c.height = 200; const g = c.getContext('2d'); g.fillStyle = '#c84'; g.fillRect(0, 0, 300, 200);
+        const send = async (name, body) => { const r = await fetch('/api/v1/pinespeak/notebook/board?name=' + name, {method: 'POST', headers: {'Content-Type': 'application/octet-stream', Authorization: 'Bearer ' + key}, body}); if (!r.ok) throw Error(await r.text()); };
+        await send('model.blend', new Blob(['abc'])); await send('orange.png', await new Promise(f => c.toBlob(f))); }""", "t" * 20)
+    show = lambda by, view: page.evaluate("([by, view]) => show({by, view, clock: false, left: false, high: 880})", [by, view])
+    shown = lambda: page.locator("#card").inner_text()
+    show(3, "board")
+    until(lambda: "PineShare: 1 of " in shown() and "orange" in shown(), lambda: shown())
+    until(lambda: page.evaluate("document.querySelector('#card .cfiles img')?.naturalWidth") == 300, "the picture itself")
+    now = page.evaluate("told.filter(x => x[0] === 'now').at(-1)")
+    assert now[3] is True, now
+    page.wait_for_timeout(300)
+    page.screenshot(path=shots[0].replace(".png", "-shared.png")) if shots else None
+    show(1, "board")
+    until(lambda: "PineShare: 2 of " in shown() and "model.blend" in page.locator("#card .cfile").inner_text(), lambda: shown())
+    show(1, "all")
+    until(lambda: "PineShare" not in shown().split("Click to copy")[-1] and "1 of " in shown(), lambda: shown())
+    assert page.evaluate("told.filter(x => x[0] === 'now').at(-1)")[3] is False
+    page.route("**/notebook/pages?*view=reminders*", lambda r: r.fulfill(json={"items": [], "total": 0}))
+    show(1, "reminders")
+    until(lambda: "Nothing in Reminders yet" in shown(), lambda: shown())
+    show(1, "all")
+    until(lambda: "1 of " in shown(), lambda: shown())
+    page.keyboard.down("Shift")
+    page.mouse.wheel(0, 100)
+    page.keyboard.up("Shift")
+    until(lambda: page.evaluate("told.at(-1)") == ["turn", 1, "shift"], "the key goes along")
     page.close()
 
 

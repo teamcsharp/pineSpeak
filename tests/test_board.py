@@ -94,7 +94,7 @@ def pinelink(app, tmp_path, monkeypatch):
     monkeypatch.setattr(link, "pinelink_data_dir", lambda: tmp_path / "pc")
     copied, shown = [], []
     service = types.SimpleNamespace(spark=spark, config={"backup_dir": str(tmp_path / "share/PineSpeak")}, copied=copied, shown=shown,
-                                    _files_to_clipboard=lambda paths: copied.append(paths) or True, _show_in_explorer=shown.append,
+                                    _files_to_clipboard=lambda paths, whole=False, text="": copied.append(paths) or True, _show_in_explorer=shown.append,
                                     _library_file=link.PineLinkService._library_file, _board_file=link.PineLinkService._board_file,
                                     _safe_part=link.PineLinkService._safe_part, _long=link.PineLinkService._long)
     for name in ("copy_board_files", "show_note_files", "_fetch_board_file"):
@@ -209,6 +209,30 @@ def test_windows_is_handed_every_file(monkeypatch):
     monkeypatch.setattr(link.subprocess, "run", stand_in)
     assert link.PineLinkService._files_to_clipboard(paths) and link.PineLinkService._files_to_clipboard(paths[1:])
     assert said == ["|".join(paths), paths[1]]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows clipboard")
+def test_a_whole_entry_has_a_form_for_every_program(monkeypatch, tmp_path):
+    """One picture is there as a file and as a picture, with the words of the entry. The clipboard itself is left alone."""
+    import struct
+    import zlib
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))  # noqa: E731
+    one, two = tmp_path / "one \u00e9'.png", tmp_path / "two.txt"
+    one.write_bytes(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"\0" + b"\x40\x80\xc0" * 3 + b"\0" + b"\x40\x80\xc0" * 3)) + part(b"IEND", b""))
+    two.write_text("two")
+    said, real, put = [], subprocess.run, "[System.Windows.Forms.Clipboard]::SetDataObject($put, $true, 10, 50)"
+    look = """$i=$put.GetImage(); $o=@{files=@($put.GetFileDropList()); text=$put.GetText(); png=$put.GetDataPresent('PNG'); wide=$(if($i){$i.Width}else{0})}
+[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $o -Compress))))"""
+
+    def stand_in(command, **more):
+        assert put in command[-1]
+        done = real([*command[:-1], command[-1].replace(put, look)], **more)
+        said.append(json.loads(base64.b64decode(done.stdout)))
+        return done
+    monkeypatch.setattr(link.subprocess, "run", stand_in)
+    assert link.PineLinkService._files_to_clipboard([str(one)], True, "Caf\u00e9 \"quoted\"") and link.PineLinkService._files_to_clipboard([str(one), str(two)], True)
+    assert said[0] == {"files": [str(one)], "text": "Caf\u00e9 \"quoted\"", "png": True, "wide": 3}
+    assert said[1] == {"files": [str(one), str(two)], "text": "", "png": False, "wide": 0}
 
 
 def test_a_folder_travels_whole(pinelink, config, tmp_path):

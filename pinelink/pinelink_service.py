@@ -2611,6 +2611,28 @@ def flash_screen(left: int, top: int, wide: int, high: int) -> None:
         u32.DestroyWindow(window)
 
 
+# The files of an entry, with its words, and a single picture as a picture as well.
+WHOLE_TO_CLIPBOARD = """$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$files = ConvertFrom-Json $env:PINELINK_FILES
+$all = New-Object System.Collections.Specialized.StringCollection
+foreach ($f in $files) { [void]$all.Add([string]$f) }
+$put = New-Object System.Windows.Forms.DataObject
+$put.SetFileDropList($all)
+if ($env:PINELINK_TEXT) { $put.SetText($env:PINELINK_TEXT) }
+if ($all.Count -eq 1 -and $all[0] -match '\\.(png|jpe?g|gif|bmp|tiff?)$') {
+  try {
+    $picture = [System.Drawing.Image]::FromFile($all[0])
+    $png = New-Object System.IO.MemoryStream
+    $picture.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+    $put.SetData('PNG', $false, $png)
+    $put.SetImage($picture)
+  } catch {}
+}
+[System.Windows.Forms.Clipboard]::SetDataObject($put, $true, 10, 50)
+"""
+
+
 def picture_to_clipboard(png: bytes) -> bool:
     w, u32, k32 = ctypes.wintypes, ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
     u32.OpenClipboard.argtypes = [w.HWND]
@@ -4241,8 +4263,11 @@ class PineLinkService:
         finally:
             partial.unlink(missing_ok=True)
 
-    def copy_board_files(self, page_id: Any, only: Any = None, some: Any = None) -> tuple[int, dict[str, Any]]:
-        """Put a page's files on this PC's clipboard, ready to paste into a folder or program."""
+    def copy_board_files(self, page_id: Any, only: Any = None, some: Any = None, whole: bool = False, text: Any = None) -> tuple[int, dict[str, Any]]:
+        """Put a page's files on this PC's clipboard, ready to paste into a folder or program.
+
+        A whole entry brings its words too, and a single picture also as a picture, so every program finds a form it takes.
+        """
         if not re.fullmatch(r"(?:recording|capture|note):[A-Za-z0-9_-]{1,80}", str(page_id or "")):
             return 422, {"detail": "Unknown page"}
         st, page = self.spark.get("/notebook/pages/" + urllib.parse.quote(page_id) + "/contents", timeout=20.0)
@@ -4276,18 +4301,20 @@ class PineLinkService:
                 got[str(file)] = None
         if not got:
             return 404, {"detail": "This page has no files"}
-        if not self._files_to_clipboard(list(got)):
+        if not self._files_to_clipboard(list(got), whole, text if isinstance(text, str) else ""):
             return 500, {"detail": "Windows did not accept the files. Try again."}
         return 200, {"copied": len(got)}
 
     @staticmethod
-    def _files_to_clipboard(paths: list[str]) -> bool:
+    def _files_to_clipboard(paths: list[str], whole: bool = False, text: str = "") -> bool:
         if os.name != "nt":
             return False
         script = "$ErrorActionPreference='Stop'; $files=ConvertFrom-Json $env:PINELINK_FILES; Set-Clipboard -LiteralPath $files"
+        if whole:
+            script = WHOLE_TO_CLIPBOARD
         try:
             return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Sta", "-Command", script], timeout=30, capture_output=True,
-                                  env={**os.environ, "PINELINK_FILES": json.dumps(paths)}, creationflags=0x08000000).returncode == 0
+                                  env={**os.environ, "PINELINK_FILES": json.dumps(paths), "PINELINK_TEXT": text.replace("\0", "")[:8000]}, creationflags=0x08000000).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
 
@@ -5240,7 +5267,7 @@ def make_handler(service: PineLinkService):
                     return
                 if sub == "/local/copy" and method == "POST":
                     asked = self._read_json()
-                    status, answer = service.copy_board_files(asked.get("id"), asked.get("file"), asked.get("files"))
+                    status, answer = service.copy_board_files(asked.get("id"), asked.get("file"), asked.get("files"), asked.get("whole") is True, asked.get("text"))
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
                 if (method == "POST" and sub == "/notebook/board") or (method == "GET" and re.fullmatch(r"/notebook/files/[0-9a-f]{32}", sub)):
