@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+Pendant firmware 1.0.9: a weak Bluetooth link no longer stops the recording. The pendant used to wait with its microphone until the link had room again, and what was said meanwhile was lost.
+
 The anxiety sound no longer plays twice for one recording. When the pendant's link dropped out for a second, the countdown started over, and a steady noise in the room passed for speech. Now the countdown goes on where it was, a steady noise does not break it off, and the music starts again only if you really spoke on.
 
 The drumroll begins just before your words come, while Spark is writing them down, and its last stroke falls as the text drops. Until now it began only when the text was already there.
