@@ -690,6 +690,32 @@ ipcMain.on('list:options', async (e, x, y) => {
   if (!panel || panel.isDestroyed()) { chosen = false; return; }
   Menu.buildFromTemplate(optionsMenu(mutes, standing)).popup({window: panel, x: Math.round(x), y: Math.round(y), callback: () => { chosen = false; if (panel && !panel.isDestroyed()) panel.hide(); }});
 });
+// Export: PineNote as a program for a Mac. Spark makes it, and it lands in Downloads.
+let exporting = false;
+async function exportApp(kind) {
+  if (exporting) return note('Already making one');
+  exporting = true;
+  try {
+    let now = await ask('/local/export', {kind}), said = '';
+    while (now.busy) { if (now.step !== said) note((said = now.step) + '...'); await new Promise(r => setTimeout(r, 800)); now = await ask('/local/export'); }
+    if (now.error) throw Error(now.error);
+    note('In your Downloads folder');
+  } finally { exporting = false; }
+}
+function exportMenu(address) {
+  const make = kind => () => void exportApp(kind).catch(e => note(e.message));
+  return [
+    {label: 'PineNote for a Mac on my PineNet...', click: make('net')},
+    {label: 'PineNote for somebody else, with a notebook of its own...', click: make('own')},
+    ...(address ? [{type: 'separator'}, {label: 'Copy the line that installs it on a Mac', click: () => { clipboard.writeText(`curl ${address}/install | bash`); note('Copied. Paste it into Terminal on the Mac'); }}] : [])];
+}
+ipcMain.on('list:exports', async (e, x, y) => {
+  if (!from(e, panel) || chosen || ![x, y].every(Number.isFinite)) return;
+  chosen = true;
+  const got = await soon('/notebook/apps');
+  if (!panel || panel.isDestroyed()) { chosen = false; return; }
+  Menu.buildFromTemplate(exportMenu(/^http:\/\/[\w.:-]+$/.test(got?.address || '') ? got.address.slice(7) : '')).popup({window: panel, x: Math.round(x), y: Math.round(y), callback: () => { chosen = false; if (panel && !panel.isDestroyed()) panel.hide(); }});
+});
 ipcMain.on('window:back', e => { e.returnValue = from(e, notebook) ? back : null; if (from(e, notebook)) back = null; });
 ipcMain.handle('window:restart', (e, kept) => {
   if (!from(e, notebook)) return false;

@@ -3229,8 +3229,22 @@ def other_devices(browser, playwright, app, port, shots, problems):
     pc.locator(".netqr svg").wait_for()
     assert share.open and pc.locator("#net").get_attribute("aria-pressed") == "true"
     code, at = pc.locator(".netcode").inner_text(), f"http://pine.local:{share.port_now}/"
+    pc.locator(".macs .macline").wait_for()
+    assert pc.locator(".macs code").inner_text().endswith("/install | bash -s " + code.replace(" ", ""))
+    app.state.reports.add("10.0.0.9", "mini", "run", False, "PROBLEM: It could not reach Spark")
+    pc.keyboard.press("Escape")
+    pc.click("#net")
+    until(lambda: "It could not reach Spark" in pc.locator(".macs .bad").inner_text(), "an install's problem is shown")
+    code = pc.locator(".netcode").inner_text()
     if shots:
         pc.screenshot(path=shots[0])
+    mac = browser.new_context(viewport={"width": 1100, "height": 800}, user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15").new_page()
+    mac.goto(at)
+    mac.locator("#connectMac code").wait_for()
+    assert mac.locator("#connectMac code").inner_text() == "curl " + at[7:-1] + "/install | bash"
+    if shots:
+        mac.screenshot(path=shots[0].replace(".png", "-mac.png"))
+    mac.context.close()
     for name, device in (("iPad", "iPad Pro 11"), ("iPhone", "iPhone 13")):
         how = {k: v for k, v in playwright.devices[device].items() if k != "default_browser_type"}
         context = browser.new_context(**how)

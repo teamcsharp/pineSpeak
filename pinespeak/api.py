@@ -28,7 +28,7 @@ from .nabu_dictation import ExternalDictationRouter
 from .extraction import LatestExtraction, ExtractionError
 from .integration import dictation_contract
 from .auth import AuthMiddleware
-from . import notebook
+from . import apps, notebook
 from .casual import Casual
 from .pendant_buttons import PendantButtons
 from .firmware import FirmwareLog
@@ -331,6 +331,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
                      lambda req:ink.read(config.ollama_url,config.title_model,req),plans,
                      (config.pinecam_url,config.pinecam_status_dir),rewriter,parts=worker.parts,
                      firmware=FirmwareLog(store,config.data_dir/"firmware",config.clip_url),share=share,ownwords=ownwords)
+    apps.install(app,BASE,read,write,config.data_dir/"apps",address_of(config.public_url))
     listen()
     store.clean_deleted(config.data_dir,config.recordings_dir)
 

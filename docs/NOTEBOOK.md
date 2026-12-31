@@ -80,7 +80,7 @@ A tag with an icon becomes a product: anything said that contains its name is ma
 - **The desktop widget** is the pine tree in a box, with particles round it that show what is being heard: green while listening, drawing together while a pause runs out, amber while transcribing, blue while casual speak is on. Click, double-click, triple-click, Shift+Click, Ctrl+Click and Alt+Click each do a task you choose under **Options** in its right-click menu (casual speak, Notebook, document, watch mode, Nabu dictation, new recordings, or a voice command). Drag any edge or corner to resize it, and the middle to move it. Near the size of another small widget on the desktop it takes exactly that size. The particles pulse as the button goes down, and a click acts at once. What was clicked and what came of it is noted on this PC in `%LOCALAPPDATA%\PineLink\widget-clicks.log`. When a double-click has a task too, Windows' own double-click speed decides what counts as one, and what the first click switched is switched back. Drag it anywhere. It never takes the keyboard away from the program you are in. A single click acts at once, unless a double or triple click has a task too: then it waits a third of a second.
 - **The icons above the list** have two tabs. **Products** holds the products. **All** holds everything entries are tagged with, the most used first: the programs the words went into, the devices they were said to, the computers, products and projects. Rest the mouse on an icon for its name and number of entries, and click it to list only those. The tab you used last is kept.
 - **Rest the mouse on the widget** to make this computer the one the pendant and Nabu type into. The particles gather round the mouse and churn while the pendant is looked for; when it answers, a ring runs out from the mouse, the border turns bright green and the line below says **Pendant and Nabu ready**. If something is missing, the line says what. On Spark a check every half minute (`pinespeak-pendant-link.timer`) frees the pendant from a Bluetooth link that BlueZ still shows although the radio has none; the pairing stays.
-- **Turn the wheel over the widget** to go through everything you said, newest first: beside the widget the entry appears with its clock, title and text. Click the widget, or the entry, to copy its text; the pine tree spins, a shockwave runs out and the entry says **Copied**. Move the mouse away and it closes, and a click does again what it always did. **Options** > **Rolling the wheel shows** leaves the clock out.
+- **Turn the wheel over the widget** to go through everything you said, newest first: beside the widget the entry appears with its clock, title and text. Click the widget, or the entry, to copy its text; the pine tree spins, a shockwave runs out and the entry says **Copied**. Drag over words in the entry to copy just those: they are on the clipboard as soon as you let go, with their formatting, and Shift adds further pieces. Move the mouse away and it closes, and a click does again what it always did. **Options** > **Rolling the wheel shows** leaves the clock out.
 - **Right-click the widget** for the entries of PineNote, newest first and seven at a time: turn the wheel for older ones, down to the very first. The icons at the top show only one kind of entry: a category, a program, a product or a project. Rest the mouse on an icon for its name, turn the wheel over them for more icons, and click the chosen one again to see everything. Rest the mouse on one and all of its words run by, behind the icons of the program and project they went to; a product named in them has its icon in front of it. A click copies the entry: its words, or its files. The arrow keys, Enter and Esc work too. **Options** holds everything about the widget itself.
 - **Drop anything on the widget** to put it in PineShare: files, folders, links, marked text, pictures and films, from any program. It glows while something is held over it. When you let go, it takes that in: the particles burst outwards in a shockwave and gather round the tree again. Meanwhile a window by the clock shows how far it is.
 - **Ctrl+V over the widget** puts whatever is on the clipboard in PineShare: copied files and folders, text, links and pictures. Point at the widget and press it; nothing is pasted into the window you work in. While you dictate, and for five seconds after, the key belongs to your windows as always, because your words are typed with it. **Paste into PineShare** in the widget's options does the same at any time.
@@ -225,6 +225,32 @@ Press the computer symbol in the middle of PineNote's title bar. It switches Pin
 - **Switch off** closes the address for everyone. The devices are remembered for next time.
 
 `pine.note` works on a device that asks Spark for names, because `.note` is not an ending the internet knows. On an iPhone or iPad: Settings, Wi-Fi, the i beside your network, Configure DNS, Manual, and only Spark's address. Type it as `http://pine.note` the first time. That device then needs Spark to be running to find anything on that Wi-Fi.
+
+## On a Mac
+
+**Install it.** On the Mac, open Terminal, paste this line and press Return:
+
+```
+curl 10.89.1.246/install | bash
+```
+
+The computer symbol in PineNote shows the same line with the current code in it, which lets the Mac in without typing the code. PineNote is put in Applications, starts by itself whenever someone logs in, and is started again if it ends unexpectedly. It needs a Mac with Apple silicon.
+
+The Mac asks for two permissions. **Local Network** lets PineNote reach Spark. **Accessibility** lets it type into other programs; until then your words are put on the clipboard and Command V types them. After an update the Mac may ask for Accessibility again.
+
+**What it does.** PineNote opens as a program of its own, and the pine tree stands on the desktop. Point at the pine tree, and the pendant and Nabu type into this Mac. A click switches casual speak, a double click opens PineNote, and files or text dropped on it go to PineShare. The pine tree in the menu bar has the same and **Look for an update**.
+
+**When something goes wrong,** the installer and the program tell Spark what happened. It is listed under the computer symbol, below **PineNote on a Mac**, and kept in `data/apps/installs.json` on Spark. The reports hold the steps and the error, not what you say or write.
+
+**Take it off again:** `curl 10.89.1.246/install | bash -s remove`
+
+**Export.** Right-click the widget on Windows and choose **Export**. The program lands in Downloads:
+
+- **PineNote for a Mac on my PineNet** is the same program as a file.
+- **PineNote for somebody else, with a notebook of its own** needs no Spark. It keeps its notebook on that Mac and holds nothing of yours. It has no dictation and no AI rewriting, because those run on Spark. A Mac blocks a program from the internet the first time: open it once, then allow it under System Settings, Privacy & Security.
+- **Copy the line that installs it on a Mac.**
+
+## On a phone and a tablet
 
 **On a phone** the list or a page fills the screen. At the bottom are All, Ideas, Reminders, Projects and More; More has the other views, the days and PineShare. Above a page are "All entries" (back to the list; the phone's own back works too), Undo, Write It Again, Share and Tools. Tools opens the tabs of the computer's window, from File to Pendant. **On a tablet** the list and the page stand side by side, and tapping a tab opens its ribbon. On both, a bar appears while you write: to do, bold, italic, underline, lists, indents, picture, correct a word, undo and Done.
 

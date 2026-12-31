@@ -10,7 +10,7 @@ else if (location.protocol === 'data:') contextBridge.exposeInMainWorld('area', 
 // The list of the last entries, on a right-click.
 else if (location.pathname.endsWith('/pinespeak-menu.html')) contextBridge.exposeInMainWorld('list', {
   on: (what, told) => { if (['list', 'open'].includes(what)) ipcRenderer.on(what, (e, data) => told(data)); },
-  size: (w, h) => ipcRenderer.send('list:size', w, h), copy: id => ipcRenderer.send('list:copy', String(id)), more: (by, offset) => ipcRenderer.invoke('list:more', by, offset), options: (x, y) => ipcRenderer.send('list:options', x, y),
+  size: (w, h) => ipcRenderer.send('list:size', w, h), copy: id => ipcRenderer.send('list:copy', String(id)), more: (by, offset) => ipcRenderer.invoke('list:more', by, offset), options: (x, y) => ipcRenderer.send('list:options', x, y), exports: (x, y) => ipcRenderer.send('list:exports', x, y),
   close: () => ipcRenderer.send('list:close'), rebuild: () => ipcRenderer.send('list:rebuild')
 });
 // PineNote itself, showing one entry beside the widget as the wheel is turned.

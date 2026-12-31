@@ -2,6 +2,10 @@
 
 ## December 30, 2026
 
+PineNote is a program for the Mac. Paste one line into Terminal on the Mac, and it is installed, let in and started, now and at every login. The pendant and Nabu then type into the Mac you point at the pine tree on. If an installation goes wrong, Spark is told what happened, and the computer symbol in PineNote lists it.
+
+Right-click the widget for **Export**: PineNote for a Mac on your PineNet, or for somebody else with a notebook of their own.
+
 In the entry that shows beside the widget, drag over words to copy just those. They are on the clipboard as soon as you let go, with their bold, lists and numbers, and the letters shake. Hold Shift to add further pieces. A click still copies all of it.
 
 PineNote is laid out like an app on phones and tablets. On a phone, the list or a page fills the screen, with All, Ideas, Reminders, Projects and More at the bottom, and Undo, Write It Again, Share and Tools above a page. Menus and windows come up from the bottom, titles wrap, and a bar for formatting appears while you write. On a tablet the list and the page stay side by side, with larger buttons, and the ribbon opens when you tap a tab. Holding text brings up the device's own selection. PineNote can go on the home screen with its own icon.

@@ -2589,6 +2589,57 @@ def write_extension(folder: Path) -> None:
             (folder / name).write_text(text, encoding="utf-8")
 
 
+class AppFetcher:
+    """PineNote for a Mac: Spark makes it, this computer fetches it into Downloads and shows where it is."""
+    NAMES = {"net": "PineNote for Mac.zip", "own": "PineNote for Mac, own notebook.zip"}
+
+    def __init__(self, spark: Any, show: Any, folder: Path | None = None):
+        self.spark, self.show, self.folder = spark, show, folder or Path.home() / "Downloads"
+        self.lock, self.now = threading.Lock(), {"busy": False, "step": "", "error": "", "file": ""}
+
+    def start(self, kind: str) -> dict[str, Any]:
+        if kind not in self.NAMES:
+            raise ValueError("There is no such program")
+        with self.lock:
+            if not self.now["busy"]:
+                self.now = {"busy": True, "step": "Asking Spark", "error": "", "file": ""}
+                threading.Thread(target=self._run, args=(kind,), name="pinelink-export", daemon=True).start()
+            return dict(self.now)
+
+    def _run(self, kind: str) -> None:
+        now, draft = self.now, None
+        try:
+            for turn in range(300):
+                status, got = self.spark.post(f"/notebook/apps/{kind}", {}) if turn == 0 else self.spark.get("/notebook/apps")
+                if status != 200:
+                    raise OSError("Spark has not updated to this yet. Press F5 first" if status in (404, 405) else str(got.get("detail") or f"Spark answered {status}"))
+                got = got if turn == 0 else got["kinds"][kind]
+                if got["ready"]:
+                    break
+                if got["error"] and not got["busy"]:
+                    raise OSError(got["error"])
+                now["step"] = got["step"] or "Spark is making it"
+                time.sleep(1)
+            else:
+                raise OSError("Spark needed too long")
+            now["step"] = "Fetching it"
+            self.folder.mkdir(parents=True, exist_ok=True)
+            whole = self.folder / self.NAMES[kind]
+            draft = whole.with_name(whole.name + ".part")
+            status = self.spark.download(f"/notebook/apps/{kind}", draft)
+            if status != 200 or draft.stat().st_size != got["size"]:
+                raise OSError("It did not arrive whole. Try again")
+            draft.replace(whole)
+            now["file"] = str(whole)
+            self.show(whole)
+        except Exception as exc:
+            now["error"] = str(exc) or type(exc).__name__
+        finally:
+            if draft is not None:
+                draft.unlink(missing_ok=True)
+            now["busy"] = False
+
+
 class BoardSender:
     """Puts what was right-clicked in PineShare and tells the tray how it is going."""
 
@@ -2829,6 +2880,7 @@ class PineLinkService:
         # Optional Direct Local PC Bluetooth LE bridge
         self.local_ble = self._init_local_ble()
         self.library_backup = self._init_library_backup()
+        self.exports = AppFetcher(self.spark, self._show_in_explorer)
         self.sender = BoardSender(self.spark, self.events.publish, lambda: self.library_backup and self.library_backup.wake.set())
         try:
             write_extension(pinelink_data_dir() / "send-to-pine")
@@ -4587,6 +4639,13 @@ def make_handler(service: PineLinkService):
                     except OSError:
                         raw = b"{}"
                     self._send_raw(200, raw)
+                    return
+                if sub == "/local/export":  # PineNote for a Mac, from the widget's menu
+                    try:
+                        status, answer = 200, service.exports.start(str(self._read_json().get("kind"))) if method == "POST" else dict(service.exports.now)
+                    except ValueError as exc:
+                        status, answer = 422, {"detail": str(exc)}
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
                 if sub == "/local/share-copied" and method == "POST":  # Ctrl+V over the widget
                     try:
