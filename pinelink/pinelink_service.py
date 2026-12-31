@@ -2149,6 +2149,39 @@ def picture_to_clipboard(png: bytes) -> bool:
         u32.CloseClipboard()
 
 
+def names_in(drop: Any) -> list[str]:
+    """The paths in what Windows keeps for copied or dragged files."""
+    w, shell = ctypes.wintypes, ctypes.WinDLL("shell32")
+    shell.DragQueryFileW.argtypes, shell.DragQueryFileW.restype = [w.HANDLE, w.UINT, w.LPWSTR, w.UINT], w.UINT
+    found = []
+    for n in range(shell.DragQueryFileW(drop, 0xFFFFFFFF, None, 0) if drop else 0):
+        text = ctypes.create_unicode_buffer(shell.DragQueryFileW(drop, n, None, 0) + 1)
+        shell.DragQueryFileW(drop, n, text, len(text))
+        found.append(text.value)
+    return [p for p in found if p]
+
+
+def copied_files() -> list[str]:
+    """The files and folders somebody copied, for example in Explorer. Empty when something else is on the clipboard."""
+    if os.name != "nt":
+        return []
+    w, u32 = ctypes.wintypes, ctypes.WinDLL("user32")
+    u32.OpenClipboard.argtypes = [w.HWND]
+    u32.GetClipboardData.argtypes, u32.GetClipboardData.restype = [w.UINT], w.HANDLE
+    if not u32.IsClipboardFormatAvailable(15):
+        return []
+    for _ in range(15):
+        if u32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        raise OSError("the clipboard is in use")
+    try:
+        return names_in(u32.GetClipboardData(15))
+    finally:
+        u32.CloseClipboard()
+
+
 def press_paste(window: int) -> bool:
     """Ctrl+V once, and only into the window the words went into, with no key held down."""
     u32 = ctypes.WinDLL("user32")
@@ -3260,6 +3293,13 @@ class PineLinkService:
                 if status == 200 and len(data) < 600_000 and can_write(data):
                     self._next_font = {"family": str(family["family"]), "data": base64.b64encode(data).decode("ascii")}
                     return
+
+    def share_copied(self) -> dict[str, str]:
+        """Copied files go into PineShare from here. For anything else the name is empty."""
+        paths = copied_files()
+        if paths:
+            self.sender.paths(paths[:1000])
+        return {"name": "" if not paths else Path(paths[0]).name or paths[0] if len(paths) == 1 else f"{len(paths)} items"}
 
     def voice_request(self, sub: str, method: str, query: str, body: dict[str, Any]) -> tuple[int, Any]:
         s = self.stand_in
@@ -4547,6 +4587,13 @@ def make_handler(service: PineLinkService):
                     except OSError:
                         raw = b"{}"
                     self._send_raw(200, raw)
+                    return
+                if sub == "/local/share-copied" and method == "POST":  # Ctrl+V over the widget
+                    try:
+                        status, answer = 200, service.share_copied()
+                    except OSError as exc:
+                        status, answer = 503, {"detail": f"Try again: {exc}"}
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
                 if sub == "/local/copy" and method == "POST":
                     asked = self._read_json()

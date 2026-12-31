@@ -156,11 +156,20 @@ let fetched = 0, keyed = false, onIt = null;
 function listen(on) {
   if (on === keyed) return;
   keyed = on ? globalShortcut.register('F5', () => void rebuildAll()) : (globalShortcut.unregister('F5'), false);
-  clearInterval(onIt); onIt = null;
+  clearInterval(onIt); onIt = null; pasteKey();
   if (keyed) onIt = setInterval(() => {  // should the mouse have left unseen
     const p = screen.getCursorScreenPoint(), b = hand && !hand.isDestroyed() ? hand.getBounds() : null;
     if (!b || p.x < b.x || p.y < b.y || p.x > b.x + b.width || p.y > b.y + b.height) over(false);
   }, 1000);
+}
+// Ctrl+V over the widget shares what is on the clipboard. Dictated words are typed with that same key, so it is left
+// alone while something is recorded and until the words have surely arrived.
+let pastes = false, spokeAt = 0, sharedAt = 0;
+function pasteKey() {
+  if (speaking() || now.doing?.pendant?.step && now.doing.pendant.age < 5 || now.doing?.nabu?.step && now.doing.nabu.age < 5) spokeAt = Date.now();
+  const on = keyed && Date.now() - spokeAt > 5000;
+  if (on === pastes) return;
+  pastes = on ? globalShortcut.register('CommandOrControl+V', () => { if (Date.now() - sharedAt > 900) void shareClipboard(); sharedAt = Date.now(); }) : (globalShortcut.unregister('CommandOrControl+V'), false);  // held down, it is still one paste
 }
 const look = l => { if (widget && !widget.isDestroyed()) widget.webContents.send('look', l); };
 // The mouse on the widget makes this computer the one the pendant and Nabu type into, and looks for them until they answer.
@@ -176,7 +185,7 @@ async function reach() {
     if (link !== was) { was = link; look({link}); if (ready) widget.webContents.send('fire', 'link'); }
     const text = ready ? got.nabu?.ready ? 'Pendant and Nabu ready' : got.nabu?.reason === 'mode' ? 'Pendant ready, Nabu dictation is off' : 'Pendant ready, Nabu is not'
       : !got ? late ? 'Spark is not answering' : 'Connecting' : !pendant ? late ? 'Pendant not found: is it on and nearby?' : 'Looking for the pendant' : late ? 'The pendant is there, but its button is not linked' : 'Linking the pendant';
-    if (text !== said) { said = text; note(text); }
+    if (text !== said && Date.now() - sharedAt > 3500) { said = text; note(text); }
     await new Promise(r => setTimeout(r, ready ? 5000 : pendant ? 500 : 1500));
   }
 }
@@ -198,7 +207,7 @@ async function watch() {
   if (Date.now() - lockAt > 4000) { lockAt = Date.now(); void ask('/local/mute').then(lockFrom).catch(() => {}); }
   try { const got = await ask('/notebook/casual'); now = wanted === null ? got : {...got, on: wanted, devices: now.devices}; reached = true; missed = 0; } catch { reached = ++missed < 3; }  // one late answer is not worth a message
   if (!widget) return;
-  tell(); void lookForUpdate(); countPresses();
+  tell(); void lookForUpdate(); countPresses(); pasteKey();
   if (queued && reached && !speaking()) { queued = false; void rebuildAll(); }
   const busy = ['listening', 'pause', 'transcribing'].includes(now.doing?.pendant?.step) || ['listening', 'transcribing'].includes(now.doing?.nabu?.step) && now.doing.nabu.age < 75;
   timer = setTimeout(watch, !reached ? 5000 : busy ? 200 : 600);
@@ -554,6 +563,7 @@ function optionsMenu(mutes, standing) {
     ...(typeof now.split === 'boolean' ? [{type: 'separator'}, {label: "The pendant's button, pressed while I speak, starts a new request", type: 'checkbox', checked: now.split, click: m => void ask('/notebook/casual', {do: m.checked ? 'split' : 'whole'}).then(g => { now = {...now, split: g.split}; note(g.split ? 'Press the pendant while you speak: a new request' : 'Each recording is one request'); }).catch(e => note(e.message))}] : []),
     {type: 'separator'},
     {...go('Open the document' + (now.words ? ' (' + now.words.toLocaleString('en-US') + (now.words === 1 ? ' word)' : ' words)') : ''), {do: 'document'}), enabled: !!now.page}, go('Start a new document', {do: 'new'}), go('Open PineNote', {do: 'notebook'}),
+    {label: 'Paste into PineShare', accelerator: 'Ctrl+V', registerAccelerator: false, click: () => void shareClipboard()},
     {type: 'separator'},
     ...Object.entries(PRESS).map(([k, label]) => ({label: label + ':  ' + plain(taskName(state.tasks[k])), submenu: chooser(k)})),
     {type: 'separator'},
@@ -701,6 +711,24 @@ ipcMain.handle('orb:drop', async (e, got) => {
     if (!many) await share('/send', JSON.stringify(text(got.link) ? {url: got.link, title: text(got.title)} : {text: got.text}), 'application/json');
   } catch (x) { note(/fetch failed/.test(x.message) ? 'PineLink is not answering' : x.message); }
 });
+// Whatever is on the clipboard: files as they are, words, or a picture.
+async function shareClipboard() {
+  try {
+    const copied = await ask('/local/share-copied', {});
+    if (copied.name) { widget?.webContents.send('fire', 'drop'); return note('To PineShare: ' + copied.name); }
+    const html = clipboard.readHTML(), picture = clipboard.readImage(), link = /<img[^>]+src="(https?:[^"]+)"/i.exec(html)?.[1]?.replace(/&amp;/g, '&') || '';
+    let text = clipboard.readText();
+    if (!text.trim() && picture.isEmpty()) text = html.replace(/<(style|script)[\s\S]*?<\/\1>/gi, '').replace(/<br[^>]*>|<\/(p|div|li|tr|h\d)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    const file = (name, data, from) => share('/send/file?' + new URLSearchParams({name, ...(from ? {from} : {})}), data, 'application/octet-stream');
+    const at = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '.');
+    const drawn = !picture.isEmpty() && (!text.trim() || /^https?:\/\/\S+$/.test(text.trim())), long = text.length > 1500000;
+    if (!drawn && !text.trim()) throw Error(clipboard.availableFormats().length ? 'What is on the clipboard cannot be shared' : 'There is nothing on the clipboard');
+    widget?.webContents.send('fire', 'drop'); note('To PineShare: ' + (drawn ? 'the picture' : /^https?:\/\/\S+$/.test(text.trim()) ? 'the link' : 'the text'));
+    if (drawn) await file('Picture ' + at + '.png', picture.toPNG(), link || text.trim());
+    else if (long) await file('Text ' + at + '.txt', Buffer.from(text, 'utf8'));
+    else await share('/send', JSON.stringify({text}), 'application/json');
+  } catch (x) { note(/fetch failed/.test(x.message) ? 'PineLink is not answering' : x.message); }
+}
 let drag = null;
 const follow = (each, done) => {  // the cursor, until the button is let go
   const began = Date.now(); clearInterval(drag);
