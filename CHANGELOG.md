@@ -2,6 +2,8 @@
 
 ## December 30, 2026
 
+Mark some text, hold Ctrl and turn the wheel: it gets a pixel larger or smaller with each notch, keeping the differences between headings and text.
+
 Point at the widget and press Ctrl+V: whatever is on the clipboard goes into PineShare, whether files, folders, text, a link or a picture. The particles take it in as they do with something dropped.
 
 A chat in the list shows the icon of its program and the person's profile picture, without the name. The picture is found although Discord calls it after the account and not after the name shown, it comes without the dot of the status, and an open chat is enough: nothing has to be said there first.

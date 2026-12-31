@@ -1070,7 +1070,22 @@ const edited=box=>box.dispatchEvent(new Event('input'));
 function setSize(px){bigSize=px;const box=format('fontSize','7');if(box){fixSize(box);edited(box);}}
 function fixSize(box){for(const n of box.querySelectorAll('span'))if(/xxx-large/.test(n.style.fontSize))n.style.fontSize=bigSize+'px';}
 function reflect(){for(const b of $('ribbon').querySelectorAll('[data-cmd]'))if(PLAIN.includes(b.dataset.cmd))b.setAttribute('aria-pressed',String(document.queryCommandState(b.dataset.cmd)));
- const n=range?.startContainer,e=n&&(n.nodeType===1?n:n.parentElement);if(!e?.isConnected||!$('size'))return;const c=getComputedStyle(e);$('size').value=String(Math.round(parseFloat(c.fontSize)));showFont(firstFamily(c.fontFamily));if($('size').selectedIndex<0)$('size').value='';}
+ const n=range?.startContainer,e=n&&(n.nodeType===1?n:n.parentElement);if(!e?.isConnected||!$('size'))return;const c=getComputedStyle(e);$('size').value=String(Math.round(parseFloat(c.fontSize)));showFont(firstFamily(c.fontFamily));if($('size').selectedIndex<0)oddSize(Math.round(parseFloat(c.fontSize)));}
+// A size that is not in the list is shown in its place there, for as long as the text has it.
+function oddSize(px){const box=$('size');box.querySelector('.odd')?.remove();if(!Number.isFinite(px))return;const n=el('option',{className:'odd'},String(px));box.insertBefore(n,[...box.options].find(o=>+o.value>px)||null);box.value=String(px);}
+// Ctrl and the wheel over marked text: every size in it goes up or down by a pixel. Paragraphs and points marked as a
+// whole change themselves, so that their lines and their numbers or dots change with the words.
+function sizeBy(by){const sel=liveText();if(!sel)return;const r=sel.getRangeAt(0),root=r.commonAncestorContainer,walk=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),px=n=>Math.round(parseFloat(getComputedStyle(n).fontSize)),to=n=>Math.max(6,Math.min(200,px(n)+by)),all=[];
+ for(let n=root.nodeType===3?root:walk.nextNode();n;n=root.nodeType===3?null:walk.nextNode()){if(!n.data.trim()||!bodyOf(n)?.isContentEditable||!r.intersectsNode(n))continue;const a=n===r.startContainer?r.startOffset:0,b=n===r.endContainer?r.endOffset:n.length;if(a<b)all.push({n,a,b,want:to(n.parentElement)});}
+ if(!all.length)return;const whole=new Set(all.filter(t=>!t.n.data.slice(0,t.a).trim()&&!t.n.data.slice(t.b).trim()).map(t=>t.n)),blocks=new Map();
+ for(const t of all)for(let b=t.n.parentElement.closest('p,li,h1,h2,h3,h4,h5,h6,div,blockquote,pre,td,th,.body');b&&!b.classList.contains('body')&&!blocks.has(b);b=b.parentElement.closest('p,li,h1,h2,h3,h4,h5,h6,div,blockquote,pre,td,th,.body')){const w=document.createTreeWalker(b,NodeFilter.SHOW_TEXT);let full=true;for(let n=w.nextNode();n&&full;n=w.nextNode())full=!n.data.trim()||whole.has(n);blocks.set(b,full?to(b):0);}
+ for(const [b,size] of blocks)if(size)b.style.fontSize=size+'px';
+ for(const t of all){let n=t.n;const up=n.parentElement;if(px(up)===t.want)continue;
+  if(whole.has(n)&&up.tagName==='SPAN'&&up.childNodes.length===1){up.style.fontSize=t.want+'px';continue;}
+  if(t.b<n.length)n.splitText(t.b);if(t.a){n=n.splitText(t.a);t.n=n;t.b-=t.a;t.a=0;}const s=el('span');s.style.fontSize=t.want+'px';n.replaceWith(s);s.append(n);}
+ const first=all[0],last=all.at(-1),now=document.createRange();now.setStart(first.n,first.a);now.setEnd(last.n,Math.min(last.b,last.n.length));sel.removeAllRanges();sel.addRange(now);range=now.cloneRange();
+ for(const b of new Set(all.map(t=>bodyOf(t.n))))edited(b);reflect();const sizes=new Set(all.map(t=>t.want));say(sizes.size===1?[...sizes][0]+' px':Math.min(...sizes)+' to '+Math.max(...sizes)+' px');}
+{let rolled=0;$('page').addEventListener('wheel',e=>{if(!(e.ctrlKey||e.metaKey)||!liveText())return;e.preventDefault();e.stopPropagation();const d=e.deltaY*(e.deltaMode?34:1);rolled=Math.sign(rolled)===Math.sign(d)?rolled+d:d;if(Math.abs(rolled)<50)return;const by=-Math.sign(rolled)*Math.max(1,Math.round(Math.abs(rolled)/120));rolled=0;sizeBy(by);},{passive:false,capture:true});}
 async function insertHtml(html){if(!$('doc').querySelector('.body'))await openNew('<p>New page</p>','Untitled page');const box=caret(true);document.execCommand('insertHTML',false,html);edited(box);}
 const liveText=()=>{const s=getSelection();return s.rangeCount&&!s.isCollapsed&&bodyOf(s.anchorNode)?s:null;};
 const cutCopy=cut=>async()=>{if(liveText()){document.execCommand(cut?'cut':'copy');return;}await hold(cut);};

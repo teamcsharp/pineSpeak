@@ -3569,6 +3569,22 @@ def main():
             page.keyboard.press("Control+A")
             page.click("#ribbon .gallery .h1")
             page.select_option("#size", "28")
+            # Ctrl and the wheel over marked text: a pixel for each notch, also for a part of it, and all of it is one step to undo.
+            px = lambda q: page.locator("#doc .body " + q).first.evaluate("n => getComputedStyle(n).fontSize")
+            spot = body.bounding_box()
+            page.mouse.move(spot["x"] + 30, spot["y"] + 15)
+            page.keyboard.down("Control")
+            for step in (100, 100, 100, -100):
+                page.mouse.wheel(0, step)
+            page.keyboard.up("Control")
+            until(lambda: page.locator("#size").input_value() == "26", "two pixels smaller")
+            assert page.evaluate("getSelection().toString()").strip() == "Faster menus" and body.locator("h1").evaluate("n => n.scrollHeight") < 60
+            page.evaluate("() => { const h = document.querySelector('#doc .body'); h.innerHTML = '<p>one <b>two</b> three</p><ol><li>first<ul><li>inner</li></ul></li><li><span style=\"font-size:20px\">big</span></li></ol><p>rest</p>'; const s = getSelection(), r = document.createRange(), p = h.querySelector('p'); r.setStart(p.firstChild, 1); r.setEnd(p.querySelector('b').firstChild, 3); s.removeAllRanges(); s.addRange(r); window.was0 = parseFloat(getComputedStyle(p).fontSize); sizeBy(1); sizeBy(1); }")
+            assert page.evaluate("getSelection().toString()") == "ne two" and page.evaluate("document.querySelectorAll('#doc .body p span').length") == 2
+            assert page.evaluate("[...document.querySelectorAll('#doc .body p span')].every(n => parseFloat(getComputedStyle(n).fontSize) === Math.round(window.was0) + 2) && parseFloat(getComputedStyle(document.querySelector('#doc .body p')).fontSize) === window.was0")
+            page.evaluate("() => { const h = document.querySelector('#doc .body'), s = getSelection(), r = document.createRange(); r.setStart(h.querySelector('li').firstChild, 0); r.setEnd(h.querySelector('li span').firstChild, 3); s.removeAllRanges(); s.addRange(r); sizeBy(-1); sizeBy(-1); }")
+            assert page.evaluate("[...document.querySelectorAll('#doc .body li')].map(n => Math.round(window.was0) - parseFloat(getComputedStyle(n).fontSize))") == [2, 2, 2] and px("li span") == "18px" and px("p:last-child") == px("p:first-child")
+            page.evaluate("() => { const h = document.querySelector('#doc .body'); h.innerHTML = '<h1><span style=\"font-size:28px\">Faster menus</span></h1>'; const s = getSelection(); s.selectAllChildren(h); edited(h); }")
             page.click("[data-cmd=italic]")
             until(lambda: "Saved" in page.locator("#saved").inner_text(), "Saved")
             saved = store.get_history("capture:c1")
