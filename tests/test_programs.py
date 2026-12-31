@@ -61,7 +61,7 @@ def test_a_program_of_a_computer_is_in_the_directory_and_can_be_run(pc, pinelink
     spark = pinelink.spark
     desk = pc.go(pc())
     tools = until(lambda: directory(spark)["tools"])  # asked for by itself
-    assert [t["name"] for t in tools if t["target"] == "lab"] == ["launch_game", "export_clip", "status"]
+    assert [t["name"] for t in tools if t["target"] == "lab"] == ["launch_game", "export_clip", "status", "show_screen"]
     assert [(t["id"], t["error"]) for t in directory(spark)["targets"] if t["id"] == "lab"] == [("lab", None)]
     assert run(spark, "launch_game", {"title": "Metal Gear", "muted": True}) == ("done", "Launched Metal Gear without sound")
     first = desk._servers["lab"][1]
@@ -113,7 +113,7 @@ def test_a_program_with_a_window_is_not_started_for_its_list_twice(pc, tmp_path,
     p = pc(programs=[{"id": "lab", "name": "Lab", "command": LAB, "window": True}])
     about, starts, real = p.offered()["lab"], [], link.ProgramServer
     monkeypatch.setattr(link, "ProgramServer", lambda *a: starts.append(a) or real(*a))
-    assert len(p.tools("lab", about, 20)["tools"]) == 3 and len(p.tools("lab", about, 20)["tools"]) == 3 and len(starts) == 1
+    assert len(p.tools("lab", about, 20)["tools"]) == 4 and len(p.tools("lab", about, 20)["tools"]) == 4 and len(starts) == 1
     monkeypatch.setattr(p, "_version", lambda command: 1.0)  # another version was installed
     p.tools("lab", about, 20)
     assert len(starts) == 2
@@ -138,3 +138,16 @@ def test_only_a_client_that_may_write_can_offer(app):  # noqa: F811
     from tests.test_board import BASE, READER
     with TestClient(app) as web:
         assert web.post(BASE + "/commands/programs/poll", json={"pc": "x", "pc_name": "x", "boot": "1"}, headers=READER).status_code == 403
+
+
+def test_a_picture_comes_along(pc, pinelink, tmp_path):  # noqa: F811
+    spark, desk = pinelink.spark, pc.go(pc())
+    until(lambda: directory(spark)["tools"])
+    made = spark.post("/commands/tools/run", {"target": "lab", "tool": "show_screen", "arguments": {}})[1]
+    ended = until(lambda: (r := spark.get("/commands/runs/" + made["id"])[1])["state"] != "running" and r)
+    assert ended["pictures"] == ["image/png"] and spark.get("/commands/runs/" + "0" * 32)[0] == 404
+    # Where a program only tells the path of its picture, the picture is brought; anything else stays where it is.
+    (tmp_path / "a b.png").write_bytes(b"\x89PNG\r\n\x1a\nx")
+    (tmp_path / "secret.txt").write_text("no")
+    words = f'{{"path": {__import__("json").dumps(str(tmp_path / "a b.png"))}, "log": "{tmp_path / "secret.txt"}"}}'
+    assert len(desk._pictures({}, words)) == (1 if tmp_path.drive else 0)

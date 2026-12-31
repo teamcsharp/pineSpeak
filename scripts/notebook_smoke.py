@@ -3469,8 +3469,35 @@ def mcp(browser, playwright, port, shots, problems):
     page.locator("#rows .row").first.wait_for()
     page.locator("#tabs .tab", has_text="MCP").click()
     rows = page.locator("#mcp .cmd")
-    until(lambda: rows.count() == 3, "the commands of the lab")
+    until(lambda: rows.count() == 4, "the commands of the lab")
     assert "Gone: It does not answer" in page.locator("#mcp").inner_text()
+    # A command's icon runs it, and a terminal below shows what happened.
+    at = lambda name: page.locator(f'#mcp .cmd[data-tool="lab/{name}"]')  # noqa: E731
+    at("status").locator(".go").click()
+    until(lambda: "All is well" in at("status").locator(".mterm").inner_text(), "what it answered")
+    at("show_screen").locator(".go").click()
+    # One that may change something waits for Run.
+    assert page.evaluate("['storage_purge', 'delete_list', 'capture_screen', 'job_launch_game', 'set_status'].filter(name => onlyLooks({name, reads: null})).length") == 0
+    assert page.evaluate("onlyLooks({name: 'get_status', reads: null}) && !onlyLooks({name: 'get_status', reads: false}) && onlyLooks({name: 'capture', reads: true})")
+    until(lambda: at("show_screen").locator(".mterm img").evaluate_all("l => l.length === 1 && l[0].naturalWidth === 1"), "the picture")
+    at("launch_game").locator(".go").click()
+    until(lambda: "What it takes" in at("launch_game").inner_text(), "what it does")
+    at("launch_game").locator(".mbar button", has_text="Run").click()
+    page.wait_for_timeout(200)
+    assert "Launched" not in at("launch_game").inner_text()
+    at("launch_game").locator(".mvals input").first.fill("Halo")
+    at("launch_game").locator(".mbar button", has_text="Run").click()
+    until(lambda: "Launched Halo" in at("launch_game").locator(".mterm").inner_text(), "it ran")
+    page.locator("#mcp").evaluate("n => n.scrollTop = 0")
+    page.wait_for_timeout(300)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-tray.png"))
+    at("status").locator(".go").click()
+    assert at("status").locator(".mterm").count() == 0
+    at("status").locator(".go").click()
+    assert at("status").locator(".mterm > div").count() == 1, "it kept its answer and did not run again"
+    for name in ("status", "show_screen", "launch_game"):
+        at(name).locator(".mbar button", has_text="Collapse").click()
     row = page.locator('#mcp .cmd[data-tool="lab/launch_game"]')
     page.fill("#mcp input[type=search]", "launch full")
     until(lambda: rows.count() == 1, "the search")
@@ -3490,7 +3517,7 @@ def mcp(browser, playwright, port, shots, problems):
     page.locator("#mcp .chip", has_text="With your words").click()
     until(lambda: rows.count() == 1, "only those with words")
     page.locator("#mcp .chip", has_text="All").click()
-    until(lambda: rows.count() == 3, "all again")
+    until(lambda: rows.count() == 4, "all again")
     row.locator(".mine button").click()
     assert page.input_value("#mcp form textarea") == "4926\nlaunch the game" and page.locator("#mcp form select").nth(2).input_value() == "true"
     row.locator("button", has_text="Close").click()
@@ -3501,7 +3528,7 @@ def mcp(browser, playwright, port, shots, problems):
     until(lambda: page.locator("#mcp").is_hidden() and not page.evaluate("document.querySelector('#page').inert"), "an entry closes the tab")
     page.set_viewport_size({"width": 420, "height": 860})
     page.locator("#tabs .tab", has_text="MCP").click()
-    until(lambda: rows.count() == 3, "narrow")
+    until(lambda: rows.count() == 4, "narrow")
     page.wait_for_timeout(400)
     assert page.evaluate("document.querySelector('#mcp').scrollWidth <= document.querySelector('#mcp').clientWidth + 1"), "too wide"
     if shots:

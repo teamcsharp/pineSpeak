@@ -3546,7 +3546,28 @@ class Programs:
         words = "\n".join(str(c["text"]) for c in result.get("content") or [] if isinstance(c, dict) and c.get("text"))
         if not words and result.get("structuredContent") is not None:
             words = json.dumps(result["structuredContent"], ensure_ascii=False)
-        return {"content": [{"type": "text", "text": words[:self.MOST]}] if words else [], "isError": bool(result.get("isError"))}
+        return {"content": [*([{"type": "text", "text": words[:self.MOST]}] if words else []), *self._pictures(result, words)], "isError": bool(result.get("isError"))}
+
+    _PICTURE = re.compile(r"[A-Za-z]:[\\/][^\"'<>|*?\r\n]+?\.(?:png|jpe?g|webp|gif)\b", re.I)
+
+    def _pictures(self, result: dict[str, Any], words: str) -> list[dict[str, Any]]:
+        """Pictures in an answer, and those of this computer it only gave the path of."""
+        found = [{"type": "image", "data": c["data"], "mimeType": str(c.get("mimeType") or "image/png")} for c in result.get("content") or []
+                 if isinstance(c, dict) and c.get("type") == "image" and isinstance(c.get("data"), str)]
+        for name in [] if found else dict.fromkeys(m.replace("\\\\", "\\") for m in self._PICTURE.findall(words)):
+            path = Path(name)
+            try:
+                if path.is_file() and path.stat().st_size <= 8_000_000:
+                    found.append({"type": "image", "data": base64.b64encode(path.read_bytes()).decode("ascii"), "mimeType": "image/png"})
+            except OSError:
+                pass
+        kept, size = [], 0
+        for one in found[:4]:
+            size += len(one["data"])
+            if size > 16_000_000:
+                break
+            kept.append(one)
+        return kept
 
     def work(self, pc: str, job: dict[str, Any]) -> None:
         """Run what Spark asked for, and bring the answer back."""

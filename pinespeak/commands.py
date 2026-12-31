@@ -5,12 +5,14 @@ named in runtime/targets.json (server-owned: address, key file, MCP tool), and o
 recently are acted on. Each thing said runs at most once.
 """
 import asyncio
+import base64
 import json
 import logging
 import os
 import re
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 
 import httpx
@@ -120,6 +122,8 @@ def _seed(db, items):
 
 def initialize(db):
     db.executescript(SCHEMA)
+    if "reads" not in {r["name"] for r in db.execute("PRAGMA table_info(mcp_tools)")}:  # the system says that it only looks, or that it changes something
+        db.execute("ALTER TABLE mcp_tools ADD COLUMN reads INTEGER")
     if not db.execute("SELECT 1 FROM library_metadata WHERE key='voice_commands_launch_words'").fetchone():
         _seed(db, [s for s in STARTERS if s["id"] in ("djs", "reminder", "command")])
         for row in db.execute("SELECT id,triggers FROM voice_commands WHERE target='radio'").fetchall():  # these have a command of their own now
@@ -254,6 +258,37 @@ def number_in(text):
     return total
 
 
+def picture_kind(data):
+    """What picture this is by its first bytes, or None. Nothing else is shown."""
+    return ("image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg" if data[:3] == b"\xff\xd8\xff" else "image/gif" if data[:4] == b"GIF8"
+            else "image/webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None)
+
+
+_PICTURE_PATH = re.compile(r"(?<![\w:/.])/[^\s\"'<>|`]+\.(?:png|jpe?g|webp|gif)\b", re.I)
+
+
+def pictures_of(result, words, here):
+    """[(kind, bytes)] of what a command answered. Its own computer's files count too, where it only told their path."""
+    found, most = [], 8_000_000
+    for c in result.content:
+        coded = getattr(c, "data", None) or getattr(getattr(c, "resource", None), "blob", None)
+        if isinstance(coded, str) and len(coded) < most * 1.4:
+            try:
+                found.append(base64.b64decode(coded))
+            except ValueError:
+                pass
+    if not found and here:
+        for path in dict.fromkeys(_PICTURE_PATH.findall(words)):
+            try:
+                if Path(path).is_file() and Path(path).stat().st_size <= most:
+                    found.append(Path(path).read_bytes())
+            except OSError:
+                pass
+            if len(found) == 4:
+                break
+    return [(picture_kind(d), d) for d in found if picture_kind(d)][:4]
+
+
 def shaped(arguments, schema):
     """Spoken values as the tool wants them: a number, yes or no, or one of its choices. Raises CommandError when they are not."""
     out, known = {}, schema.get("properties") or {}
@@ -335,6 +370,7 @@ class CommandCenter:
         self.recorded = None  # makes the MP3 of what was said, see onair.py
         self.store, self.targets_file = store, Path(targets_file)
         self._targets, self._stamp, self.tasks, self.down = {}, None, set(), {}
+        self.pictures = OrderedDict()
         self.relay = relay.Relay(store, CommandError)  # programs on the computers of the house
 
     # --- where commands may go
@@ -718,6 +754,9 @@ class CommandCenter:
         key = self._headers(target).get("Authorization", "").removeprefix("Bearer ")
         if key:  # some tools answer with addresses that hold it
             words = words.replace(key, "\u2022\u2022\u2022")
+        if (item or {}).get("pictures"):
+            own = bool(target.get("command")) or re.match(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])[:/]", target.get("url") or "") is not None
+            item["pictures"](await asyncio.to_thread(pictures_of, result, words, own and not target.get("relay")))
         if result.isError:
             raise CommandError(words or "The tool reported an error")
         try:
@@ -938,8 +977,8 @@ class CommandCenter:
         with self.store.connection() as db:
             if tools is not None:
                 db.execute("DELETE FROM mcp_tools WHERE target=?", (target["id"],))
-                db.executemany("INSERT OR REPLACE INTO mcp_tools VALUES(?,?,?,?,?,?)", [
-                    (target["id"], t.name, t.title or "", t.description or "", json.dumps(t.inputSchema or {}), n) for n, t in enumerate(tools)])
+                db.executemany("INSERT OR REPLACE INTO mcp_tools(target,name,title,description,schema,place,reads) VALUES(?,?,?,?,?,?,?)", [
+                    (target["id"], t.name, t.title or "", t.description or "", json.dumps(t.inputSchema or {}), n, getattr(t.annotations, "readOnlyHint", None)) for n, t in enumerate(tools)])
             db.execute("INSERT INTO mcp_targets VALUES(?,?,?,?) ON CONFLICT(target) DO UPDATE SET seen_at=coalesce(excluded.seen_at,seen_at),asked_at=excluded.asked_at,error=excluded.error",
                        (target["id"], now if tools is not None else None, now, error))
 
@@ -956,7 +995,7 @@ class CommandCenter:
         for r in rows:
             if r["target"] in known:
                 schema = json.loads(r["schema"])
-                tools.append({"target": r["target"], "name": r["name"], "title": r["title"], "about": r["description"],
+                tools.append({"target": r["target"], "name": r["name"], "title": r["title"], "about": r["description"], "reads": None if r["reads"] is None else bool(r["reads"]),
                               "fields": [field(n, w if isinstance(w, dict) else {}, schema.get("required") or []) for n, w in (schema.get("properties") or {}).items()]})
         return {"targets": [{"id": i, "name": t.get("name", i), "seen_at": seen.get(i, {}).get("seen_at"), "asked_at": seen.get(i, {}).get("asked_at"),
                              "error": self.relay.missing(i) if t.get("relay") else seen.get(i, {}).get("error")} for i, t in known.items()], "tools": tools, "commands": mine}
@@ -975,7 +1014,7 @@ class CommandCenter:
 
         async def go():
             try:
-                self._set(run, "done", str(await self.send(target_id, run["sent"], {"tool": tool, "arguments": arguments}) or "Done")[:4000])
+                self._set(run, "done", str(await self.send(target_id, run["sent"], {"tool": tool, "arguments": arguments, "pictures": lambda found: self._show(key, found)}) or "Done")[:40000])
             except CommandError as exc:
                 self._set(run, "failed", str(exc)[:500])
             except Exception as exc:
@@ -985,9 +1024,23 @@ class CommandCenter:
         task.add_done_callback(self.tasks.discard)
         return run
 
+    def _show(self, key, found):
+        """Pictures an answer brought. They are looked at, not kept: only those of the last commands are here."""
+        if found:
+            self.pictures[key] = found
+        while len(self.pictures) > 12:
+            self.pictures.popitem(last=False)
+
+    def one_run(self, key):
+        with self.store.connection() as db:
+            row = db.execute("SELECT * FROM command_runs WHERE id=?", (key,)).fetchone()
+        if row is None:
+            raise KeyError(key)
+        return {**dict(row), "pictures": [kind for kind, _ in self.pictures.get(key, ())]}
+
     def runs(self, limit=100):
         with self.store.connection() as db:
-            return [dict(r) for r in db.execute("SELECT r.*,p.text AS said FROM command_runs r LEFT JOIN prompts p ON p.id=r.prompt_id "
+            return [dict(r) for r in db.execute("SELECT r.id,r.prompt_id,r.command_id,r.command_name,r.target,r.sent,r.state,substr(r.reply,1,4000) AS reply,r.created_at,r.updated_at,p.text AS said FROM command_runs r LEFT JOIN prompts p ON p.id=r.prompt_id "
                                                 "ORDER BY r.created_at DESC LIMIT ?", (limit,))]
 
     def recover(self):

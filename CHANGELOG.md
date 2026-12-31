@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+In the MCP tab, a click on a command's icon runs it. A terminal unfolds below with the answer, how long it took, and any picture that came with it. A command that needs values asks for them, and one that may change something waits for Run. What it does lists everything the command says about itself. The icon folds the terminal away and brings it back with what it showed.
+
 What others hear instead of your voice is now as loud as your voice. PineSpeak measures how loud you speak and how loud the sound is, and matches them. In the widget's right-click menu, Others hear instead, a line below In every program shows the volume and opens a slider that makes it softer. The slider in PineNote does the same.
 
 The drumroll never lasts longer than two seconds. If the words are late it ends by itself, and it no longer starts once they are there.

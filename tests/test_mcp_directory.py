@@ -43,7 +43,7 @@ def said(center, *texts):
 def test_the_directory_and_words_of_ones_own(center):
     asyncio.run(center.refresh())
     d = center.directory()
-    assert [t["name"] for t in d["tools"]] == ["launch_game", "export_clip", "status"]
+    assert [t["name"] for t in d["tools"]] == ["launch_game", "export_clip", "status", "show_screen"]
     assert d["tools"][1]["fields"][0] == {"name": "seconds", "type": "integer", "choices": None, "about": "", "needed": True, "default": None}
     assert d["tools"][1]["fields"][1]["choices"] == ["top_left", "bottom right"]
     state = {t["id"]: t for t in d["targets"]}
@@ -78,7 +78,7 @@ def test_a_system_that_is_down_keeps_its_commands(center, tmp_path):
     center._stamp = None
     asyncio.run(center.refresh())
     d = center.directory()
-    assert len(d["tools"]) == 3 and d["targets"][0]["error"] and d["targets"][0]["seen_at"]
+    assert len(d["tools"]) == 4 and d["targets"][0]["error"] and d["targets"][0]["seen_at"]
 
 
 def test_numbers():

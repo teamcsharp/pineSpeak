@@ -1960,6 +1960,22 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     def command_runs(limit: int = Query(100, ge=1, le=500), client=read):
         return {"items": center.runs(limit)}
 
+    @app.get(base + "/commands/runs/{run}")
+    def command_one(run: str = RoutePath(pattern=r"^[0-9a-f]{32}$"), client=read):
+        """One run with its whole answer, and which pictures came with it."""
+        try:
+            return center.one_run(run)
+        except KeyError:
+            raise HTTPException(404, "That command is not known")
+
+    @app.get(base + "/commands/runs/{run}/pictures/{n}")
+    def command_picture(run: str = RoutePath(pattern=r"^[0-9a-f]{32}$"), n: int = RoutePath(ge=0, le=9), client=read):
+        try:
+            kind, data = center.pictures[run][n]
+        except (KeyError, IndexError):
+            raise HTTPException(404, "That picture is not here any more. Run the command again")
+        return Response(data, media_type=kind, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
     @app.post(base + "/commands/runs/{run}/again")
     async def command_again(run: str = RoutePath(pattern=r"^[0-9a-f]{32}$"), client=write):
         try:
