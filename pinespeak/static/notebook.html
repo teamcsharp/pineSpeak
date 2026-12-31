@@ -408,6 +408,26 @@ function pick(e,id,where){
 $('rows').addEventListener('keydown',e=>{const n=e.target.closest?.('.row[data-id]');if(!n)return;if(e.key==='a'&&(e.ctrlKey||e.metaKey)){e.preventDefault();listed.forEach(x=>selected.add(x));mark();show();return;}
  const step={ArrowDown:1,ArrowUp:-1}[e.key];if(!step)return;e.preventDefault();const id=listed[listed.indexOf(n.dataset.id)+step];if(!id)return;const next=$('rows').querySelector('[data-id="'+CSS.escape(id)+'"]');next.focus();pick(e,id,'rows');});
 
+
+// The title-bar monitor browses the requests in the current sidebar without taking the pointer away.
+function bindRequestWheel(button){
+ let rolled=0,lastAt=0;const reset=()=>{rolled=0;lastAt=0;};
+ button.addEventListener('pointerleave',reset);
+ button.addEventListener('wheel',e=>{
+  if(e.ctrlKey||e.metaKey||!e.deltaY||button.disabled||$('app').hidden||$('dialog').open||$('rows').closest('[inert]')||failedView()){reset();return;}
+  e.preventDefault();e.stopPropagation();
+  const delta=e.deltaY*(e.deltaMode===1?33:e.deltaMode===2?100:1),now=performance.now();
+  if(now-lastAt>300||Math.sign(delta)!==Math.sign(rolled))rolled=0;
+  lastAt=now;rolled+=delta;if(Math.abs(rolled)<50)return;
+  const way=Math.sign(rolled);rolled=0;
+  const ids=[...new Set(listed)],from=selected.has(anchor)&&ids.includes(anchor)?anchor:ids.find(id=>selected.has(id)),at=ids.indexOf(from);
+  const id=ids[at<0?(way>0?0:ids.length-1):at+way];if(!id)return;
+  const active=document.activeElement;if($('doc').contains(active))active.blur();
+  pick({},id,'rows');
+  $('rows').querySelector('.row[data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'nearest'});
+ },{passive:false});
+}
+
 // ---- the page: one document, one section per request
 function paragraphs(text){const box=el('div');for(const part of text.split(/\n{2,}/)){const p=el('p');part.split('\n').forEach((line,k)=>{if(k)p.append(el('br'));p.append(line);});box.append(p);}return box.innerHTML;}
 // The icon of the program itself, in one colour. PineLink adds it as words go there.
@@ -2587,8 +2607,8 @@ let orbs=null;
 function paintOrb(s){if(!s)return;orbs=s;const b=$('orb');b.setAttribute('aria-pressed',String(s.on));b.title=(s.on?'Hide':'Show')+' the PineSpeak widget on the desktop. Right-click for starting with Windows';b.setAttribute('aria-label',b.title);}
 // ---- PineNote on the other devices in the house
 let net=null;
-function paintNet(s){net=s;const b=$('net');b.setAttribute('aria-pressed',String(!!s?.open));b.title=s?.open?'PineNote is open to your other devices at '+s.name+', from Spark, also while this computer is off. Click for the address and the code':'Open PineNote on your other devices';b.setAttribute('aria-label',b.title);}
-function netButton(){const b=$('net');b.append(svg('screen'));paintNet(null);const look=()=>api('/notebook/share').then(paintNet,()=>{});void look();setInterval(()=>{if(!document.hidden)void look();},30000);
+function paintNet(s){net=s;const b=$('net');b.setAttribute('aria-pressed',String(!!s?.open));b.title=(s?.open?'PineNote is open to your other devices at '+s.name+', from Spark, also while this computer is off. Click for the address and the code':'Open PineNote on your other devices')+'. Wheel down for the next request; wheel up for the previous request in the current list';b.setAttribute('aria-label',b.title);}
+function netButton(){const b=$('net');b.append(svg('screen'));bindRequestWheel(b);paintNet(null);const look=()=>api('/notebook/share').then(paintNet,()=>{});void look();setInterval(()=>{if(!document.hidden)void look();},30000);
  b.onclick=guard(async()=>{b.disabled=true;try{const s=await api('/notebook/share');paintNet(s.open?s:await api('/notebook/share',{on:true}));}catch(e){throw Error(e.message==='Not found'?'PineSpeak on Spark has not updated yet. Press F5 first.':e.message);}finally{b.disabled=false;}if(net.error)throw Error(net.error);netDialog();});}
 // The line that installs PineNote on a Mac, and how that went on each.
 const installLine=(at,code)=>'curl '+at.replace(/^http:\/\//,'')+'/install | bash'+(code?' -s '+code:'');

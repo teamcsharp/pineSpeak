@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+Turn the mouse wheel over the screen icon in the title bar to go through the entries of the current list: down for the next, up for the previous.
+
 Nabu no longer counts as busy after its words were typed. That kept updates waiting for you to finish speaking.
 
 The pendant's sound reaches Spark about three times as fast, also over a weak link: while you record, and until your words are there, the two radios talk four times as often and at double speed.

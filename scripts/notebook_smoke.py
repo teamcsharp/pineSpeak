@@ -3362,6 +3362,18 @@ def other_devices(browser, playwright, app, port, shots, problems):
     centres = pc.evaluate("['net','micTop'].map(n=>{const r=document.getElementById(n).getBoundingClientRect();return r.left+r.width/2})")
     assert centres[0] == centres[1], centres
     assert pc.locator("#net").get_attribute("aria-pressed") == "false" and not share.open
+    # The wheel over the symbol goes through the list, one entry a notch, and stops at its ends.
+    ids = pc.evaluate("[...new Set(listed)]")
+    assert len(ids) > 2 and "Wheel down" in pc.locator("#net").get_attribute("title")
+    pc.locator("#rows .row[data-id]").first.click()
+    chosen = lambda: pc.evaluate("[...selected]")
+    pc.hover("#net")
+    for turn, at in ((100, 1), (100, 2), (-100, 1), (-100, 0), (-100, 0), (20, 0)):
+        pc.mouse.wheel(0, turn)
+        until(lambda: chosen() == [ids[at]], f"entry {at}")
+        pc.wait_for_timeout(350)
+        assert chosen() == [ids[at]]
+    assert not share.open
     pc.click("#net")
     pc.locator(".netqr svg").wait_for()
     assert share.open and pc.locator("#net").get_attribute("aria-pressed") == "true"
@@ -3373,6 +3385,9 @@ def other_devices(browser, playwright, app, port, shots, problems):
     pc.click("#net")
     until(lambda: "It could not reach Spark" in pc.locator(".macs .bad").inner_text(), "an install's problem is shown")
     code = pc.locator(".netcode").inner_text()
+    was = chosen()
+    pc.locator("#net").dispatch_event("wheel", {"deltaY": 100})
+    assert chosen() == was  # a window is open
     if shots:
         pc.screenshot(path=shots[0])
     mac = browser.new_context(viewport={"width": 1100, "height": 800}, user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15").new_page()

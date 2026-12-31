@@ -239,6 +239,7 @@ Press the computer symbol in the middle of PineNote's title bar. It switches Pin
 - **A device that asks.** Open http://pine.local on a device that is not known yet. PineNote on your computer shows at the top right which device asks, from which address, and a number that the device shows as well. **Allow** lets it in for good; **Turn away** keeps it silent for ten minutes. Only devices on your network can ask, and only a computer with PineLink can allow it. The request disappears when the device closes the page.
 - **Copying there.** The copy buttons work in the browser as well, for text and pictures. If fetching a picture took longer than the browser allows, a card with the picture asks for one more press on **Copy**.
 - **The code to scan.** Point the device's camera at it, and PineNote opens. Or open http://pine.local on the device and type the six digits. A code lets in one device and changes after ten minutes. The device is then remembered.
+- **The wheel over the symbol.** It goes through the entries of the current list: down for the next, up for the previous.
 - **The addresses.** `pine.local` works at once on iPhone, iPad, Mac and Windows. Spark's own address works everywhere on the network.
 - **The devices that may open it**, each with a trash can that shuts it out at once.
 - **Switch off** closes the address for everyone. The devices are remembered for next time.
