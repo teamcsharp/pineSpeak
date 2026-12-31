@@ -3444,6 +3444,43 @@ def other_devices(browser, playwright, app, port, shots, problems):
     assert pc.locator("#net").get_attribute("aria-pressed") == "false"
 
 
+def stagefright(browser, playwright, port, shots, problems):
+    """The list of what was said in StageFright's recordings, behind VidBox's icon: on a computer and on a phone."""
+    how = {k: v for k, v in playwright.devices["iPhone 13"].items() if k != "default_browser_type"}
+    for name, page in (("desk", browser.new_page(viewport={"width": 1400, "height": 860})), ("phone", browser.new_context(**how).new_page())):
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        page.goto(f"http://127.0.0.1:{port}/notebook")
+        if name == "desk":
+            for key, day, text in (("sf-a-1", 1798718400, "Today I am walking through the radio page of Pine Box and how a caller gets on air."),
+                                   ("sf-a-2", 1798718460, "And this part shows the camera moving around the avatar."),
+                                   ("sf-b-1", 1798459200, "An older take about the new border of the recorder.")):
+                assert page.evaluate("""async ([key, day, text]) => (await fetch('/api/v1/pinespeak/notebook/stagefright', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + 't'.repeat(20)},
+                    body: JSON.stringify({key, text, video: 'seg-0304.mkv', pc: 'DESK', recorded: day, seconds: 8.2})})).status""", [key, day, text]) == 200
+        page.fill("#token", "t" * 20)
+        page.locator("#connect button").first.click()
+        page.locator("#rows .row").first.wait_for()
+        assert "caller gets on air" not in page.locator("#rows").inner_text()
+        if name == "phone":
+            page.locator("#dock button").last.tap()
+            page.wait_for_timeout(500)
+        button = page.locator("#views button", has_text="StageFright")
+        if name == "desk":
+            order = page.evaluate("[...document.querySelectorAll('#views button')].map(b => b.innerText.split('\\n')[0].trim())")
+            assert order.index("StageFright") == order.index("Removed") + 1, order
+        button.click()
+        until(lambda: page.locator("#listTitle").inner_text() == "StageFright", "StageFright's list")
+        until(lambda: "radio page" in page.locator("#rows").inner_text(), "its entries")
+        page.wait_for_timeout(700)
+        if shots:
+            page.screenshot(path=shots[0].replace(".png", f"-{name}.png"))
+        page.locator("#rows .row", has_text="radio page").first.click()
+        until(lambda: "caller gets on air" in page.locator("#page").inner_text(), "the whole transcript")
+        page.wait_for_timeout(700)
+        if shots:
+            page.screenshot(path=shots[0].replace(".png", f"-{name}-page.png"))
+
+
 def card(browser, port, shots, problems):
     """The entry shown beside the widget: dragging marks words and copies them at once, Shift adds more, a click copies all."""
     page = browser.new_page(viewport={"width": 480, "height": 900})
@@ -4216,6 +4253,14 @@ def main():
                 browser.close()
                 server.should_exit = True
                 thread.join(10)
+                return
+            if "--stagefright" in sys.argv:
+                stagefright(browser, p, port, shots, problems)
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                assert not problems, problems
+                print("notebook stagefright passed")
                 return
             if "--pocket" in sys.argv or "--card" in sys.argv:
                 card(browser, port, shots, problems) if "--card" in sys.argv else pocket(browser, p, port, shots, problems)

@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+VidBox's icon below Removed opens a list of everything said in StageFright's recordings, titled by what each one is about, on every device in the house. The entries stay when the videos and their files are deleted.
+
 Pendant firmware 1.0.11: it tells Spark the moment you press the button during a recording. The second you hold it no longer counts as silence, so the anxiety sound stays off when you end a recording yourself.
 
 The anxiety sound no longer starts after you ended a recording with the pendant's button over a weak link. The computer went on counting silence while nothing arrived; now its count stands still until the pendant is heard again.

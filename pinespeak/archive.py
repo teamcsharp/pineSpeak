@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS prompt_book_pages (
  book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
 """
 ID = r"^(?:recording|capture|note):[A-Za-z0-9_-]{1,80}$"
-VIEWS = ("all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated")
+VIEWS = ("all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated", "stagefright")
 FOLLOW_UP_SECONDS = 300
 REVISION_SECONDS = 600
 # Where a page is filed: the day and time it was said, unless it was moved by hand.
@@ -199,6 +199,8 @@ def initialize(db, history_query):
             db.execute("UPDATE prompts SET inline_in=parent,parent=NULL WHERE id=? AND parent=?", (a["id"], a["page"]))
     db.execute("CREATE INDEX IF NOT EXISTS prompts_parent ON prompts(parent) WHERE parent IS NOT NULL")
     news.initialize(db)
+    from . import stagefright
+    stagefright.setup(db)
     db.executescript(versions.SCHEMA)
     db.executescript(clips.SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS prompts_due ON prompts(due_at) WHERE reminder=1 AND done_at IS NULL")
@@ -263,7 +265,7 @@ def refresh(db, history_query, history_id=None):
 
 def follows(db, spoken_at):
     """"ideas" or "reminders" when the thing said just before this was only "add to idea board" or "reminder"."""
-    row = db.execute("SELECT awaiting_idea FROM prompts WHERE spoken_at<? AND spoken_at>=? ORDER BY spoken_at DESC,seq DESC LIMIT 1",
+    row = db.execute("SELECT awaiting_idea FROM prompts WHERE spoken_at<? AND spoken_at>=? AND source!='stagefright' ORDER BY spoken_at DESC,seq DESC LIMIT 1",
                      (spoken_at, spoken_at - FOLLOW_UP_SECONDS)).fetchone()
     return {1: "ideas", 2: "reminders"}.get(row["awaiting_idea"]) if row else None
 
@@ -334,9 +336,12 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
     in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
     clauses += {"ideas": ["idea=1"], "reminders": ["reminder=1"], "projects": [in_project], "commands": ["run.id IS NOT NULL"],
-                "requests": ["idea=0", "reminder=0", "NOT " + in_project, "run.id IS NULL", "board=0"], "board": ["board=1"], "updated": ["prompts.id IN (SELECT page FROM prompt_touched)"], "failed": failed.WHERE}.get(view, [])
+                "requests": ["idea=0", "reminder=0", "NOT " + in_project, "run.id IS NULL", "board=0"], "board": ["board=1"], "updated": ["prompts.id IN (SELECT page FROM prompt_touched)"], "failed": failed.WHERE, "stagefright": ["prompts.source='stagefright'"]}.get(view, [])
+    # What was said on camera is no request: it has its own list. A search finds it as well.
+    if not failures and not q.strip() and not book and view not in ("stagefright", "removed", "updated"):
+        clauses.append("prompts.source!='stagefright'")
     # Clear noises have a list of their own. Searching still finds them everywhere.
-    if not failures and not q.strip() and view not in ("failed", "removed", "board", "updated"):
+    if not failures and not q.strip() and view not in ("failed", "removed", "board", "updated", "stagefright"):
         clauses.append("NOT (" + " AND ".join(["failed_sure(text)", *failed.WHERE]) + ")")
     # Words spoken into a page are part of it. Should the page go, they are listed again.
     if not failures and not inline and not q.strip() and not book and view in ("all", "requests", "projects"):
@@ -392,12 +397,14 @@ _SESSION = ("CASE WHEN prompts.source='note' THEN NULL WHEN @ LIKE 'recording:%'
             "WHEN @ GLOB 'capture:??????????????-part*' THEN substr(@,9,14) ELSE substr(@,9) END").replace("@", _SPOKEN)
 _TRACE = "(SELECT t.@ FROM dictation_traces t WHERE t.session_id=" + _SESSION + ")"
 _PC, _APP, _HOW = (_TRACE.replace("@", name) for name in ("client_name", "target_app", "delivery_mode"))
+_PC = "coalesce((SELECT pc FROM stagefright s WHERE s.prompt=prompts.id)," + _PC + ")"
 _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'count',n)) FROM (SELECT min(id) AS id,CASE top WHEN '' THEN name ELSE top END AS name,"
             "CASE top WHEN '' THEN kind ELSE 'Folders' END AS kind,sum(size) AS size,count(*) AS n,top='' AS loose "
             "FROM prompt_files f WHERE f.page=prompts.id GROUP BY top,CASE top WHEN '' THEN id END ORDER BY loose,2 COLLATE NOCASE)) AS files,"
             "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'at',saved_at,'by',by)) FROM (SELECT f.*,a.by FROM prompt_files f JOIN prompt_added a ON a.file=f.id "
             "WHERE f.page=prompts.id AND prompts.board=0 ORDER BY f.saved_at DESC LIMIT 100)) AS added,"
+            "(SELECT video FROM stagefright s WHERE s.prompt=prompts.id) AS video,(SELECT seconds FROM stagefright s WHERE s.prompt=prompts.id) AS video_seconds,"
             "(SELECT at FROM prompt_touched WHERE page=prompts.id) AS touched_at,"
             "(SELECT count(*) FROM page_conflicts WHERE prompt_id=prompts.id AND state='open') AS conflicts,"
             "(SELECT count(*) FROM page_proposals WHERE prompt_id=prompts.id AND state='open') AS proposals,"
@@ -457,6 +464,8 @@ def where(item):
     """Where the words went: the program, its project when it works in one, the tab or window, and how they got there."""
     window, app = (item["app"] or "").strip(), app_name(item["app"])
     pc = (item["pc"] or "").rsplit("@", 1)[-1].strip() or None
+    if "source" in item.keys() and item["source"] == "stagefright":
+        return {"app": "vidBox", "project": None, "tab": ("video" in item.keys() and item["video"]) or "StageFright", "pc": pc, "how": "said"}
     if not app and not pc:
         if item["source"] == "clip":  # the pendant alone: no computer took these words
             if time.time() - item["logged_at"] < 20:
@@ -503,7 +512,7 @@ def _view(row):
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
             "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]), "added": json.loads(item["added"]), "touched": item["touched_at"], "conflicts": item["conflicts"], "proposals": item["proposals"],
-            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]) or (went or {}).get("app"), "where": went,
+            "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"] if item["source"] != "stagefright" else item["video_seconds"], "video": item["video"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]) or (went or {}).get("app"), "where": went,
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
 
@@ -553,7 +562,7 @@ def kinds(db):
             count(products, pid)
     most = lambda found: [{"name": name, "count": n} for name, n in sorted(found.values(), key=lambda x: (-x[1], x[0].casefold()))]
     return {"programs": most(programs), "projects": most(folders), "products": most(products), "pcs": most(pcs), "sources": most(sources), "people": most(people),
-            "views": {v: db.execute("SELECT count(*)" + _where(v)[0]).fetchone()[0] for v in ("all", "ideas", "reminders", "requests", "commands", "board")}}
+            "views": {v: db.execute("SELECT count(*)" + _where(v)[0]).fetchone()[0] for v in ("all", "ideas", "reminders", "requests", "commands", "board", "stagefright")}}
 
 
 def books(db):

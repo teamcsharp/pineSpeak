@@ -23,6 +23,7 @@ import queue
 import re
 import shutil
 import socket
+from datetime import datetime
 import sqlite3
 import struct
 import subprocess
@@ -3173,6 +3174,94 @@ class AppFetcher:
             now["busy"] = False
 
 
+class StageFrightWords:
+    """Brings what was said in StageFright's recordings to Spark, where it stays when the files here are deleted.
+
+    VidBox puts one Markdown file per recording in the outbox: a few lines about it between two lines of ---, then the
+    words. A file leaves the outbox once Spark has it. VidBox keeps its own copy beside the video.
+    """
+
+    EVERY = 5.0
+    LONGEST = 4_000_000
+
+    def __init__(self, spark: Any, outbox: Path):
+        self.spark, self.outbox = spark, outbox
+        self.refused: dict[str, str] = {}
+
+    @staticmethod
+    def read(path: Path, raw: str) -> dict[str, Any]:
+        raw, about = raw.lstrip("\ufeff").replace("\r\n", "\n"), {}
+        head = re.match(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", raw, re.S)
+        if head:
+            raw = raw[head.end():]
+            for line in head[1].split("\n"):
+                name, colon, value = line.partition(":")
+                if colon:
+                    about[name.strip().lower()] = value.strip().strip("\"'")
+        recorded = seconds = None
+        try:
+            recorded = datetime.fromisoformat(about["recorded"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, ValueError, OSError, OverflowError):
+            try:
+                recorded = path.stat().st_mtime
+            except OSError:
+                pass
+        try:
+            seconds = float(about["duration"])
+        except (KeyError, ValueError):
+            pass
+        return {"key": (about.get("id") or path.stem)[:200], "text": raw.strip(), "video": about.get("video", "")[:300],
+                "pc": socket.gethostname()[:100], "recorded": recorded if recorded and recorded > 0 else None,
+                "seconds": seconds if seconds is not None and 0 <= seconds <= 864000 else None}
+
+    @staticmethod
+    def _mark(path: Path) -> str:
+        about = path.stat()
+        return f"{about.st_size}:{about.st_mtime_ns}"
+
+    def look(self) -> int:
+        """Send what waits, the newest first. Returns how many arrived. What Spark did not take stays for the next time."""
+        try:
+            waiting = sorted((p for p in self.outbox.iterdir() if p.suffix.lower() == ".md"), key=lambda p: p.name, reverse=True)
+        except OSError:
+            return 0  # VidBox made none yet
+        arrived = 0
+        for path in waiting:
+            try:
+                mark = self._mark(path)
+                if self.refused.get(path.name) == mark:
+                    continue
+                item = self.read(path, path.read_text("utf-8", errors="replace")) if path.stat().st_size <= self.LONGEST else None
+            except OSError:
+                continue
+            status = 200
+            if item is None or item["text"]:
+                status = self.spark.post("/notebook/stagefright", item, timeout=30.0)[0] if item else 422
+                if status == 422:  # it stays where it is, and is not asked about again until it changes
+                    log.warning("What was said in %s could not be kept", path.name)
+                    self.refused[path.name] = mark
+                    continue
+                if status != 200:
+                    return arrived
+                arrived += 1
+            try:
+                if self._mark(path) == mark:  # written anew meanwhile: that one is still to be sent
+                    path.unlink()
+            except OSError:
+                pass
+        return arrived
+
+    def run(self, stop: threading.Event) -> None:
+        stop.wait(4)
+        while not stop.is_set():
+            try:
+                if self.spark.configured:
+                    self.look()
+            except Exception:
+                log.exception("StageFright's transcripts could not be read")
+            stop.wait(self.EVERY)
+
+
 class BoardSender:
     """Puts what was right-clicked in PineShare and tells the tray how it is going."""
 
@@ -3414,6 +3503,7 @@ class PineLinkService:
         self.local_ble = self._init_local_ble()
         self.library_backup = self._init_library_backup()
         self.exports = AppFetcher(self.spark, self._show_in_explorer)
+        self.stagefright = StageFrightWords(self.spark, _localappdata_dir() / "vidBox" / "pinenote-outbox")
         self.sender = BoardSender(self.spark, self.events.publish, lambda: self.library_backup and self.library_backup.wake.set())
         try:
             write_extension(pinelink_data_dir() / "send-to-pine")
@@ -4153,6 +4243,8 @@ class PineLinkService:
             t.start()
             self._threads.append(t)
         self._start_library_backup()
+        if os.name == "nt":
+            threading.Thread(target=self.stagefright.run, args=(self._stop,), name="pinelink-stagefright", daemon=True).start()
         if not self.config.get("pinespeak_token"):
             t = threading.Thread(target=self._pair_loop, name="pinelink-pair", daemon=True)
             t.start()

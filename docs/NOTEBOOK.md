@@ -7,7 +7,7 @@ One press also shows the pendant's status, as always. Two presses open Clipboard
 
 ## Using the window
 
-- **Left:** search, the special lists (Idea board, By project, General requests, Commands, Removed) and the days. Open a day to see its requests.
+- **Left:** search, the special lists (Idea board, By project, General requests, Commands, Removed, StageFright) and the days. Open a day to see its requests.
 - **Middle:** the requests of the chosen day or list, with product icons. In a narrow window the ribbon scrolls with the mouse wheel or the arrows at its ends. The three icons beside its title add a page, sort by time or product, and show a single product: that one opens a grid of product icons, and then wears the icon you chose. **The car** at the front of that grid lists what you said to the pendant on the go, while no computer took your words, newest first.
 - **Right:** the page. Click and type to edit; it saves by itself. Who changed what, and every earlier state, is under the clock (**Versions**).
 - The button beside the search box collapses the sidebar to a column of icons, with small calendar sheets for the days, and opens it again. Dragging the sidebar's edge to the left does the same. The window remembers it.
@@ -380,3 +380,9 @@ While dictating into a page, the note follows the pendant and goes away by itsel
 **Clean Up the Wording** (right-click an entry, or "Clean it up" in the Pendant tab for the casual speak document) corrects grammar, words heard wrong and slips in the logic right on the page. Paragraphs, spacing, pictures and formatted text stay as they are, and the earlier wording is kept under Versions.
 
 Casual speak can be on for every device, only for Nabu, or only for the pendant: the two buttons beside it in the Pendant tab, or the widget's right-click menu. A device it is off for types as usual.
+
+## StageFright
+
+VidBox's icon lists what was said in StageFright's recordings. These entries are kept apart from the requests; a search over everything finds them too.
+
+VidBox writes one Markdown file per recording to `%LOCALAPPDATA%\vidBox\pinenote-outbox`. PineLink sends it to Spark and removes it from the outbox once Spark has it. While Spark is away the files wait. The `id` in the file decides which entry it is: sent again it is not doubled, and words edited in PineNote are not written over. Deleting a video, or VidBox's own copy of the text, does not touch the entry.

@@ -1,0 +1,88 @@
+"""What was said in StageFright's recordings: brought by PineLink, kept by Spark, in a list of its own."""
+import types
+
+from tests.test_board import app, config, link, pinelink  # noqa: F401
+from pinespeak import titles
+
+FILE = """---
+source: stagefright
+id: sf-1798661696920-003adf-0304
+session: sf-1798661696920-003adf
+take: 304
+video: seg-0304.mkv
+recorded: 2026-12-31T06:00:00.000-06:00
+duration: 61.5
+---
+So this is an idea for Pine Box, and I walk through the new radio page.
+
+Then I show the second part.
+"""
+
+
+def put(box, text=FILE, name="sf-1798661696920-003adf-0304.md"):
+    box.mkdir(parents=True, exist_ok=True)
+    (box / name).write_text(text, encoding="utf-8")
+
+
+def test_every_transcript_is_kept_in_a_list_of_its_own(pinelink, tmp_path):  # noqa: F811
+    box = tmp_path / "out"
+    r = link.StageFrightWords(pinelink.spark, box)
+    assert r.look() == 0  # no outbox yet
+    put(box)
+    put(box, "half", "x.tmp")
+    assert r.look() == 1 and r.look() == 0 and [p.name for p in box.iterdir()] == ["x.tmp"]
+    listed = lambda view: pinelink.spark.get("/notebook/pages?view=" + view)[1]  # noqa: E731
+    assert listed("stagefright")["total"] == 1
+    item = listed("stagefright")["items"][0]
+    assert item["source"] == "stagefright" and item["text"].startswith("So this is an idea") and item["text"].endswith("second part.")
+    assert item["seconds"] == 61.5 and item["spoken_at"] == 1798718400 and not item["failed"] and not item["idea"]
+    assert item["where"]["app"] == "vidBox" and item["where"]["tab"] == "seg-0304.mkv" and item["where"]["pc"]
+    # Not among the requests, but a search finds it.
+    assert not any(i["id"] == item["id"] for v in ("all", "ideas", "projects", "requests", "commands", "failed") for i in listed(v)["items"])
+    assert [i["id"] for i in pinelink.spark.get("/notebook/pages?q=radio%20page")[1]["items"]] == [item["id"]]
+    assert pinelink.spark.get("/notebook/days")[1]["counts"]["stagefright"] == 1
+    assert pinelink.spark.get("/notebook/kinds")[0] == 200
+    # Sent again it is the same entry; written anew it has the new words.
+    put(box)
+    r.look()
+    put(box, FILE.replace("second", "third"))
+    r.look()
+    assert listed("stagefright")["total"] == 1 and "third part" in listed("stagefright")["items"][0]["text"]
+    # The same video name in another session is another recording, and older ones that come later stand below.
+    put(box, FILE.replace("003adf", "00aaaa").replace("12-31T06", "12-28T06"), "sf-1798661696920-00aaaa-0304.md")
+    r.look()
+    assert [i["day"] for i in listed("stagefright")["items"]] == ["2026-12-31", "2026-12-28"]
+
+
+def test_what_was_edited_or_removed_in_pinenote_stays_so(pinelink, tmp_path):  # noqa: F811
+    r = link.StageFrightWords(pinelink.spark, tmp_path / "out")
+    put(tmp_path / "out")
+    r.look()
+    pid = pinelink.spark.get("/notebook/pages?view=stagefright")[1]["items"][0]["id"]
+    assert pinelink.spark.post("/notebook/pages/" + pid, {"page": "<p>My own words</p>"})[0] == 200
+    put(tmp_path / "out", FILE.replace("second", "fourth"))
+    r.look()
+    assert pinelink.spark.get("/notebook/pages/" + pid)[1]["text"] == "My own words"
+    assert pinelink.spark.post("/notebook/pages/" + pid, {"removed": True})[0] == 200
+    put(tmp_path / "out", FILE.replace("second", "fifth"))
+    r.look()
+    assert pinelink.spark.get("/notebook/pages?view=stagefright")[1]["total"] == 0
+
+
+def test_nothing_is_lost_while_spark_is_away_or_refuses(tmp_path):
+    answers, box = [(0, {}), (503, {}), (200, {}), (422, {})], tmp_path / "out"
+    r = link.StageFrightWords(types.SimpleNamespace(post=lambda *a, **k: answers.pop(0)), box)
+    put(box)
+    assert [r.look(), r.look()] == [0, 0] and len(list(box.iterdir())) == 1
+    assert r.look() == 1 and not list(box.iterdir())
+    put(box)
+    assert [r.look(), r.look()] == [0, 0] and len(list(box.iterdir())) == 1  # asked about once
+    put(box, "---\nid: empty\n---\n", "empty.md")
+    r.look()
+    assert not (box / "empty.md").exists()
+
+
+def test_a_long_one_is_named_by_all_of_it():
+    text = "a" * 9000 + "MIDDLE" + "b" * 9000 + "THE END"
+    short = titles.excerpt(text)
+    assert len(short) < titles.MAX_NOTE + 20 and "MIDDLE" in short and short.endswith("THE END") and titles.excerpt("short") == "short"

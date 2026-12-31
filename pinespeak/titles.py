@@ -32,6 +32,14 @@ def tidy(title):
     return title if len(title) <= 90 and 2 <= len(title.split()) <= 14 else None
 
 
+def excerpt(text):
+    """All of a note, or of a long one its beginning, its middle and its end."""
+    if len(text) <= MAX_NOTE:
+        return text
+    part, mid = MAX_NOTE // 5, len(text) // 2
+    return " [...] ".join((text[:3 * part], text[mid - part // 2:mid + part // 2], text[-part:]))
+
+
 class Titles:
     # Gentle on purpose: Pine Box's shows use the same Ollama.
     IDLE, BETWEEN, AWAY, SETTLED = 4, 2, 60, 45
@@ -53,7 +61,7 @@ class Titles:
         rules = RULES + (" Words in it: " + "; ".join(known) + "." if known else "")
         answer = await client.post("/api/chat", json={
             "model": self.model, "stream": False, "think": False, "format": SHAPE, "options": {"temperature": 0.1, "num_predict": 60},
-            "messages": [{"role": "system", "content": rules}, {"role": "user", "content": "<note>\n" + text[:MAX_NOTE] + "\n</note>"}]})
+            "messages": [{"role": "system", "content": rules}, {"role": "user", "content": "<note>\n" + excerpt(text) + "\n</note>"}]})
         answer.raise_for_status()
         try:
             return tidy(json.loads(answer.json()["message"]["content"])["title"])

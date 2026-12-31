@@ -18,7 +18,7 @@ const TASKS = [['capture', 'Repeat capture'], ['casual', 'Casual speak on or off
   ['watch', 'Watch mode on or off'], ['dictation', 'Nabu dictation on or off'], ['sync', 'Fetch new recordings'], ['none', 'Nothing']];
 const WHEEL = {plain: 'Wheel', shift: 'Shift+Wheel', ctrl: 'Ctrl+Wheel', alt: 'Alt+Wheel'};
 // The lists of PineNote the wheel can go through.
-const LISTS = [['all', 'All requests'], ['board', 'PineShare'], ['ideas', 'Idea board'], ['projects', 'By project'], ['requests', 'General requests'], ['commands', 'Commands'], ['reminders', 'Reminders'], ['updated', 'Recently updated'], ['none', 'Nothing']];
+const LISTS = [['all', 'All requests'], ['board', 'PineShare'], ['ideas', 'Idea board'], ['projects', 'By project'], ['requests', 'General requests'], ['commands', 'Commands'], ['reminders', 'Reminders'], ['updated', 'Recently updated'], ['stagefright', 'StageFright'], ['none', 'Nothing']];
 const listName = id => LISTS.find(x => x[0] === id)?.[1] || '';
 const SIZES = [[72, 'Small'], [104, 'Medium'], [144, 'Large'], [196, 'Extra large']];
 const LEAST = 40, MOST = 420;  // a corner can be dragged to any size between

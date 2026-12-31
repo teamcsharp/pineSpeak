@@ -20,7 +20,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, camera, clips, commands, devices, learning, news, pictures, product_icons, references, rewrite, versions
+from . import archive, board, camera, clips, commands, devices, learning, news, pictures, product_icons, references, rewrite, stagefright, versions
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -40,7 +40,7 @@ PARTS = {f"pinelink/{name}": f"pinelink/{place}{name}" for place, names in {
     "window/": ("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html",
                 "pinespeak-voice.html", "pinespeak-menu.html")}.items() for name in names}
 PARTS |= {name: f"integrations/{name}" for name in ("pinespeak-local-asr.py", "pinespeak-live-input.cs")}
-View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated"]
+View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated", "stagefright"]
 
 
 class PlanAnswer(BaseModel):
@@ -344,6 +344,16 @@ class Press(BaseModel):
     model_config = ConfigDict(extra="forbid")
     do: Literal["notebook", "casual", "watch", "command", "dictation", "sync", "none"]
     text: str = Field("", max_length=600)
+
+
+class Transcript(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=2_000_000)
+    video: str = Field("", max_length=300)
+    pc: str = Field("", max_length=100)
+    recorded: float | None = Field(None, gt=0, allow_inf_nan=False)
+    seconds: float | None = Field(None, ge=0, le=864000, allow_inf_nan=False)
 
 
 class MusicExpected(BaseModel):
@@ -1202,6 +1212,15 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     async def casual_view(client=read):
         """Is casual speak on, and which document is being spoken?"""
         return {**await asyncio.to_thread(buttons.casual.view), "split": bool(parts and parts.on), "doing": await buttons.doing()}
+
+    @app.post(base + "/notebook/stagefright")
+    def stagefright_said(req: Transcript, client=write):
+        """What was said in one of StageFright's recordings, from the computer that made it."""
+        try:
+            with store.connection() as db:
+                return stagefright.take(db, req.key, req.text, video=req.video, pc=req.pc, recorded=req.recorded, seconds=req.seconds)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.post(base + "/notebook/music")
     async def music_expected(req: MusicExpected, client=write):
