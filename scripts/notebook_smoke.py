@@ -2607,6 +2607,7 @@ def people(page, app, shots):
     page.evaluate("correctWord('Kimly', null)")
     box = page.locator("#dialog")
     box.locator("input").nth(1).fill("Kim Lee-Montgomery")
+    assert box.locator("#isPerson svg path").count() == 2, "the button has no icon"
     box.locator("#isPerson").click()
     until(lambda: box.locator('select[aria-label="Person"]').input_value() == "Kim Lee-Montgomery" and box.locator(".pickLogo img.person").count() == 1, "the person of that name")
     assert box.locator(".pickLogo").locator("xpath=..").locator("span").first.inner_text() == "Person" and box.locator("select").first.is_hidden()

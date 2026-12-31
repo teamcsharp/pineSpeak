@@ -103,6 +103,11 @@ function serviceNote(output) {
   const said=/^SERVICE: (.*)$/m.exec(String(output||''))?.[1]?.trim();
   return !said?'':said==='installed'?' It is a Windows service now and starts with this computer.':' It starts when you sign in, but not as a Windows service, because Windows did not give permission. Click install again to allow it.';
 }
+// And about the pine tree by the clock.
+function iconNote(output) {
+  const said=/^ICON: (.*)$/m.exec(String(output||''))?.[1]?.trim();
+  return !said?'':said==='installed'?' Its pine tree is by the clock.':said==='hidden'?' Its pine tree is behind the small arrow by the clock; drag it out to keep it in view.':' The icon by the clock is missing: '+said.replace(/^not installed\.\s*/,'');
+}
 function installerProblem(error) {
   const text=String(error?.stderr||'').split(/\r?\n\s*(?:At |\+ )/)[0].replace(/\s+/g,' ').trim();
   return text.replace(/^.*?\.ps1\s*:\s*/i,'').slice(0,240)||(/timed out/.test(error?.message||'')?'The installation took longer than 10 minutes.':'The PineLink installer did not finish.');
@@ -2095,7 +2100,7 @@ function install(options){
     try{
       // Asks Windows for permission once, to add the service that starts with the computer.
       let service='';
-      try{service=serviceNote(await child('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',installer,'-SystemService'],'',600000));}
+      try{const said=await child('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',installer,'-SystemService'],'',600000);service=iconNote(said)+serviceNote(said);}
       catch(error){throw Error(installerProblem(error));}
       const url=(process.env.PINELINK_URL||'http://127.0.0.1:8189').replace(/\/+$/,'');
       for(let i=0;i<24;i++){
@@ -2201,4 +2206,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,setOwnProjects,projectsIn,entryProjects,install,installerProblem,serviceNote,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,setOwnProjects,projectsIn,entryProjects,install,installerProblem,serviceNote,iconNote,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

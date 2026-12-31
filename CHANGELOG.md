@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+Installing PineLink from Pine Box now puts its pine tree in view by the clock. Windows 11 hides every new icon behind the small arrow, so it looked as if nothing was installed. The install button also says so when the icon could not be made.
+
 PineNote has an MCP tab with every command of every connected system: gBox, PineCam and Spark's own tools. Give a command words of your own, also a keyword such as 4926, and saying them to the pendant or Nabu runs it. What you say after them can be its input: "forty-five seconds" arrives as 45.
 
 A corrected word can be a person instead of a product: press the person icon in Correct a Word. It is written as their name from then on, and their picture lists everything said to them or about them.

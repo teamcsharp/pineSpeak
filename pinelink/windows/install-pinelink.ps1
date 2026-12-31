@@ -145,6 +145,26 @@ public class PineLinkHost : ServiceBase
 }
 '@
 
+# Windows 11 puts every new icon behind the small arrow by the clock. Take this one out of there. Someone who hid
+# it by hand keeps it hidden, unless they press install. Returns whether Windows knows the icon yet.
+function Show-TrayIcon([string]$Exe, [bool]$Asked, [string]$Root = "HKCU:\Control Panel\NotifyIconSettings", [int]$Tries = 20) {
+  if (-not (Test-Path $Root)) { return $true }  # Windows 10 shows it by itself
+  for ($i = 0; $i -lt $Tries; $i++) {
+    $found = $false
+    foreach ($key in @(Get-ChildItem $Root -ErrorAction SilentlyContinue)) {
+      $icon = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
+      if ("$($icon.ExecutablePath)" -ne $Exe) { continue }
+      $found = $true
+      if ($null -eq $icon.IsPromoted -or ($Asked -and $icon.IsPromoted -ne 1)) {
+        New-ItemProperty -Path $key.PSPath -Name IsPromoted -PropertyType DWord -Value 1 -Force | Out-Null
+      }
+    }
+    if ($found) { return $true }
+    Start-Sleep -Milliseconds 500
+  }
+  return $false
+}
+
 function Get-Csc {
   $fw = @("Framework64", "Framework") | ForEach-Object { Join-Path $env:WINDIR "Microsoft.NET\$_\v4.0.30319" } | Where-Object { Test-Path (Join-Path $_ "csc.exe") } | Select-Object -First 1
   if (-not $fw) { throw "The C# compiler that comes with Windows was not found." }
@@ -405,7 +425,9 @@ Start-ScheduledTask -TaskName $TaskName
 Write-Host "Registered and started Windows background service task '$TaskName'."
 
 # Register & start the Pine Tree system tray icon by the Windows clock
-if (Test-Path $TrayExe) {
+if (-not (Test-Path $TrayExe)) {
+  Write-Host "ICON: not installed. $(if (Test-Path $TrayCs) { 'Windows could not build it' } else { 'This copy of the installer came without it' })."
+} else {
   $TrayTaskName = "PineLinkTray"
   $TrayAction = New-ScheduledTaskAction -Execute $TrayExe -WorkingDirectory $InstallDir
   $TrayTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
@@ -426,7 +448,16 @@ if (Test-Path $TrayExe) {
     -Description "PineLink pine-tree system tray icon for status, service management, and transcript history." `
     -Force | Out-Null
   Start-ScheduledTask -TaskName $TrayTaskName
-  Write-Host "Started PineLink pine-tree tray icon by the clock."
+  $InThisSession = { @(Get-Process PineLinkTray -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId }).Count -gt 0 }
+  for ($i = 0; $i -lt 10 -and -not (& $InThisSession); $i++) { Start-Sleep -Milliseconds 300 }
+  if (-not (& $InThisSession)) { Start-Process $TrayExe -WorkingDirectory $InstallDir; Start-Sleep -Milliseconds 1500 }
+  if (-not (& $InThisSession)) {
+    Write-Host "ICON: not installed. It was built, but it does not start."
+  } elseif (Show-TrayIcon $TrayExe ([bool]$SystemService)) {
+    Write-Host "ICON: installed"
+  } else {
+    Write-Host "ICON: hidden"
+  }
 }
 
 if ($SystemService) {
