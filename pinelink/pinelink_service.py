@@ -1592,7 +1592,7 @@ class StandIn:
     KINDS = {".mp3", ".wav", ".ogg", ".opus", ".m4a", ".flac"}
 
     def __init__(self, saved: Any, launch: Any = None) -> None:
-        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": self.SONGS, "file": "", "tune": self.TUNES})
+        self.settings = self.clean(saved if isinstance(saved, dict) else {}, {"style": "off", "volume": 0.5, "level": 1.0, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": self.SONGS, "file": "", "tune": self.TUNES})
         self.real = ""  # the microphone Windows had as its default before the virtual one took that place
         self.launch = launch
         self._change = threading.Condition()
@@ -1612,8 +1612,9 @@ class StandIn:
         new = dict(old)
         if asked.get("style") in cls.STYLES:
             new["style"] = asked["style"]
-        if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
-            new["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
+        for key in ("volume", "level"):  # level: 1 is as loud as the voice it replaces. volume is what came before it, for an older window
+            if isinstance(asked.get(key), (int, float)) and not isinstance(asked[key], bool) and asked[key] == asked[key]:
+                new[key] = round(min(1.0, max(0.0, float(asked[key]))), 3)
         for key in ("follow", "everywhere", "talkback", "tinkle"):
             if isinstance(asked.get(key), bool):
                 new[key] = asked[key]
@@ -1961,7 +1962,7 @@ class AnxietySound:
             self.settings["sound"] = asked["sound"]
         if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
             self.settings["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
-        for key, least, most in (("over_volume", 0.0, 1.0), ("long", 0.4, 4.0), ("back", 0.5, 120.0), ("wait", 0.5, 3.0), ("fade", 0.0, 3.0)):
+        for key, least, most in (("over_volume", 0.0, 1.0), ("long", 0.4, 1.5), ("back", 0.5, 120.0), ("wait", 0.5, 3.0), ("fade", 0.0, 3.0)):
             if isinstance(asked.get(key), (int, float)) and not isinstance(asked[key], bool):
                 self.settings[key] = round(min(most, max(least, float(asked[key]))), 3)
         if asked.get("begin") in ("auto", "fixed", "start"):  # where in the music: so that it ends with the words, a fixed time before its end, or its beginning

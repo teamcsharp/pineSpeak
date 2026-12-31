@@ -13,8 +13,10 @@ import pinelink_service as service  # noqa: E402
 
 
 def test_only_sensible_choices_are_kept():
-    s = service.StandIn({"style": "nonsense", "volume": 9, "follow": "yes", "mic": 4, "other": 1})
-    assert s.settings == {"style": "off", "volume": 1.0, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": s.SONGS, "file": "", "tune": s.TUNES}
+    s = service.StandIn({"style": "nonsense", "volume": 9, "level": float("nan"), "follow": "yes", "mic": 4, "other": 1})
+    assert s.settings == {"style": "off", "volume": 1.0, "level": 1.0, "follow": True, "everywhere": True, "talkback": False, "tinkle": False, "mic": "", "folder": s.SONGS, "file": "", "tune": s.TUNES}
+    s.change({"level": .4})
+    assert s.settings["level"] == .4
     s.change({"style": "wah", "volume": 0.25, "folder": ' "D:\\Songs" '})
     assert (s.settings["style"], s.settings["volume"], s.settings["folder"]) == ("wah", 0.25, "D:\\Songs")
 

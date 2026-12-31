@@ -8,12 +8,23 @@ const DSP=`
 const TAU=Math.PI*2,clamp=(x,a,b)=>x<a?a:x>b?b:x;
 // A saw without the harshness of its jump: p is where it is, d how far it goes with each sample.
 const saw=(p,d)=>2*p-1-(p<d?2*p/d-p*p/(d*d)-1:p>1-d?(p-1)*(p-1)/(d*d)+2*(p-1)/d+1:0);
+// how loud each sound is by itself
+const USUAL={wah:.085,brr:.095,robot:.13,melody:.088,chorus:.17,tinkle:.17,chord:.17,lofi:.125,hiphop:.13,dubstep:.125,violin:.15};
 class Voice extends AudioWorkletProcessor{
- constructor(){super();this.pace=1;this.drums=1;this.set={style:'wah',volume:.5,follow:true};this.on=false;this.w=0;this.from=0;this.gone=0;this.len=.012;this.last=0;this.heat=0;this.loud=0;this.usual=0;this.talked=0;this.beatAt=0;this.beat=0;this.kick=0;this.kickP=0;this.snare=0;this.snareP=0;this.hat=0;this.hatFall=30;this.noise=0;this.body=0;this.sub=0;this.subP=0;this.subF=55;this.growl=0;this.growlP=0;this.growlLfo=0;this.gl=0;this.gb=0;this.ep=[];this.duck=0;this.fill=false;this.tapeP=0;this.mix=0;this.env=0;this.slow=0;this.peak=.05;this.ph=0;this.lp=0;this.bp=0;this.lfo=0;this.wob=0;this.f=150;this.want=150;
+ constructor(){super();this.pace=1;this.drums=1;this.set={style:'wah',level:1,follow:true};this.vs=.0016;this.vsT=0;this.ss=0;this.ssT=0;this.ssOf='';this.even=0;this.heard=0;this.said=0;this.on=false;this.w=0;this.from=0;this.gone=0;this.len=.012;this.last=0;this.heat=0;this.loud=0;this.usual=0;this.talked=0;this.beatAt=0;this.beat=0;this.kick=0;this.kickP=0;this.snare=0;this.snareP=0;this.hat=0;this.hatFall=30;this.noise=0;this.body=0;this.sub=0;this.subP=0;this.subF=55;this.growl=0;this.growlP=0;this.growlLfo=0;this.gl=0;this.gb=0;this.ep=[];this.duck=0;this.fill=false;this.tapeP=0;this.mix=0;this.env=0;this.slow=0;this.peak=.05;this.ph=0;this.lp=0;this.bp=0;this.lfo=0;this.wob=0;this.f=150;this.want=150;
   this.mono=new Float32Array(1024);this.mn=0;this.dec=0;this.dc=0;this.grain=Math.round(sampleRate*.11);this.a=new Float32Array(this.grain);this.b=new Float32Array(this.grain);this.g=0;this.hold=0;this.hn=0;this.ring=0;this.st=0;
   this.notes=[];this.next=0;this.step=4;this.seen=.75;this.count=0;this.pads=[];this.padAt=0;this.padN=0;this.warm=0;this.warm2=0;this.room=new Float32Array(8192);this.rw=0;this.sway=0;this.swell=0;this.keys=[];this.keyN=0;this.rest=1;this.since=9;this.kl=0;this.kb=0;this.wow=0;this.flut=0;this.hiss=0;this.pop=0;this.low=0;this.lowF=0;this.bright=0;this.bells=[];this.bellAt=0;this.run=6;this.tone=0;this.air=new Float32Array(16384);this.aw=0;
   this.vm=74;this.vf=0;this.vgo=0;this.va=0;this.vp=[0,0];this.vage=0;this.vhold=0;this.vlfo=0;this.vup=0;this.vlow=[];this.vlp=0;this.vlq=0;this.body3=[[283,.9],[487,.8],[1180,.55],[2750,.4]].map(([f,g])=>({k:2*Math.sin(Math.PI*f/sampleRate),g,l:0,b:0}));this.hall=[3203,3907,4481,5417].map(n=>({x:new Float32Array(n),n:0,l:0}));this.haze=[467,1201].map(n=>({x:new Float32Array(n),n:0}));this.vk=0;
   this.port.onmessage=e=>{const d=e.data;if(d.set)this.set=d.set;if('on' in d){if(d.on&&!this.on){this.vhold=0;this.beat=0;this.beatAt=0;this.last=0;this.run=6;this.tone=0;this.bellAt=0;}if(!d.on&&this.on)this.close();this.on=d.on;}};}
+ // The sound is as loud as the voice it replaces: x is the voice, y the sound, both by their power over time.
+ // The voice counts only while it speaks. The sound's own loudness is known roughly beforehand, so that the first note fits.
+ match(x,y,lvl,quiet){const T=sampleRate,s=this.set;if(!quiet&&lvl>.35&&this.env>.25*Math.sqrt(this.vs)*(this.vsT>1?1:0))this.said=T*.25;else if(this.said>0)this.said--;
+  if(this.said>0){this.vsT=Math.min(30,this.vsT+1/T);this.vs+=(x*x-this.vs)/(T*(.3+this.vsT));}
+  if(this.ssOf!==s.style){this.ssOf=s.style;this.ss=(USUAL[s.style]||.12)**2;this.ssT=.6;this.even=0;}
+  if(y*y>1e-7)this.heard=T*.2;else if(this.heard>0)this.heard--;
+  if(this.on&&this.w>.5&&this.heard>0){this.ssT=Math.min(5,this.ssT+1/T);this.ss+=(y*y-this.ss)/(T*this.ssT);}
+  const goal=clamp(Math.sqrt(clamp(this.vs,1.6e-5,.06)/Math.max(this.ss,1e-6)),.01,5);if(!this.even||!this.on&&!this.w)this.even=goal;else if(this.on)this.even+=(goal-this.even)/(T*.5);
+  return this.even*(s.level??1);}
  // The end of a recording: music comes to rest on a last quiet chord and dies away, and the bells run down once.
  close(){const s=this.set,own=['chorus','tinkle','chord','melody','lofi','hiphop','dubstep','violin'].includes(s.style),bells=s.style==='tinkle'||s.tinkle;this.gone=0;this.from=this.w;this.last=1;this.len=['off','silence'].includes(s.style)?.012:own?4.6:bells?3.6:['radio','songs','file'].includes(s.style)?1.8:.012;this.padAt=0;this.padN=2;this.beatAt=Math.round(sampleRate*.12);this.next=Math.round(sampleRate*.3);this.run=12;this.tone=11;this.bellAt=Math.round(sampleRate*.25);}
  pitch(){const x=this.mono,n=1024,sr=sampleRate/4;let e=0;for(let i=0;i<n;i++)e+=x[i]*x[i];if(e/n<1e-6)return;let best=0,at=0;const lo=Math.floor(sr/340),hi=Math.floor(sr/75);
@@ -107,7 +118,7 @@ class Voice extends AudioWorkletProcessor{
    const quiet=this.env<.0025,lvl=quiet?0:clamp(this.env/this.peak*1.5,0,1);this.feel(quiet);
    this.dc+=x;if(++this.dec===4){this.mono[this.mn++]=this.dc/4;this.dc=0;this.dec=0;if(this.mn===1024){this.pitch();this.mn=0;}}
    const goal=this.on?1:0;this.mix+=clamp(goal-this.mix,-fade,fade);
-   dry[i]=x*(1-this.mix);let y=0;
+   dry[i]=x*(1-this.mix);let y=0,own=0;
    if(this.on)this.w+=clamp(1-this.w,-fade,fade);else if(this.w>0){this.gone+=1/T;const q=this.gone/this.len;this.w=q>=1?0:this.from*Math.cos(q*Math.PI/2)**2;}
    if(this.mix>0||this.w>0){
     if(s.style==='wah'||s.style==='brr'){const semi=Math.round(12*Math.log2(this.want/55)),f=55*Math.pow(2,semi/12);this.f+=(f-this.f)*.0012;this.wob+=5.2/T;const hz=this.f*(1+.012*Math.sin(TAU*this.wob));this.ph+=hz/T;if(this.ph>=1)this.ph-=1;
@@ -124,9 +135,10 @@ class Voice extends AudioWorkletProcessor{
     else if(s.style==='violin'){this.swell+=((quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.4,0,1))-this.swell)*(1/(T*.6));y=this.violin(q)*(s.follow?.8+.2*this.swell:1);}
     else if(s.style==='radio'||s.style==='songs'||s.style==='file'){const c=song?.length?(song[0][i]+(song[1]?song[1][i]:song[0][i]))/2:0,l=quiet&&this.slow<.002?0:clamp(this.slow/this.peak*2.2,0,1);this.seen+=((.75+.25*l)-this.seen)*.00005;y=c*(s.follow?this.seen:1);}
     if(['wah','brr','robot'].includes(s.style))y*=this.mix;
+    own=y;  // without the added bells, which stay soft
     if(s.style==='tinkle'||s.tinkle&&s.style!=='off'&&s.style!=='silence')y=clamp(y+this.tinkle(),-1,1);
    }
-   wet[i]=y*this.w*s.volume;}
+   wet[i]=y*this.w*this.match(x,own,lvl,quiet);}
   if(++this.count%60===0)this.port.postMessage({level:this.env/this.peak,raw:this.env});
   return true;}}
 registerProcessor('voice',Voice);`;
@@ -137,12 +149,12 @@ const devices=async()=>{const all=await navigator.mediaDevices.enumerateDevices(
  out:all.find(d=>d.kind==='audiooutput'&&!['default','communications'].includes(d.deviceId)&&VIRTUAL.test(d.label))};};
 async function engine(sink,preview){const ctx=new AudioContext({latencyHint:'interactive',sampleRate:48000});
  try{if(sink)await ctx.setSinkId(sink);await ctx.audioWorklet.addModule(module_);
- const node=new AudioWorkletNode(ctx,'voice',{numberOfInputs:2,numberOfOutputs:2,outputChannelCount:[1,1]}),squash=new DynamicsCompressorNode(ctx,{threshold:-9,ratio:12,attack:.003,release:.15}),delay=new DelayNode(ctx,{delayTime:.19,maxDelayTime:1}),back=new GainNode(ctx,{gain:0}),tail=new GainNode(ctx,{gain:0}),player=new Audio();
- player.loop=true;ctx.createMediaElementSource(player).connect(node,0,1);if(!preview)node.connect(ctx.destination,0);node.connect(squash,1);node.connect(delay,1);delay.connect(back).connect(delay);delay.connect(tail).connect(squash);squash.connect(ctx.destination);
+ const node=new AudioWorkletNode(ctx,'voice',{numberOfInputs:2,numberOfOutputs:2,outputChannelCount:[1,1]}),squash=new DynamicsCompressorNode(ctx,{threshold:-9,knee:0,ratio:12,attack:.003,release:.15}),even=new GainNode(ctx,{gain:10**(-8.25*.6/20)}),delay=new DelayNode(ctx,{delayTime:.19,maxDelayTime:1}),back=new GainNode(ctx,{gain:0}),tail=new GainNode(ctx,{gain:0}),player=new Audio();
+ player.loop=true;ctx.createMediaElementSource(player).connect(node,0,1);if(!preview)node.connect(ctx.destination,0);node.connect(squash,1);node.connect(delay,1);delay.connect(back).connect(delay);delay.connect(tail).connect(squash);squash.connect(even).connect(ctx.destination);
  // What goes into the virtual microphone, for the small meter in the bubble.
- const ear=new AnalyserNode(ctx,{fftSize:2048,smoothingTimeConstant:.45,minDecibels:-78,maxDecibels:-24});squash.connect(ear);if(!preview)node.connect(ear,0);
+ const ear=new AnalyserNode(ctx,{fftSize:2048,smoothingTimeConstant:.45,minDecibels:-78,maxDecibels:-24});even.connect(ear);if(!preview)node.connect(ear,0);
  // Talkback: the same sound on this computer's own speakers or headphones, never your voice.
- const aside=preview?null:new MediaStreamAudioDestinationNode(ctx),talk=new Audio();let hush=0;if(aside){squash.connect(aside);talk.srcObject=aside.stream;}
+ const aside=preview?null:new MediaStreamAudioDestinationNode(ctx),talk=new Audio();let hush=0;if(aside){even.connect(aside);talk.srcObject=aside.stream;}
  let stream=null;const plain=n=>n.replace(/\(\d+- /,'(').toLowerCase(),{mics}=await devices(),said=await navigator.mediaDevices.enumerateDevices(),usual=said.find(d=>d.kind==='audioinput'&&d.deviceId==='default');
  // The virtual microphone may be the one Windows gives out. It must never be fed with itself.
  const wanted=set.mic&&(mics.find(m=>m.name===set.mic)||mics.find(m=>plain(m.name)===plain(set.mic)))||(usual&&/steam streaming|cable output|voicemeeter/i.test(usual.label)?mics[0]:null);
@@ -194,13 +206,15 @@ function nerveStop(fade=.09){const p=nerve.playing;if(!p)return;nerve.playing=nu
 // The short sounds, as the recording stops and when the words are there: made here, or a part of a video.
 function nerveClips(all){for(const k of nerve.clips.keys())if(all[k.split(':')[0]]!==+k.split(':')[1])nerve.clips.delete(k);
  for(const [id,at]of Object.entries(all)){const k=id+':'+at;if(!nerve.clips.has(k))nerve.clips.set(k,(async()=>{try{return await nerveReady().decodeAudioData(await stand.anxiety(id));}catch(e){console.warn('A sound could not be read: '+e.message);return null;}finally{nerveRest();}})());}}
-function nerveHush(fade,own){const l=nerve.last;if(!l||own&&!l.clip)return;nerve.last=null;const t=nerve.ctx.currentTime;l.out.gain.setValueAtTime(l.out.gain.value,t);l.out.gain.linearRampToValueAtTime(0,t+fade);setTimeout(()=>l.out.disconnect(),fade*1000+60);}
-async function nerveLast(kind,volume,hold=0){nerveHush(.05);if(kind==='none')return;const cue=nerve.cue,c=nerveReady(),k=[...nerve.clips.keys()].find(k=>k.startsWith(kind+':')),clip=k&&await nerve.clips.get(k);if(cue!==nerve.cue||/^[0-9a-f]{12}$/.test(kind)&&!clip)return;
- const out=new GainNode(c,{gain:1});out.connect(c.destination);nerve.last={out,clip:!!clip,rolling:hold>0};let long=nerve.long+.2;if(clip){const s=new AudioBufferSourceNode(c,{buffer:clip}),g=new GainNode(c,{gain:volume});s.connect(g).connect(out);s.start();long=clip.duration;}else {nerveOver(c,out,kind,volume,c.currentTime+.02,nerve.long,hold);if(hold)long=nerve.long+hold;}
+function nerveHush(fade,own){const l=nerve.last;if(!l||own&&!l.clip)return;nerve.last=null;const t=nerve.ctx.currentTime,now=l.out.gain.value;l.out.gain.cancelScheduledValues(t);l.out.gain.setValueAtTime(now,t);l.out.gain.linearRampToValueAtTime(0,t+fade);setTimeout(()=>l.out.disconnect(),fade*1000+60);}
+// A drumroll with its stroke never lasts longer than this, in seconds. With `hold` it waits for the words, and ends by itself if they are late.
+const ROLL=2,STROKE=.4;
+async function nerveLast(kind,volume,hold=false){nerveHush(.05);if(kind==='none')return;const cue=nerve.cue,c=nerveReady(),k=[...nerve.clips.keys()].find(k=>k.startsWith(kind+':')),clip=k&&await nerve.clips.get(k);if(cue!==nerve.cue||/^[0-9a-f]{12}$/.test(kind)&&!clip)return;
+ const out=new GainNode(c,{gain:1});out.connect(c.destination);const roll=kind==='roll'&&!clip,lead=roll?Math.min(nerve.long,ROLL-STROKE-.1):nerve.long,most=hold?ROLL-STROKE:ROLL;nerve.last={out,clip:!!clip,rolling:roll&&hold?performance.now()+most*1000:0};let long=lead+.2;if(clip){const s=new AudioBufferSourceNode(c,{buffer:clip}),g=new GainNode(c,{gain:volume});s.connect(g).connect(out);s.start();long=clip.duration;}else {nerveOver(c,out,kind,volume,c.currentTime+.02,lead,roll&&hold?most-lead:0);if(roll){long=most;const t=c.currentTime;out.gain.setValueAtTime(1,t+most-.15);out.gain.linearRampToValueAtTime(0,t+most);}}
  const p=nerve.playing;if(p){const t=c.currentTime,g=p.gain.gain;g.cancelScheduledValues(t);g.setValueAtTime(g.value,t);g.linearRampToValueAtTime(p.volume*.35,t+.08);g.setValueAtTime(p.volume*.35,t+Math.min(long,6));g.linearRampToValueAtTime(p.volume,t+Math.min(long,6)+.5);} // the music steps back for it, and goes on
  nerve.until=Date.now()+(long+4)*1000;nerveRest();}
 // The words are typed: the drumroll breaks off into its last stroke.
-function nerveStroke(volume){nerveHush(.03);const c=nerveReady(),out=new GainNode(c,{gain:1});out.connect(c.destination);nerve.last={out};nerveOver(c,out,'roll',volume,c.currentTime+.005,0);nerve.until=Date.now()+5400;nerveRest();}
+function nerveStroke(volume){nerveHush(.03);const c=nerveReady(),out=new GainNode(c,{gain:1});out.connect(c.destination);nerve.last={out};nerveOver(c,out,'roll',volume,c.currentTime+.005,0);out.gain.setValueAtTime(1,c.currentTime+.08);out.gain.linearRampToValueAtTime(0,c.currentTime+STROKE);nerve.until=Date.now()+5400;nerveRest();}
 function nerveOver(c,to,kind,volume,at=c.currentTime+.02,long=1.4,hold=0){const note=(type,f0,f1,from,long,loud)=>{const o=new OscillatorNode(c,{type,frequency:f0}),g=new GainNode(c,{gain:0});o.frequency.setValueAtTime(f0,at+from);if(f1!==f0)o.frequency.exponentialRampToValueAtTime(f1,at+from+long*.35);g.gain.setValueAtTime(0,at+from);g.gain.linearRampToValueAtTime(loud*volume,at+from+.006);g.gain.exponentialRampToValueAtTime(.0004,at+from+long);o.connect(g).connect(to);o.start(at+from);o.stop(at+from+long+.02);};
  if(kind==='roll'){volume*=.85;const rate=c.sampleRate,noise=new AudioBuffer({length:Math.ceil(rate*(long+hold+1.4)),sampleRate:rate}),d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
   const src=new AudioBufferSourceNode(c,{buffer:noise}),band=new BiquadFilterNode(c,{type:'bandpass',frequency:2100,Q:.55}),g=new GainNode(c,{gain:0});src.connect(band).connect(g).connect(to);
@@ -217,8 +231,8 @@ stand.on('voice',m=>{if(m.anxiety!==undefined){const mark=m.anxiety?.mark||'';ne
   else if(first){}
   else if(what==='switch')void(async()=>{if(music&&!nerve.playing)await nervePlay(music,back);await nerveLast(nerve.over,volume);})();
   else if(what==='try-over'||what==='try-done')void nerveLast(what==='try-done'?nerve.done:nerve.over,volume);
-  else if(what==='roll')void nerveLast('roll',volume,8); // rolls on until the words are typed
-  else if(what==='over'){nerveStop(.3);if(nerve.last?.rolling)nerveStroke(volume);else void nerveLast(nerve.done,volume);}
+  else if(what==='roll')void nerveLast('roll',volume,true); // until the words are typed, or its time is up
+  else if(what==='over'){nerveStop(.3);const till=nerve.last?.rolling;if(nerve.done!=='roll')void nerveLast(nerve.done,volume);else if(!till||performance.now()<till)nerveStroke(volume);else nerve.last=null;} // no roll once the words are there
   else if(what==='end'){nerveStop(.6);nerveHush(.6,true);} // the words are there: a drumroll may finish
   else{nerveStop(.25);nerveHush(.09);}}
  if(m.recording!==undefined&&m.recording!==recording){recording=m.recording;void live?.on(recording);void report().catch(()=>{});if(!recording&&due)setTimeout(()=>{if(!recording&&due)void renew(true);},5000);}

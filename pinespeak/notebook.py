@@ -40,7 +40,7 @@ PARTS = {f"pinelink/{name}": f"pinelink/{place}{name}" for place, names in {
     "window/": ("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html",
                 "pinespeak-voice.html", "pinespeak-menu.html")}.items() for name in names}
 PARTS |= {name: f"integrations/{name}" for name in ("pinespeak-local-asr.py", "pinespeak-live-input.cs")}
-View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated", "stagefright"]
+View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated", "stagefright", "short"]
 
 
 class PlanAnswer(BaseModel):

@@ -10,14 +10,14 @@ function voice(style, follow = true, tinkle = false) {
   // Not in a context of its own: there every use of a name is looked up, which makes the sums twenty times slower.
   new Function('sampleRate', 'AudioWorkletProcessor', 'registerProcessor', code)(RATE, class { constructor() { this.port = {postMessage() {}}; } }, (_, c) => { made = c; });
   const v = new made();
-  v.port.onmessage({data: {set: {style, volume: 1, follow, tinkle}}});
+  v.port.onmessage({data: {set: {style, level: 1, follow, tinkle}}});
   return v;
 }
 // Syllables four times a second at 130 Hz while talking(t) says so.
-function run(v, seconds, talking) {
+function run(v, seconds, talking, loud = .2) {
   const out = new Float32Array(seconds * RATE), dry = new Float32Array(128), wet = new Float32Array(128), mic = new Float32Array(128);
   for (let at = 0; at + 128 <= out.length; at += 128) {
-    for (let i = 0; i < 128; i++) { const t = (at + i) / RATE; mic[i] = talking(t) ? .2 * Math.max(0, Math.sin(2 * Math.PI * 4 * t)) * (2 * ((t * 130) % 1) - 1) : 0; }
+    for (let i = 0; i < 128; i++) { const t = (at + i) / RATE; mic[i] = talking(t) ? loud * Math.max(0, Math.sin(2 * Math.PI * 4 * t)) * (2 * ((t * 130) % 1) - 1) : 0; }
     v.process([[mic], []], [[dry], [wet]]);
     out.set(wet, at);
   }
@@ -32,6 +32,14 @@ for (const style of ['wah', 'brr', 'robot', 'melody', 'chorus', 'tinkle', 'chord
   const x = run(v, 6, () => true);
   assert.ok(x.every(y => Number.isFinite(y) && Math.abs(y) <= 1));
   assert.ok(rms(x, 1, 6) > .03, `level ${rms(x, 1, 6)}`);
+});
+test('every sound is as loud as the voice it replaces, and softer when asked', () => {
+  const heard = (style, loud, level = 1) => { const v = voice(style); v.port.onmessage({data: {set: {style, level, follow: true}}}); run(v, 5, () => true, loud); v.port.onmessage({data: {on: true}}); const x = run(v, 14, () => true, loud); return [rms(x, 0, 1), rms(x, 4, 14)]; };
+  const spoken = loud => { const x = new Float32Array(4 * RATE); for (let i = 0; i < x.length; i++) { const t = i / RATE; x[i] = loud * Math.max(0, Math.sin(2 * Math.PI * 4 * t)) * (2 * ((t * 130) % 1) - 1); } return rms(x, 0, 4); };
+  for (const loud of [.04, .3]) for (const style of ['wah', 'robot', 'chorus', 'lofi', 'violin']) { const [first, rest] = heard(style, loud), own = spoken(loud); assert.ok(rest > .6 * own && rest < 1.5 * own, `${style}: ${rest} for a voice of ${own}`); assert.ok(first < 1.5 * own, `${style} begins at ${first} for ${own}`); }
+  const [, full] = heard('violin', .2), [, half] = heard('violin', .2, .5);
+  assert.ok(half / full > .3 && half / full < .7,  // other notes each time
+    `${half} of ${full}`);
 });
 test('the bells ring softly at the start and now and then, and can be added to any sound', () => {
   const heard = (style, tinkle, seconds) => { const v = voice(style, true, tinkle); v.port.onmessage({data: {on: true}}); return run(v, seconds, () => true); };

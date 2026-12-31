@@ -24,6 +24,30 @@ def put(box, text=FILE, name="sf-1798661696920-003adf-0304.md"):
     (box / name).write_text(text, encoding="utf-8")
 
 
+def test_a_text_begins_with_a_capital_letter():
+    from pinespeak import archive
+    assert archive.begin("max in the 5 hour 2.\n\nand \u2026 so on") == "Max in the 5 hour 2.\n\nAnd \u2026 so on"
+    for same in ("vidBox does it.", "gBox, go", "5 of them", "Already", "", "iPhone"):
+        assert archive.begin(same) == same
+    assert archive.begin("\u201cwell\u201d, they said") == "\u201cWell\u201d, they said"
+
+
+def test_recordings_of_a_few_words_are_not_listed(pinelink, tmp_path):  # noqa: F811
+    box, listed = tmp_path / "out", lambda view: {i["text"]: i for i in pinelink.spark.get("/notebook/pages?view=" + view)[1]["items"]}  # noqa: E731
+    said = ["Never", "Oh shit.", "Music for now.", "[music]", "This one has five words.", "But this one has six words."]
+    for n, text in enumerate(said):
+        put(box, FILE.split("So this")[0].replace("-0304", f"-{n:04}") + text, f"{n}.md")
+    link.StageFrightWords(pinelink.spark, box).look()
+    assert list(listed("stagefright")) == said[-1:] and pinelink.spark.get("/notebook/days")[1]["counts"]["stagefright"] == 1
+    assert {t: i["short"] for t, i in listed("short").items()} == dict(zip(said, (1, 2, 3, 0, 5)))
+    assert pinelink.spark.get("/notebook/days")[1]["counts"]["short"] == 5
+    assert not listed("failed") and not listed("all")
+    # One that is kept by hand is listed like any other.
+    pid = listed("short")["Oh shit."]["id"]
+    assert pinelink.spark.post("/notebook/pages/" + pid, {"whole": True})[0] == 200
+    assert set(listed("stagefright")) == {"Oh shit.", said[-1]} and len(listed("short")) == 4
+
+
 def test_every_transcript_is_kept_in_a_list_of_its_own(pinelink, tmp_path):  # noqa: F811
     box = tmp_path / "out"
     r = link.StageFrightWords(pinelink.spark, box)

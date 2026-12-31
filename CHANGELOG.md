@@ -2,6 +2,14 @@
 
 ## December 31, 2026
 
+What others hear instead of your voice is now as loud as your voice. PineSpeak measures how loud you speak and how loud the sound is, and matches them. In the widget's right-click menu, Others hear instead, a line below In every program shows the volume and opens a slider that makes it softer. The slider in PineNote does the same.
+
+The drumroll never lasts longer than two seconds. If the words are late it ends by itself, and it no longer starts once they are there.
+
+StageFright recordings with fewer than six words are not listed any more. In the StageFright list, the dot at the top shows them, sorted by one, two, three, four and five words, and deletes them as a set or in part. The tick puts one into the list. Their words, and the titles in every list, begin with a capital letter.
+
+Pictures and films beside a page have their own shape, without black borders, and follow a crop at once.
+
 Drag the name of a StageFright recording, such as seg-0375.mkv, from under an entry's title into a page: the video lands there as an MP4 with its sound, under 20 MB, and stays when vidBox deletes the recording. A click on that name lists what was said in the recording again.
 
 The MCP tab also has the commands of the programs on your computers: DocBox, vidBox and fBox. Words you give them work from the pendant and Nabu too. When two computers have the same program, the one you used last gets the command. fBox opens its own window to run a command.

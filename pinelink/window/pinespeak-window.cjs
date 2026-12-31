@@ -624,7 +624,7 @@ function optionsMenu(mutes, standing, nerves) {
     ...anxietyMenu(nerves),
     ...(mutes?.supported && typeof mutes.microphone === 'boolean' ? [{type: 'separator'}, ...(typeof mutes.screenshot === 'boolean' ? [{label: 'Screenshot with each prompt', submenu: [mute('On', 'screenshot'), {type: 'separator'}, ...(mutes.screenshot_when ? [...[['start', 'As I begin to speak'], ['press', "Only when I press the pendant's button while I speak"]].map(([k, label]) =>
       ({label, type: 'radio', checked: mutes.screenshot_when === k, click: () => void ask('/local/mute', {screenshot_when: k}).catch(e => note(e.message))})), {type: 'separator'}] : []), ...[['paste', 'Paste it right after the words'], ['copy', 'Leave it on the clipboard'], ['keep', 'Only keep it on the page'], ['draw', 'Open it to crop and draw']].map(([k, label]) =>
-      ({label, type: 'radio', checked: mutes.screenshot_then === k, click: () => void ask('/local/mute', {screenshot_then: k}).catch(e => note(e.message))}))]}] : []), mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(typeof mutes.document === 'boolean' ? [mute('Speak into the open document', 'document')] : []), ...(typeof mutes.sound_name === 'boolean' ? [mute('Show the name of the sound', 'sound_name')] : []), ...(standing?.supported ? [{label: 'Others hear instead', submenu: [...(typeof standing.settings.talkback === 'boolean' ? [{label: 'Talkback: I hear it too', type: 'checkbox', checked: standing.settings.talkback, click: m => void ask('/local/voice', {talkback: m.checked}).catch(e => note(e.message))}] : []), ...(typeof standing.settings.tinkle === 'boolean' ? [{label: 'Add tinkling to the sound', type: 'checkbox', checked: standing.settings.tinkle || standing.settings.style === 'tinkle', enabled: !['off', 'silence', 'tinkle'].includes(standing.settings.style), click: m => void ask('/local/voice', {tinkle: m.checked}).catch(e => note(e.message))}] : []), {label: 'In every program', type: 'checkbox', checked: standing.settings.everywhere === true, click: m => void ask('/local/voice', {everywhere: m.checked}).catch(e => note(e.message))}, {type: 'separator'}, ...STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))]}] : [])] : []),
+      ({label, type: 'radio', checked: mutes.screenshot_then === k, click: () => void ask('/local/mute', {screenshot_then: k}).catch(e => note(e.message))}))]}] : []), mute('Mute while recording', 'enabled'), mute('Mute microphone while recording', 'microphone'), ...(typeof mutes.document === 'boolean' ? [mute('Speak into the open document', 'document')] : []), ...(typeof mutes.sound_name === 'boolean' ? [mute('Show the name of the sound', 'sound_name')] : []), ...(standing?.supported ? [{label: 'Others hear instead', submenu: [...(typeof standing.settings.talkback === 'boolean' ? [{label: 'Talkback: I hear it too', type: 'checkbox', checked: standing.settings.talkback, click: m => void ask('/local/voice', {talkback: m.checked}).catch(e => note(e.message))}] : []), ...(typeof standing.settings.tinkle === 'boolean' ? [{label: 'Add tinkling to the sound', type: 'checkbox', checked: standing.settings.tinkle || standing.settings.style === 'tinkle', enabled: !['off', 'silence', 'tinkle'].includes(standing.settings.style), click: m => void ask('/local/voice', {tinkle: m.checked}).catch(e => note(e.message))}] : []), {label: 'In every program', type: 'checkbox', checked: standing.settings.everywhere === true, click: m => void ask('/local/voice', {everywhere: m.checked}).catch(e => note(e.message))}, ...(typeof standing.settings.level === 'number' ? [{label: 'Volume: ' + (standing.settings.level === 1 ? 'as loud as my voice' : Math.round(standing.settings.level * 100) + ' % of my voice') + '...', click: () => openLevel(standing.settings.level)}] : []), {type: 'separator'}, ...STANDINS.map(([id, label]) => ({label, type: 'radio', checked: standing.settings.style === id, click: () => void ask('/local/voice', {style: id}).catch(e => note(e.message))}))]}] : [])] : []),
     {type: 'separator'}, {label: 'Rebuild everything', accelerator: 'F5', registerAccelerator: false, click: () => void rebuildAll()},
     {type: 'separator'}, {label: 'Hide the widget', click: () => switchWidget('off')}];
 }
@@ -730,7 +730,30 @@ ipcMain.handle('list:more', (e, by, offset) => {
   if (!from(e, panel) || !Number.isInteger(offset) || offset < 0 || by && (!Object.hasOwn(NARROW, by.kind) || typeof by.id !== 'string' || by.id.length > 300)) return null;
   return block(by || null, offset).catch(() => null);
 });
-ipcMain.on('list:close', e => { if (from(e, panel)) panel.hide(); });
+ipcMain.on('list:close', e => { if (from(e, panel)) panel.hide(); else if (from(e, dial)) dial.destroy(); });
+// The volume of what others hear. A menu of Windows cannot hold a slider, so it opens one where the menu was.
+let dial = null, dialled = null, dialling = false;
+function openLevel(level) {
+  dial?.destroy();
+  const size = {width: 320, height: 100}, p = screen.getCursorScreenPoint(), a = screen.getDisplayNearestPoint(p).workArea;
+  const w = dial = new BrowserWindow({...size, x: Math.round(Math.max(a.x, Math.min(p.x - 40, a.x + a.width - size.width))), y: Math.round(Math.max(a.y, Math.min(p.y - 30, a.y + a.height - size.height))),
+    show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, title: 'PineSpeak volume', icon: icon(), backgroundColor: '#00000000',
+    webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
+  w.setAlwaysOnTop(true, 'pop-up-menu');
+  w.on('page-title-updated', e => e.preventDefault());
+  w.webContents.on('will-navigate', e => e.preventDefault());
+  w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
+  w.webContents.on('did-finish-load', () => { w.webContents.send('level', level); w.show(); w.focus(); });
+  w.on('blur', () => { if (!w.isDestroyed()) w.destroy(); });
+  w.on('closed', () => { if (dial === w) dial = null; });
+  void w.loadFile(LIST, {hash: 'level'});
+}
+ipcMain.on('list:level', async (e, v) => {
+  if (!from(e, dial) || !(v >= 0 && v <= 1)) return;
+  dialled = v; if (dialling) return;
+  dialling = true;
+  try { while (dialled !== null) { const level = dialled; dialled = null; await ask('/local/voice', {level}); } } catch (x) { note(x.message); } finally { dialling = false; }
+});
 ipcMain.on('list:rebuild', e => { if (from(e, panel)) void rebuildAll(); });
 ipcMain.on('list:options', async (e, x, y) => {
   if (!from(e, panel) || chosen || ![x, y].every(Number.isFinite)) return;

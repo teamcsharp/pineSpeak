@@ -38,7 +38,25 @@ def sure(text):
     return kind(text) in ("silence", "sound", "repeat") or " ".join(_WORD.findall((text or "").lower())) in _NOBODY
 
 
+FEWEST = 6  # words. A recording of StageFright with fewer says nothing worth a line in its list
+
+
+@lru_cache(maxsize=20000)
+def words(text):
+    """How many words a very short text has, or None if it is long enough to be listed."""
+    text = (text or "").strip()
+    if len(text) > LONGEST or _NO_SPACES.search(text):
+        return None
+    n = len(_WORD.findall(_MARKED.sub(" ", text)))
+    return n if n < FEWEST else None
+
+
+# Never one that was kept, changed or filed by hand.
+SHORT = "(short_words(prompts.text) IS NOT NULL AND whole<2 AND page IS NULL AND title IS NULL AND tags='[]' AND projects_set=0 AND parent IS NULL AND filed_day IS NULL AND NOT EXISTS(SELECT 1 FROM prompt_files f WHERE f.page=prompts.id) AND NOT EXISTS(SELECT 1 FROM prompt_book_pages b WHERE b.prompt_id=prompts.id))"
+
+
 def use(db):
+    db.create_function("short_words", 1, words, deterministic=True)
     db.create_function("failed_sure", 1, lambda text: int(sure(text)), deterministic=True)
     db.create_function("failed_kind", 1, kind, deterministic=True)
 

@@ -27,8 +27,18 @@ svg{width:16px;height:16px;flex:none;fill:#a9beb1}button.at>svg:first-child{fill
 #foot{border-top:1px solid #33463b}#foot .lane{color:#e9f1eb}
 #none{padding:8px 12px;color:#a9beb1}
 .human{border-radius:50%!important;object-fit:cover!important;filter:none!important}span.human{display:inline-grid;place-items:center;width:18px;height:18px;background:#2d5d45;color:#edf7f1;font-size:10px;font-weight:650;vertical-align:middle}
+#level{box-sizing:border-box;width:320px;background:#151d18;border:1px solid #33463b;border-radius:6px;padding:12px 14px}#level div{display:flex;justify-content:space-between;gap:12px;margin-bottom:10px}#level output{font-variant-numeric:tabular-nums}
+#level input{display:block;width:100%;height:18px;margin:0;-webkit-appearance:none;background:none;cursor:pointer}#level input::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:linear-gradient(90deg,#7cf2ae var(--at),#33463b var(--at))}#level input::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-5.5px;border-radius:50%;background:#e9f1eb}#level input:focus-visible{outline:1px solid #7cf2ae;outline-offset:3px;border-radius:3px}#level p{margin:8px 0 0;color:#a9beb1}
 </style></head><body><div id="panel" role="menu" aria-label="Entries of PineNote"><div id="bar" hidden><button class="more left" aria-label="Show the icons before these" hidden></button><div id="kinds" role="toolbar" aria-label="Show only"></div><button class="more right" aria-label="Show more icons" hidden></button></div><div id="name" hidden></div><div id="rows"></div><div id="foot"></div></div>
 <script>
+// The same window also holds the volume of what others hear.
+if(location.hash==='#level'){document.getElementById('panel').remove();
+ const box=document.createElement('div');box.id='level';box.innerHTML='<div><label for="loud">Volume for others</label><output id="told"></output></div><input id="loud" type="range" min="0" max="100" step="1"><p id="means"></p>';document.body.append(box);
+ const i=document.getElementById('loud'),tell=()=>{i.style.setProperty('--at',i.value+'%');document.getElementById('told').textContent=i.value+' %';document.getElementById('means').textContent=+i.value===100?'As loud as my voice':+i.value===0?'Others hear nothing':'Softer than my voice';};
+ list.on('level',v=>{i.value=Math.round(v*100);tell();i.focus();});i.oninput=()=>{tell();list.level(i.value/100);};
+ addEventListener('wheel',e=>{i.value=+i.value-Math.sign(e.deltaY)*5;i.oninput();},{passive:true});addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter')list.close();});}
+</script>
+<script>if(location.hash!=="#level"){
 'use strict';
 const I={list:'<path d="M10 6H28V8H10z"/><path d="M10 24H28V26H10z"/><path d="M10 15H28V17H10z"/><path d="M4 15H6V17H4z"/><path d="M4 6H6V8H4z"/><path d="M4 24H6V26H4z"/>',
  mail:'<path d="M28,6H4A2,2,0,0,0,2,8V24a2,2,0,0,0,2,2H28a2,2,0,0,0,2-2V8A2,2,0,0,0,28,6ZM25.8,8,16,14.78,6.2,8ZM4,24V8.91l11.43,7.91a1,1,0,0,0,1.14,0L28,8.91V24Z"/>',
@@ -116,4 +126,4 @@ list.on('list',draw);list.on('open',()=>{mark(null);label.hidden=true;kindsBar.s
 document.addEventListener('mouseleave',()=>mark(null));addEventListener('contextmenu',e=>e.preventDefault());
 addEventListener('keydown',e=>{const all=[...document.querySelectorAll('#rows button,#foot button')],k=all.indexOf(at);
  if(e.key==='Escape')list.close();else if(e.key==='F5'){if(!e.repeat)list.rebuild();}else if(e.key==='ArrowDown')mark(all[(k+1)%all.length],true);else if(e.key==='ArrowUp')mark(all[(k<=0?all.length:k)-1],true);else if(e.key==='Enter'||e.key===' '||e.key==='ArrowRight'&&at&&!at.item)at?.click();else return;e.preventDefault();});
-</script></body></html>
+}</script></body></html>

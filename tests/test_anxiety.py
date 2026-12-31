@@ -149,7 +149,7 @@ def test_its_choices(tmp_path):
     assert kept({"over": "roll", "done": "bell", "over_volume": .8}) == ("none", "bell")
     assert kept({"over": "roll", "done": "none", "over_volume": .8, "at_end": True}) == ("roll", "none")  # chosen since: it stays
     a.change({"over": "0" * 12, "long": 99, "over_volume": -1, "done": "f" * 12})
-    assert (a.settings["over"], a.settings["long"], a.settings["over_volume"], a.settings["done"]) == ("0" * 12, 4.0, 0.0, "none")
+    assert (a.settings["over"], a.settings["long"], a.settings["over_volume"], a.settings["done"]) == ("0" * 12, 1.5, 0.0, "none")
     assert a.chosen()["clips"] == {"0" * 12: 1}
     a.hear("over")
     assert cues == [("try-over", 0)]

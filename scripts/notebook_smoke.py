@@ -3518,6 +3518,7 @@ def stagefright(browser, playwright, port, shots, problems):
         if name == "desk":
             for key, day, text in (("sf-a-1", 1798718400, "Today I am walking through the radio page of Pine Box and how a caller gets on air."),
                                    ("sf-a-2", 1798718460, "And this part shows the camera moving around the avatar."),
+                                   ("sf-a-3", 1798718470, "never"), ("sf-a-4", 1798718480, "Oh shit."), ("sf-a-5", 1798718490, "Music for now."),
                                    ("sf-b-1", 1798459200, "An older take about the new border of the recorder.")):
                 assert page.evaluate("""async ([key, day, text]) => (await fetch('/api/v1/pinespeak/notebook/stagefright', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + 't'.repeat(20)},
                     body: JSON.stringify({key, text, video: 'seg-0304.mkv', pc: 'DESK', recorded: day, seconds: 8.2})})).status""", [key, day, text]) == 200
@@ -3543,7 +3544,34 @@ def stagefright(browser, playwright, port, shots, problems):
         page.wait_for_timeout(700)
         if shots:
             page.screenshot(path=shots[0].replace(".png", f"-{name}-page.png"))
+        if name == "desk":
+            few_words(page, shots)
     film_drag(browser, port, shots, problems)
+
+
+def few_words(page, shots):
+    """The dot isolates recordings of a few words, which are not in the list, and they are deleted as a set."""
+    rows = lambda: page.locator("#rows").inner_text()  # noqa: E731
+    page.wait_for_timeout(300)
+    assert "Never" not in rows() and "Music for now" not in rows(), rows()
+    page.click("#failed")
+    until(lambda: page.locator("#rows .row").count() == 3, rows)
+    assert [t.split(" (")[0] for t in page.locator("#rows .group .t").all_inner_texts()] == ["One word", "Two words", "Three words"], rows()
+    page.locator("#failbar .kinds button", has_text="Three words").click()
+    until(lambda: page.locator("#rows .row").count() == 2, rows)
+    page.locator("#failbar .kinds button", has_text="Three words").click()
+    if shots:
+        page.wait_for_timeout(300)
+        page.screenshot(path=shots[0].replace(".png", "-few.png"))
+    row = page.locator("#rows .row", has_text="Oh shit")
+    row.hover()
+    row.locator(".whole").click()
+    until(lambda: page.locator("#rows .row").count() == 2, rows)
+    page.locator("#failbar .danger").click()
+    page.locator("#dialog .danger, #dialog .primary").first.click()
+    until(lambda: page.locator("#rows .row").count() == 0, rows)
+    page.click("#failed")
+    until(lambda: page.locator("#listTitle").inner_text() == "StageFright" and "Oh shit" in rows() and "radio page" in rows(), rows)
 
 
 def film_drag(browser, port, shots, problems):
@@ -3891,8 +3919,16 @@ def reel(browser, port, shots, problems):
     wait(lambda: names()[-1] == "below.png" and page.locator("#reel .msub").count() == 1, names)
     page.wait_for_timeout(700)
     boxes = page.evaluate("[...document.querySelectorAll('#reel .mpic')].map(n => { const r = n.getBoundingClientRect(); return [r.width, r.height]; })")
-    assert len({tuple(round(x) for x in b) for b in boxes}) == 1, ("all the same size", boxes)
-    assert abs(boxes[0][0] / boxes[0][1] - 4 / 3) < .02, boxes
+    # Each has the shape of its picture or film, without borders.
+    assert all(abs(w / h - r) < .02 for (w, h), r in zip(boxes, [400 / 260] * 4 + [16 / 9, 4 / 3, 200 / 500])), boxes
+    page.evaluate("""async id => { const img = document.querySelector('#doc .body img'), f = items.get(id).files.find(x => x.id === img.dataset.file), s = await trimSource(id, f);
+        await setCrop(s, [20, 10, 100, 240], id, f, img, 1); }""", first)
+    wait(lambda: "cropped" in names()[0] and len(names()) == 7, names, 1)
+    w, h = page.evaluate("(() => { const r = document.querySelector('#reel .mpic').getBoundingClientRect(); return [r.width, r.height]; })()")
+    assert abs(w / h - 100 / 240) < .01, (w, h)
+    page.wait_for_timeout(400)
+    if shots:
+        page.screenshot(path=shots[0].replace(".png", "-crop.png"))
     clock, box, text = (page.locator(x).first.bounding_box() for x in ("#doc .when", "#reel .mbox", "#doc .body"))
     assert abs(clock["x"] - box["x"]) < 1.5 and abs(clock["width"] - box["width"]) < 1.5 and abs(tiles.first.bounding_box()["width"] - clock["width"]) < 1.5 and box["y"] > clock["y"] + clock["height"] and box["x"] + box["width"] < text["x"], (clock, box, text)
     assert box["y"] + box["height"] <= page.evaluate("$('page').getBoundingClientRect().bottom") + 1, box
