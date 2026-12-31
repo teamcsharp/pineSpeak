@@ -25,7 +25,12 @@ def test_steps_reach_only_the_active_pc_and_late_ones_are_dropped(tmp_path):
     assert router.activity["seq"] > first and phase("desk", 0.1) == "transcribing"
     router.ingest("Hello there.")
     assert router.note_activity("transcribing", 100)["accepted"] is False  # arrived after the words
+    assert router.step()["step"] == "inserted"  # no longer "transcribing" for ever
     assert router.note_activity("listening", 101)["accepted"] is True
+    assert router.step()["step"] == "listening"
+    router.note_activity("transcribing", 101)
+    router.activity["at"] -= 80
+    assert router.step()["step"] == "failed"  # no words came
 
 
 def test_route_needs_write_and_a_known_step(nabu_app):  # noqa: F811

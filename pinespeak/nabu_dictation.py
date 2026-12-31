@@ -234,6 +234,18 @@ class ExternalDictationRouter:
         )
         return fresh[0][0]
 
+    LONGEST_WRITING = 75.0
+
+    def step(self) -> dict[str, Any]:
+        """What Nabu is doing. Once its words are on their way it is done, although the bubble is only told of the words."""
+        with self._lock:
+            phase, age = self.activity["phase"], time.time() - self.activity["at"]
+            if phase in ("listening", "transcribing") and self._activity_done_turn >= self._activity_turn:
+                phase = "inserted"
+            elif phase == "transcribing" and age > self.LONGEST_WRITING:
+                phase = "failed"  # no words came, and none will
+        return {"step": phase, "age": round(age, 2)}
+
     def not_ready(self) -> str | None:
         """What would keep words spoken right now from being typed, or None."""
         now = time.time()

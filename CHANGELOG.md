@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+Nabu no longer counts as busy after its words were typed. That kept updates waiting for you to finish speaking.
+
 The pendant's sound reaches Spark about three times as fast, also over a weak link: while you record, and until your words are there, the two radios talk four times as often and at double speed.
 
 A pause for breath no longer starts the anxiety sound or ends the recording. The music waits for two seconds of silence and the recording for two and a half, measured from the pauses in 164 minutes of your own dictations.

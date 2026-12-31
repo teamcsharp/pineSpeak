@@ -317,7 +317,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     buttons=PendantButtons(store,nabu,worker.commands,gadgets,watch,speech)
     button.on_press=buttons.pressed
     async def doing():
-        return {"pendant":{**button.now(await button.look()),"marks":worker.parts.latest()},"nabu":{"step":nabu.activity["phase"],"age":round(time.time()-nabu.activity["at"],2)}}
+        return {"pendant":{**button.now(await button.look()),"marks":worker.parts.latest()},"nabu":nabu.step()}
     buttons.doing=doing
     buttons.music=button.music
     async def resting():
