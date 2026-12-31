@@ -143,6 +143,54 @@ def test_stalled_transfer_is_cancelled_and_resumed_from_the_missing_segment(tmp_
     scenario(tmp_path, body)
 
 
+def test_a_silent_link_is_waited_for_instead_of_starting_over(tmp_path):
+    async def body(x):
+        x.live.STALL_SECONDS, x.live.PROBE_SECONDS = 0.1, 0.05
+        x.say("IDLE", SID)
+
+        async def nothing(command):
+            await asyncio.sleep(9)
+        x.device.send_command = nothing
+        waiting = asyncio.create_task(x.live.collect(SID))
+        await asyncio.sleep(1)
+        assert not waiting.done() and "cancelled" not in x.plan
+        x.plan["finish"].set()
+        assert (await waiting)["complete"] is True
+        assert "cancelled" not in x.plan
+    scenario(tmp_path, body)
+
+
+def test_a_link_that_stays_silent_is_given_up(tmp_path):
+    async def body(x):
+        x.live.STALL_SECONDS, x.live.PROBE_SECONDS, x.live.SILENT_SECONDS = 0.1, 0.05, 0.5
+        x.say("IDLE", SID)
+
+        async def nothing(command):
+            await asyncio.sleep(9)
+        x.device.send_command = nothing
+        assert await x.live.collect(SID) is None and x.plan["cancelled"]
+    scenario(tmp_path, body)
+
+
+@pytest.mark.parametrize("files,size,whole", [(2, 20, True), (3, 30, False), (2, 21, False), (0, 0, False)])
+def test_all_of_it_is_here_after_all(tmp_path, files, size, whole):
+    async def main():
+        for n in (1, 2):
+            (tmp_path / f"000{n}.opus").write_bytes(b"x" * 10)
+
+        class Commands:
+            async def get_session_info(self, sid):
+                return SimpleNamespace(files=files, size=size)
+        live = live_sync.LiveSync(lambda: None, SimpleNamespace(), None, lambda d: SimpleNamespace(commands=Commands()))
+        short = {"complete": False, "status": "incomplete", "files": [{"name": "0002.opus"}]}
+        result = await live.confirm(None, SID, tmp_path, short)
+        assert (result["complete"] is True) is whole
+        assert result == short if not whole else (result["file_count"], result["total_size"]) == (2, 20)
+        (tmp_path / "0001.opus").unlink()
+        assert await live.confirm(None, SID, tmp_path, short) == short  # a gap
+    asyncio.run(main())
+
+
 def test_second_recording_keeps_the_first_result(tmp_path):
     async def body(x):
         x.say("IDLE", SID)

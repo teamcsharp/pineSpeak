@@ -31,6 +31,8 @@ def chunks(directory):
 
 class LiveSync:
     STALL_SECONDS = 8.0
+    SILENT_SECONDS = 30.0  # the Clip answers nothing at all: a weak link, on which a new transfer would only start over
+    PROBE_SECONDS = 4.0
     START_ATTEMPTS = 6
 
     def __init__(self, get_existing, journal, session_dir, transfer_factory, busy=lambda: False):
@@ -205,6 +207,10 @@ class LiveSync:
             if now != seen:
                 seen, quiet_from = now, self.loop.time()
             elif self.loop.time() - quiet_from > self.STALL_SECONDS:
+                if self.loop.time() - quiet_from < self.SILENT_SECONDS and not await self._answers():
+                    continue
+                if task.done() or self._progress() != seen:
+                    continue
                 print(f"[live-sync] {self.sid}: stalled; completing it normally")
                 if self.transfer is not None:
                     try:
@@ -217,6 +223,30 @@ class LiveSync:
                     await asyncio.wait([task], timeout=3)
                 break
         return self.results.pop(sid, None)
+
+    async def _answers(self):
+        """Does the Clip still answer? Then a transfer that brings nothing has really stopped."""
+        try:
+            await asyncio.wait_for(self.get_existing().send_command("AT+GSTAT"), self.PROBE_SECONDS)
+            return True
+        except Exception:
+            return False
+
+    async def confirm(self, device, sid, directory, result):
+        """A download that counts as incomplete although all of it is here: the Clip's list was not understood before it.
+
+        Asked again, the Clip must name exactly these segments and bytes. That is one answer instead of another download.
+        """
+        try:
+            files = chunks(directory)
+            if result.get("complete") is True or [p.name for p in files] != [f"{n:04d}.opus" for n in range(1, len(files) + 1)]:
+                return result
+            now = await self.transfer_factory(device).commands.get_session_info(sid)
+            if files and now.files == len(files) and now.size == sum(p.stat().st_size for p in files):
+                return {**self.whole_totals(result, directory), "complete": True, "status": "synced"}
+        except Exception:
+            pass
+        return result
 
     async def save_bookmarks(self, device, sid, directory):
         """After the words are on their way; the link is idle by then."""

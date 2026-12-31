@@ -596,7 +596,7 @@ index 0b59369..70cd907 100644
  
  
  @app.post("/api/record/start")
-@@ -299,13 +334,45 @@ async def api_sync_session(session_id: str, req: SyncRequest = None):
+@@ -299,13 +334,47 @@ async def api_sync_session(session_id: str, req: SyncRequest = None):
              except Exception:
                  pass
  
@@ -643,12 +643,14 @@ index 0b59369..70cd907 100644
 +            _elapsed_ms = (_t.perf_counter() - _t0) * 1000.0
 +            result.setdefault("transport", "ble")
 +            _pinespeak_wifi_bridge.note_ble_sync(_elapsed_ms)
++        if not live:
++            result = await _pinespeak_live_sync.confirm(device, session_id, session_dir, result)
 +        if resumed and result.get("complete") is True:
 +            result = _pinespeak_live_sync.whole_totals(result, session_dir)
  
          # Convert to OGG
          if result.get("file_count", 0) > 0:
-@@ -320,6 +387,8 @@ async def api_sync_session(session_id: str, req: SyncRequest = None):
+@@ -320,6 +389,8 @@ async def api_sync_session(session_id: str, req: SyncRequest = None):
          return {"ok": True, **result}
      except Exception as e:
          return {"ok": False, "error": str(e)}
@@ -657,7 +659,7 @@ index 0b59369..70cd907 100644
  
  
  @app.delete("/api/sessions/{session_id}")
-@@ -485,5 +554,45 @@ def main():
+@@ -485,5 +556,45 @@ def main():
      uvicorn.run(app, host=args.host, port=args.port, log_level="info")
  
  

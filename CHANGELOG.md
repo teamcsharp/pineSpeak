@@ -2,6 +2,10 @@
 
 ## December 31, 2026
 
+The anxiety sound plays from your silence through the whole transcription, up to the drumroll, also when the words take longer than usual. Before, it stopped at its end and the rest of the wait was silent.
+
+Words from a pendant with a weak link arrive sooner: a slow transfer is no longer cancelled and started over, and the end of a recording is not fetched twice.
+
 Pendant firmware 1.0.9: a weak Bluetooth link no longer stops the recording. The pendant used to wait with its microphone until the link had room again, and what was said meanwhile was lost.
 
 The anxiety sound no longer plays twice for one recording. When the pendant's link dropped out for a second, the countdown started over, and a steady noise in the room passed for speech. Now the countdown goes on where it was, a steady noise does not break it off, and the music starts again only if you really spoke on.

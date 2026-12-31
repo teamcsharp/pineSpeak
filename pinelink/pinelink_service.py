@@ -2219,7 +2219,7 @@ class AnxietySound:
             elif now - self.stopped_at > 0.3 or not self.playing:  # the button ended it: nothing to be anxious about
                 self._stop()
                 self.over = True
-            if now - self.stopped_at > 90:
+            if now - self.stopped_at > 600:  # as long as Spark waits for a recording: until then the music goes on
                 self._stop()
                 self.over = True
         else:  # the words are there, or never will be
@@ -3807,7 +3807,7 @@ class PineLinkService:
         then the speakers come on. None: the speakers go off again, and the programs stay as they are."""
         if on:
             if (self.capture_mute.enabled or self.audible.muted()) and not self.stand_in.talks_back:
-                self.other_sounds.hold("anxiety", 120)
+                self.other_sounds.hold("anxiety", 660)
                 self.other_sounds.set_enabled(True)
                 self.other_sounds.settled(0.4)
             self._anxious = True

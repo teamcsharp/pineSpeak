@@ -82,6 +82,17 @@ def test_the_drumroll_plays_as_the_words_are_typed_and_not_before(tmp_path):
     assert cues == [("play", .5), ("stop", .5)]  # no words, no drumroll
 
 
+def test_the_music_goes_on_however_long_the_words_take(tmp_path):
+    a, cues = made(tmp_path)
+    a.change({"done": "roll", "over_volume": .9})
+    run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", 150, OUT))
+    assert cues == [("play", .5)] and not a.over
+    run(a, ("transcribing", .5, {**OUT, "soon": .8}), ("done", .1, OUT))
+    assert cues == [("play", .5), ("roll", .9), ("over", .9)] and a.over
+    page = (Path(__file__).resolve().parents[1] / "pinelink/window/pinespeak-voice.html").read_text("utf-8")
+    assert "loop:true}),gain" in page
+
+
 def test_the_music_begins_so_that_it_ends_with_the_words(tmp_path):
     a, cues = made(tmp_path)
     late = lambda left: {"left": left, "takes": 3.9}
