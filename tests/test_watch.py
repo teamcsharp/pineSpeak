@@ -151,12 +151,12 @@ def test_words_after_the_word_join_until_a_pause_and_a_bare_word_is_dropped(setu
         await say("Add to idea board", now - 13)
         await mode.tick(False)
         assert mode.clips == 1
-        await say("Pine Box sounds great and so on", now - 200)
+        await say("PineBox sounds great and so on", now - 200)
         await mode.tick(True)
         await say("My private talk.", now)
         assert mode.clip is None and mode.clips == 2  # never longer than three minutes
     asyncio.run(go())
-    assert [r["text"] for r in kept(app.state.store)] == ["Pine Box sounds great and so on", "Idea. A bird house."]
+    assert [r["text"] for r in kept(app.state.store)] == ["PineBox sounds great and so on", "Idea. A bird house."]
 
 
 def test_commands_run_only_at_the_start_of_a_sentence(setup):

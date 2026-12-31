@@ -3464,12 +3464,12 @@ def stagefright(browser, playwright, port, shots, problems):
         if name == "phone":
             page.locator("#dock button").last.tap()
             page.wait_for_timeout(500)
-        button = page.locator("#views button", has_text="StageFright")
+        button = page.locator("#views button", has_text="stageFright")
         if name == "desk":
             order = page.evaluate("[...document.querySelectorAll('#views button')].map(b => b.innerText.split('\\n')[0].trim())")
-            assert order.index("StageFright") == order.index("Removed") + 1, order
+            assert order.index("stageFright") == order.index("Removed") + 1, order
         button.click()
-        until(lambda: page.locator("#listTitle").inner_text() == "StageFright", "StageFright's list")
+        until(lambda: page.locator("#listTitle").inner_text() == "stageFright", "stageFright's list")
         until(lambda: "radio page" in page.locator("#rows").inner_text(), "its entries")
         page.wait_for_timeout(700)
         if shots:

@@ -5464,6 +5464,18 @@ def make_handler(service: PineLinkService):
                 status, raw, kind = service.spark.fetch(method, sub + ("?" + query if query else ""), body, **more)
             self._send_raw(status, raw, kind)
 
+        def _names_right(self) -> None:
+            """Texts with the products' names and the taught words written right, for programs on this PC such as vidBox."""
+            port = self.server.server_address[1]
+            if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"} or self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
+                self._send_raw(403, b'{"detail":"Not allowed"}')
+                return
+            if not service.spark.is_direct_pinespeak:
+                self._send_raw(503, b'{"detail":"PineLink is not connected directly to PineSpeak yet"}')
+                return
+            status, answer = service.spark.post("/notebook/names", {"texts": self._read_json().get("texts")}, timeout=20.0)
+            self._send_json(answer if status == 200 else {"detail": "The texts were not corrected"}, status or 503)
+
         def _send_to_pine(self, path: str, query: str) -> None:
             """Only programs on this PC and the extension may send; web pages always name themselves and are turned away."""
             port, origin = self.server.server_address[1], self.headers.get("Origin")
@@ -5865,6 +5877,10 @@ def make_handler(service: PineLinkService):
 
                 if path in ("/send", "/send/file", "/send/details"):
                     self._send_to_pine(path, parsed.query)
+                    return
+
+                if path == "/names":
+                    self._names_right()
                     return
 
                 if path.startswith("/notebook/api/"):

@@ -17,7 +17,19 @@ def setup(db):
     db.execute("CREATE TABLE IF NOT EXISTS stagefright(key TEXT PRIMARY KEY,prompt TEXT NOT NULL UNIQUE,pc TEXT NOT NULL,video TEXT NOT NULL,seconds REAL,digest TEXT NOT NULL,at REAL NOT NULL)")
 
 
-def take(db, key, text, *, video="", pc="", recorded=None, seconds=None):
+def mend(store):
+    """Write the products' names right in what was kept before they were known. What was edited by hand stays."""
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rules = store._read_vocab(db)
+        for r in db.execute("SELECT id,text,auto_title FROM prompts WHERE source=? AND page IS NULL", (SOURCE,)).fetchall():
+            text, title = store.spell(r["text"], rules), store.spell(r["auto_title"], rules)
+            if (text, title) != (r["text"], r["auto_title"]):
+                db.execute("UPDATE prompts SET text=?,original=?,auto_title=?,titled_for=CASE WHEN titled_for IS NULL THEN NULL ELSE ? END,projects=CASE WHEN projects_set THEN projects ELSE ? END,updated_at=? WHERE id=?",
+                           (text, text, title, text, json.dumps(archive.projects_in(text, [])), time.time(), r["id"]))
+
+
+def take(db, key, text, *, spell=lambda text: text, video="", pc="", recorded=None, seconds=None):
     """Keep one transcript. Sent again it changes nothing; written anew it changes the words, unless they were edited here."""
     text, now = text.replace("\r\n", "\n").strip(), time.time()
     if not text:
@@ -27,6 +39,7 @@ def take(db, key, text, *, video="", pc="", recorded=None, seconds=None):
     pid = old["prompt"] if old else "note:" + uuid.uuid5(_HOME, key).hex
     if old and old["digest"] == digest:
         return archive.get(db, pid)
+    text = spell(text)
     found = json.dumps(archive.projects_in(text, []))
     if old:
         db.execute("UPDATE prompts SET original=?,text=CASE WHEN page IS NULL THEN ? ELSE text END,projects=CASE WHEN projects_set THEN projects ELSE ? END,updated_at=? WHERE id=?",

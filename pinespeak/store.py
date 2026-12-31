@@ -244,8 +244,8 @@ class Store:
             parts = json.loads(old["segments"]) if old else {}
             vocab_rules = self._read_vocab(db)
             for segment_id, text in incoming.items():
-                parts.setdefault(segment_id, self.apply_vocabulary(text, vocab_rules))
-            text = self.apply_vocabulary(" ".join(parts.values()), vocab_rules)
+                parts.setdefault(segment_id, self.spell(text, vocab_rules))
+            text = self.spell(" ".join(parts.values()), vocab_rules)
             completion = "complete" if complete or (old and old["completion"] == "complete") else "partial"
             changed = not old or old["text"] != text or old["completion"] != completion
             if changed:
@@ -436,12 +436,18 @@ class Store:
             out = cls._replace_term(out, rule.get("wrong", ""), rule.get("right", ""))
         return out
 
+    @classmethod
+    def spell(cls, text, rules):
+        """What was heard, with the corrected words and the products' names written right."""
+        from . import names
+        return names.right(cls.apply_vocabulary(text, rules), rules)
+
     def apply_saved_vocabulary(self, text):
         if not isinstance(text, str) or not text:
             return text
         with self.connection() as db:
             rules = self._read_vocab(db)
-        return self.apply_vocabulary(text, rules)
+        return self.spell(text, rules)
 
     def get_vocabulary(self):
         with self.connection() as db:
@@ -1043,8 +1049,7 @@ class Store:
             if row is None or row["trashed_at"] is not None or row["digest"] != job["payload"]["digest"] or json.loads(row["metadata"]).get("verification_error"):
                 raise ValueError("Audio changed during transcription; result was not published")
             vocab_rules = self._read_vocab(db)
-            if vocab_rules and isinstance(text, str):
-                text = self.apply_vocabulary(text, vocab_rules)
+            text = self.spell(text, vocab_rules)
             db.execute("INSERT INTO revisions(recording_id,machine_text,edited_text,actor,created_at) VALUES(?,?,?,?,?)",
                        (row["id"],row["machine_text"],row["edited_text"],"whisper",time.time()))
             rules = self._read_tags(db)

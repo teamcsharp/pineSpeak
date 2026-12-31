@@ -20,7 +20,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, camera, clips, commands, devices, learning, news, pictures, product_icons, references, rewrite, stagefright, versions
+from . import archive, board, camera, clips, commands, devices, learning, names, news, pictures, product_icons, references, rewrite, stagefright, versions
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -346,6 +346,11 @@ class Press(BaseModel):
     text: str = Field("", max_length=600)
 
 
+class Spelled(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    texts: list[str] = Field(min_length=1, max_length=500)
+
+
 class Transcript(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: str = Field(min_length=1, max_length=200)
@@ -603,6 +608,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return {"id": pid}
 
     told = news.News(store)
+    stagefright.mend(store)
 
     def named(client, pc=""):
         """The name a device was let in under. Computers with PineLink share one, so PineLink adds its own."""
@@ -1213,12 +1219,26 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         """Is casual speak on, and which document is being spoken?"""
         return {**await asyncio.to_thread(buttons.casual.view), "split": bool(parts and parts.on), "doing": await buttons.doing()}
 
+    @app.get(base + "/notebook/names")
+    def names_known(client=read):
+        """The products' names and the words that were taught, for a speech engine to expect."""
+        taught = [r["right"] for r in store.get_vocabulary()]
+        mine = {re.sub(r"\W", "", t).lower() for t in taught}
+        return {"names": list(dict.fromkeys([*taught, *(n for n in names.known() if n.lower() not in mine)]))}
+
+    @app.post(base + "/notebook/names")
+    def names_right(req: Spelled, client=read):
+        """These texts with the products' names and the words that were taught written right. Nothing is kept."""
+        rules = store.get_vocabulary()
+        return {"texts": [store.spell(t, rules) for t in req.texts]}
+
     @app.post(base + "/notebook/stagefright")
     def stagefright_said(req: Transcript, client=write):
         """What was said in one of StageFright's recordings, from the computer that made it."""
         try:
+            rules = store.get_vocabulary()
             with store.connection() as db:
-                return stagefright.take(db, req.key, req.text, video=req.video, pc=req.pc, recorded=req.recorded, seconds=req.seconds)
+                return stagefright.take(db, req.key, req.text, spell=lambda text: store.spell(text, rules), video=req.video, pc=req.pc, recorded=req.recorded, seconds=req.seconds)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 

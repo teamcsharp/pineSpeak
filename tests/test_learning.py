@@ -23,7 +23,7 @@ def corrected(store, key, heard, typed):
 @pytest.mark.parametrize("heard, typed, wrong, right", [
     ("I want an M-Line video player", "I want an inline video player", "M-Line", "inline"),
     ("Reminder, get Zaka Gaming Laptop", "Reminder, get Zack a Gaming Laptop", "Zaka", "Zack"),
-    ("Open pine speak and see the menu", "Open PineSpeak and see the menu", "pine speak", "PineSpeak"),
+    ("Open moon speak and see the menu", "Open MoonSpeak and see the menu", "moon speak", "MoonSpeak"),
     ("Send it to the telskel page now", "Send it to the Tailscale page now", "telskel", "Tailscale")])
 def test_a_word_heard_wrong_is_written_right_from_then_on(store, heard, typed, wrong, right):  # noqa: F811
     assert corrected(store, "n1", heard, typed) == {"learned": [{"wrong": wrong, "right": right}], "ask": []}

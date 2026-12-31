@@ -64,7 +64,7 @@ class Titles:
             "messages": [{"role": "system", "content": rules}, {"role": "user", "content": "<note>\n" + excerpt(text) + "\n</note>"}]})
         answer.raise_for_status()
         try:
-            return tidy(json.loads(answer.json()["message"]["content"])["title"])
+            return self.store.apply_saved_vocabulary(tidy(json.loads(answer.json()["message"]["content"])["title"]))
         except (ValueError, KeyError, TypeError):
             return None
 

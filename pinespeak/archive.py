@@ -465,7 +465,7 @@ def where(item):
     window, app = (item["app"] or "").strip(), app_name(item["app"])
     pc = (item["pc"] or "").rsplit("@", 1)[-1].strip() or None
     if "source" in item.keys() and item["source"] == "stagefright":
-        return {"app": "vidBox", "project": None, "tab": ("video" in item.keys() and item["video"]) or "StageFright", "pc": pc, "how": "said"}
+        return {"app": "vidBox", "project": None, "tab": ("video" in item.keys() and item["video"]) or "stageFright", "pc": pc, "how": "said"}
     if not app and not pc:
         if item["source"] == "clip":  # the pendant alone: no computer took these words
             if time.time() - item["logged_at"] < 20:

@@ -69,10 +69,10 @@ def test_ideas_projects_and_requests_are_separate_lists(store):
     at = time.time() - 90000
     for n, words in enumerate(("I have an idea for a lamp", "I have no idea why", "fix the hops menu", "buy bread", "an idea for doc box")):
         say(store, words, at + n * 1000)
-    assert listing(store, view="ideas") == ["I have an idea for a lamp", "an idea for doc box"]
-    assert listing(store, view="projects") == ["fix the hops menu", "an idea for doc box"]
+    assert listing(store, view="ideas") == ["I have an idea for a lamp", "an idea for DocBox"]
+    assert listing(store, view="projects") == ["fix the hops menu", "an idea for DocBox"]
     assert listing(store, view="requests") == ["I have no idea why", "buy bread"]
-    assert listing(store, project="docbox") == ["an idea for doc box"]
+    assert listing(store, project="docbox") == ["an idea for DocBox"]
     assert listing(store, q="menu fix") == ["fix the hops menu"] and listing(store, q="100%") == []
 
 

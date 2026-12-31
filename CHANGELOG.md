@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+The names of your products are always written the way the product is, in stageFright's transcriptions and in everything you dictate: "pine box" becomes PineBox, "B-Toc" bTok. The words you corrected by hand count for stageFright as well. A spelling you taught goes first.
+
 VidBox's icon below Removed opens a list of everything said in StageFright's recordings, titled by what each one is about, on every device in the house. The entries stay when the videos and their files are deleted.
 
 Pendant firmware 1.0.11: it tells Spark the moment you press the button during a recording. The second you hold it no longer counts as silence, so the anxiety sound stays off when you end a recording yourself.

@@ -123,7 +123,7 @@ def test_nabu_ingest_saves_history_auto_tags_trace_and_routes_to_active_pc_once(
         assert p_desk2.status_code == 200
         items = p_desk2.json()["items"]
         assert len(items) == 1
-        assert items[0]["text"] == "Check out this gbox media clip."
+        assert items[0]["text"] == "Check out this gBox media clip."
         assert items[0]["source"] == "nabu"
 
         # Polling again does NOT re-deliver (atomic single-injection guarantee)
@@ -140,7 +140,7 @@ def test_nabu_ingest_saves_history_auto_tags_trace_and_routes_to_active_pc_once(
         entry = hist["items"][0]
         assert entry["id"] == ing_data["history_id"]
         assert entry["source"] == "nabu"
-        assert entry["text"] == "Check out this gbox media clip."
+        assert entry["text"] == "Check out this gBox media clip."
         assert set(entry["tags"]) == {"gbox", "media"}
 
         # Verify 3D Latency Profiler trace was recorded and accepts delivery timing!
