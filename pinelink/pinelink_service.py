@@ -1673,9 +1673,9 @@ class StandIn:
             preview = self._preview == self._turn and turn != str(self._turn)
             return {"known": f"{self._turn}-{int(on)}-{self._cue['n']}", "anxiety": self.anxiety.chosen() if self.anxiety else None, "cue": dict(self._cue), "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real}, "preview": preview, "trying": self._trying > time.monotonic()}
 
-    def cue(self, do: str, volume: float = 1.0, music: float | None = None, back: float | None = None) -> None:
+    def cue(self, do: str, volume: float = 1.0, music: float | None = None, back: float | None = None, fade: float | None = None) -> None:
         with self._change:
-            self._cue = {"n": self._cue["n"] + 1, "do": do, "volume": round(volume, 3), **({} if music is None else {"music": round(music, 3)}), **({} if back is None else {"back": back})}
+            self._cue = {"n": self._cue["n"] + 1, "do": do, "volume": round(volume, 3), **({} if music is None else {"music": round(music, 3)}), **({} if back is None else {"back": back}), **({} if fade is None else {"fade": fade})}
             self._change.notify_all()
 
     def told(self, status: dict[str, Any]) -> None:
@@ -1826,15 +1826,15 @@ class AnxietySound:
     """Music for whoever dictates: it starts as they fall silent, runs until their words are there, and stops the moment
     they speak on or press the button. The sounds are parts of videos, cut out here."""
 
-    STARTS = 0.45  # shorter gaps are only the ones between words
+    WAIT = 1.0  # in recordings from before there was music, speech went on after 0.45 s of silence eight times each, after 1 s once
     LONGEST = 900
     OVERS = ("roll", "drums", "buzzer", "bell", "none")  # made by the page; one of the sounds can be chosen as well
     VIDEO = re.compile(r"^https?://(?:www\.|m\.|music\.)?(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/))([\w-]{11})(?![\w-])", re.I)
 
-    def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None) -> None:
-        self.folder, self.look, self.cue, self.room = folder, look, cue, room
+    def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None, expect: Any = lambda after: None) -> None:
+        self.folder, self.look, self.cue, self.room, self.expect = folder, look, cue, room, expect
         saved = saved if isinstance(saved, dict) else {}
-        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "roll", "over_volume": 0.8, "long": 1.4, "done": "none", "begin": "auto", "back": 6.0}
+        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "roll", "over_volume": 0.8, "long": 1.4, "done": "none", "begin": "auto", "back": 6.0, "wait": self.WAIT, "fade": 0.9}
         if "over_volume" not in saved and saved.get("over") == "drums":  # what it was before there was a drumroll
             saved = {**saved, "over": "roll"}
         try:
@@ -1855,7 +1855,7 @@ class AnxietySound:
             self.settings["sound"] = asked["sound"]
         if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
             self.settings["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
-        for key, least, most in (("over_volume", 0.0, 1.0), ("long", 0.4, 4.0), ("back", 0.5, 120.0)):
+        for key, least, most in (("over_volume", 0.0, 1.0), ("long", 0.4, 4.0), ("back", 0.5, 120.0), ("wait", 0.5, 3.0), ("fade", 0.0, 3.0)):
             if isinstance(asked.get(key), (int, float)) and not isinstance(asked[key], bool):
                 self.settings[key] = round(min(most, max(least, float(asked[key]))), 3)
         if asked.get("begin") in ("auto", "fixed", "start"):  # where in the music: so that it ends with the words, a fixed time before its end, or its beginning
@@ -2019,9 +2019,13 @@ class AnxietySound:
     def _follow_one(self) -> None:
         self.fresh()
         began = heard = time.monotonic()
+        told = None
         try:
             while not self.over:
                 now = time.monotonic()
+                if told is None or now - told > 25:  # the pendant hears the music as well, and must not take it for speech
+                    told = now
+                    self.expect(self.settings["wait"])
                 pendant = self.look()
                 if pendant:
                     heard = now
@@ -2034,6 +2038,7 @@ class AnxietySound:
         finally:
             if self.playing:
                 self.cue("stop", 0)
+            self.expect(None)
             rest = time.monotonic() + (min(4.0, self.settings["long"] + 1.0) if self.switched and (self.settings["over"], self.settings["done"]) != ("none", "none") else 0)
             while time.monotonic() < rest and not self._recording():  # the last sound rings out
                 time.sleep(0.05)
@@ -2051,7 +2056,7 @@ class AnxietySound:
             return
         self.playing = True
         self.room(True)
-        self.cue("play", self.settings["volume"] * self.soft, back=self.back(pendant, left))
+        self.cue("play", self.settings["volume"] * self.soft, back=self.back(pendant, left), fade=min(0.15, self.settings["fade"]) if left == 0 else self.settings["fade"])
 
     def _stop(self, do: str = "stop") -> None:
         if self.playing:
@@ -2085,10 +2090,12 @@ class AnxietySound:
             if self.quiet_at is None:
                 self.quiet_at = now
                 # Nobody says so little. It was the music, which the pendant hears from the speakers: softer, or it would never end.
-                if self.spoke_at is not None and now - self.spoke_at < 1.0:
+                if self.spoke_at is not None and now - self.spoke_at < 0.35:
                     self.soft *= 0.6
                 self.spoke_at = None
-            if now - self.quiet_at >= self.STARTS:
+            quiet = max(now - self.quiet_at, pendant.get("quiet") or 0.0)
+            # Long pauses are for thinking, and speech goes on after them more often: at least half of the silence is waited for.
+            if quiet >= max(self.settings["wait"], (quiet + (pendant.get("left") or 0.0)) / 2) - 0.01:
                 self._play(pendant)
         elif step == "transcribing":
             if self.stopped_at is None:
@@ -3281,7 +3288,7 @@ class PineLinkService:
         self.snapshots.when = config.get("screenshot_when") if config.get("screenshot_when") in Snapshots.WHEN else "start"
         self.snapshots.presses = self._presses
         self.snapshots.area = clean_area(config.get("screenshot_area")) if self.win32.is_win else None
-        self.anxiety = AnxietySound(pinelink_data_dir() / "anxiety", config.get("anxiety"), self._pendant_now, self.stand_in.cue, self._room_for_anxiety)
+        self.anxiety = AnxietySound(pinelink_data_dir() / "anxiety", config.get("anxiety"), self._pendant_now, self.stand_in.cue, self._room_for_anxiety, self._expect_music)
         self.stand_in.anxiety = self.anxiety
         self._anxious = False
         self.other_sounds = CaptureMute(pinelink_data_dir() / "programs-muted.json", False, kind=OtherSounds)
@@ -3670,6 +3677,11 @@ class PineLinkService:
         status, got = self.spark.get("/notebook/casual", timeout=3.0)
         return (got.get("doing") or {}).get("pendant") if status == 200 and isinstance(got, dict) else None
 
+    def _expect_music(self, after: float | None) -> None:
+        status, _ = self.spark.post("/notebook/music", {"after": after}, timeout=3.0)
+        if status != 200:
+            log.info("The pendant's service was not told of the music (%s)", status)
+
     def _room_for_anxiety(self, on: bool | None) -> None:
         """While the speakers are off for the recording, only this sound may be heard: the other programs go quiet first,
         then the speakers come on. None: the speakers go off again, and the programs stay as they are."""
@@ -3714,7 +3726,7 @@ class PineLinkService:
         if method == "GET" and not a.step:  # what "auto" comes to with a recording of the usual length
             try:
                 pendant = self._pendant_now() or {}
-                self._usual_back = round(max(0.0, float(pendant["silence"]) - a.STARTS) + float(pendant["takes"]), 1)
+                self._usual_back = round(max(0.0, float(pendant["silence"]) - a.settings["wait"]) + float(pendant["takes"]), 1)
             except (OSError, KeyError, TypeError, ValueError):
                 pass
         return 200, {"supported": self.win32.is_win and (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), "usual_back": getattr(self, "_usual_back", 5.5), **a.state()}

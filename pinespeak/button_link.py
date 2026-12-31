@@ -52,7 +52,13 @@ class ButtonLink:
         pause = s.get("pause") if s and step == "listening" else None
         return {"step": "pause" if pause else step if s or state or step != "listening" else "off", "age": round(time.time() - at, 2), "ran_out": self.ran_out,
                 "left": round(max(0, pause["seconds"] - (time.time() - pause["since"])), 2) if pause else None,
+                "quiet": round(max(0, time.time() - pause["since"]), 2) if pause else None,
                 "silence": self.current["silence_seconds"] if self.current else 1.5, "takes": self.takes(s)}
+
+    async def music(self, after):
+        """The computer will play music from so far into a silence on: the pendant hears it, and it must not pass for speech."""
+        response = await self.client.post("/api/button-events/music", json={"after": after}, timeout=3)
+        return not response.is_error
 
     TAKES = 4.0  # until there is something to go by
     _takes = (None, 0.0, TAKES)

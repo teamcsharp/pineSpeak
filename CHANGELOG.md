@@ -2,6 +2,10 @@
 
 ## December 30, 2026
 
+The countdown no longer starts over because of the anxiety sound. The pendant heard the music from the speakers and took it for you. While the music may be playing, only a voice at the pendant's own loudness counts as speech now, so in silence the ring runs down and your words are written. A whisper does not count during that time.
+
+The anxiety sound waits for a real silence, one second, instead of starting in a breath or between two syllables, and it fades in. Both times are yours to set in the **Anxiety sound** window: **Silence before it begins** and **Fades in over**.
+
 The anxiety sound is timed from its end, so that its last notes come as your words do. PineSpeak adds what is left of the silence to the time that recordings as long as this one usually take to become words, and begins that far before the end. An orange line on the wave shows where; drag it to set it yourself.
 
 A drumroll marks the moment the recording stops and your words are being written down. The anxiety sound goes on under it until they are typed. What plays there is yours to choose: drumroll, drum hits, buzzer, bell, nothing or a part of a YouTube video, with its own volume and length. Choosing one lets you hear it.

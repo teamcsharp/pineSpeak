@@ -289,6 +289,11 @@ class Press(BaseModel):
     text: str = Field("", max_length=600)
 
 
+class MusicExpected(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    after: float | None = Field(None, ge=.3, le=10, allow_inf_nan=False)
+
+
 class CasualDo(BaseModel):
     model_config = ConfigDict(extra="forbid")
     do: Literal["on", "off", "casual", "devices", "new", "show", "watch", "command", "dictation", "sync", "split", "whole"]
@@ -1129,6 +1134,14 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     async def casual_view(client=read):
         """Is casual speak on, and which document is being spoken?"""
         return {**await asyncio.to_thread(buttons.casual.view), "split": bool(parts and parts.on), "doing": await buttons.doing()}
+
+    @app.post(base + "/notebook/music")
+    async def music_expected(req: MusicExpected, client=write):
+        """The anxiety sound begins so many seconds into a silence (null: not at all). It must not pass for speech."""
+        try:
+            return {"ok": await buttons.music(req.after)}
+        except httpx.HTTPError as exc:
+            raise HTTPException(503, "The pendant's service did not answer") from exc
 
     @app.post(base + "/notebook/casual")
     async def casual_do(req: CasualDo, client=write):

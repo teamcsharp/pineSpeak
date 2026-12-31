@@ -18,6 +18,10 @@ from pydantic import BaseModel, Field, ConfigDict
 
 class ButtonEvents:
     SOFT_SECONDS = 2.0
+    # The computer may play music while a silence runs out, and the pendant hears it from the speakers. Measured there, it
+    # stays around level 1 with short tips above; a voice at the pendant has level 3 and more for most of a syllable.
+    VOICE_LEVEL = 3
+    VOICE_FRAMES = 4  # of 20 ms each, within one notification
 
     STATES = frozenset(("IDLE", "RECORDING", "PAUSED", "STREAMING", "WIFI_SYNC", "UNINITIALIZED", "ERROR"))
 
@@ -40,6 +44,7 @@ class ButtonEvents:
         self.command_sessions = OrderedDict()
         self.command_token = 0
         self.audio_activity = None
+        self.music = (None, 0.0)  # so many seconds into a silence music begins; known until
         self.revoked_leases = {}
         self.history_gesture_supported = False
         self._last_double_tap_at = 0.0
@@ -259,7 +264,11 @@ class ButtonEvents:
             after = next((k for k, level in enumerate(reversed(levels)) if level >= 2), None)
             loud_until = old.get("loud_until") if old else None
             calm = old.get("calm", 0) if old and quiet_since is not None else 0
-            if after is not None:
+            begins, known_until = self.music
+            music = begins is not None and now < known_until and quiet_since is not None and now - quiet_since >= begins
+            if music and sum(level >= self.VOICE_LEVEL for level in levels) < self.VOICE_FRAMES:
+                pass  # only the music: the silence goes on
+            elif after is not None:
                 voice_seen, calm, loud_until = True, 0, now - after * .02
                 quiet_since = None if after < 5 else loud_until
             elif voice_seen and quiet_since is None:
@@ -278,6 +287,11 @@ class ButtonEvents:
                 "voice_seen": voice_seen, "quiet_since": quiet_since,
                 "loud_until": loud_until, "calm": calm,
                 "level": levels[-1], "packets": (old["packets"] if old else 0) + 1}
+
+    def expect_music(self, after, seconds):
+        """From so far into a silence on, only a voice at the pendant itself counts as speech. None: there is no music."""
+        with self.lock:
+            self.music = (None, 0.0) if after is None else (max(0.0, after - .1), self.clock() + seconds)
 
     def resume_observation(self, device, boot_id, epoch, sid, start_cursor, start_epoch, lease_id, not_after):
         """Restore metadata for an exact witnessed recording; never issue device commands."""
@@ -450,6 +464,12 @@ class ResumeObservation(BaseModel):
     not_after: float = Field(allow_inf_nan=False)
 
 
+class ExpectMusic(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    after: float | None = Field(None, ge=.3, le=10, allow_inf_nan=False)
+    seconds: float = Field(60, gt=0, le=120, allow_inf_nan=False)
+
+
 class RevokeLease(BaseModel):
     model_config = ConfigDict(extra="forbid")
     lease_id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -475,6 +495,10 @@ def install(app, get_existing):
         if not isinstance(result, dict) or result.get("ok") is not True:
             raise HTTPException(409, "The Clip did not confirm silence stop")
         return {"ok": True, "session_id": req.session_id}
+    @app.post("/api/button-events/music")
+    async def expect_music(req: ExpectMusic):
+        observer.expect_music(req.after, req.seconds)
+        return {"ok": True}
     @app.post("/api/button-events/resume-observation")
     async def resume_observation(req: ResumeObservation):
         device = get_existing()  # Metadata only: never connect or send a command.

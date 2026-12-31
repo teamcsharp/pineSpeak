@@ -319,6 +319,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     async def doing():
         return {"pendant":{**button.now(await button.look()),"marks":worker.parts.latest()},"nabu":{"step":nabu.activity["phase"],"age":round(time.time()-nabu.activity["at"],2)}}
     buttons.doing=doing
+    buttons.music=button.music
     async def resting():
         now=await doing()
         return now["pendant"]["step"] not in ("listening","pause","transcribing") and now["nabu"]["step"] not in ("listening","transcribing")

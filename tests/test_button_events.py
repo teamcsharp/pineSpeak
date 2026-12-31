@@ -196,3 +196,34 @@ def test_unknown_initial_state_never_treats_outdoor_resume_as_new_press():
     assert owner.snapshot()["events"] == []
     state(device, "RECORDING", NEXT)
     assert owner.snapshot()["events"][0]["session_id"] == NEXT
+
+
+def test_music_from_the_computer_does_not_pass_for_speech():
+    now = [1000.0]
+    device = SimpleNamespace(is_connected=True, event_callback=None)
+    owner = ButtonEvents(lambda: device, clock=lambda: now[0])
+    owner.attach(device)
+    owner.command_finished(device, owner.command_started(device, "AT+GSTAT"), {"ok": True, "data": {"state": "IDLE"}})
+    state(device, "RECORDING")
+
+    def hear(*packets):
+        for levels in packets:
+            now[0] += .2
+            owner.audio_vis(device, bytes(levels))
+        quiet = owner.audio_activity["quiet_since"]
+        return None if quiet is None else round(now[0] - quiet, 2)
+    voice, still = [3, 4, 3, 3, 2, 2, 3, 3, 4, 3, 3, 2, 3], [0] * 13
+    music = [1, 1, 2, 1, 1, 1, 3, 2, 1, 1, 1, 0, 1], [1, 0, 1, 1, 3, 3, 3, 1, 1, 1, 1, 1, 1]
+    assert hear(voice, *[still] * 5) >= .79
+    assert hear(music[0]) < .5  # nobody has said that there is music
+    owner.expect_music(1.0, 60)
+    assert hear(voice, *[still] * 4) < .9 and hear(still, *music, *music) >= 1.59  # the silence goes on under it
+    assert hear(voice) is None  # speech at the pendant is speech
+    assert hear(still, still) < .5 and hear([0, 0, 0, 0, 2, 2, 2, 0, 0, 0, 0, 0, 0]) < .4  # and before the music begins, soft words count
+    hear(*[still] * 6)
+    owner.expect_music(None, 60)
+    assert hear([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]) is None
+    owner.expect_music(1.0, 60)
+    now[0] += 61  # a computer that went away
+    hear(voice, *[still] * 6)
+    assert hear([2] * 13) is None

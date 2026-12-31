@@ -13,12 +13,12 @@ import pinelink_service as service  # noqa: E402
 
 
 def made(tmp_path, look=lambda: None, room=lambda on: None):
-    cues, backs = [], []
-    a = service.AnxietySound(tmp_path / "a", {}, look, lambda do, volume=1.0, music=None, back=None: (backs.append(back), cues.append((do, round(volume, 2)) if music is None else (do, round(volume, 2), round(music, 2)))), room)
-    a.backs = backs
+    cues, backs, fades = [], [], []
+    a = service.AnxietySound(tmp_path / "a", {}, look, lambda do, volume=1.0, music=None, back=None, fade=None: (fades.append(fade), backs.append(back), cues.append((do, round(volume, 2)) if music is None else (do, round(volume, 2), round(music, 2)))), room)
+    a.backs, a.fades = backs, fades
     (tmp_path / "a").mkdir(exist_ok=True)
     a.sounds = [{"id": "0" * 12, "name": "x", "url": "", "start": 0, "end": 1, "at": 1}]
-    a.change({"sound": "0" * 12, "volume": .5, "over": "none"})
+    a.change({"sound": "0" * 12, "volume": .5, "over": "none", "wait": .5})
     return a, cues
 
 
@@ -67,9 +67,9 @@ def test_a_drumroll_as_the_recording_stops_and_the_music_goes_on(tmp_path):
 def test_the_music_begins_so_that_it_ends_with_the_words(tmp_path):
     a, cues = made(tmp_path)
     late = lambda left: {"left": left, "takes": 3.9}
-    run(a, ("listening", 2, {}), ("pause", 1, late(1.6)))
+    run(a, ("listening", 2, {}), ("pause", 2, late(1.6)))
     assert cues == [("play", .5)] and a.backs == [5.5]  # what is left of the silence, and the writing down
-    run(a, ("listening", 3, {}), ("pause", 1, late(3.1)))
+    run(a, ("listening", 3, {}), ("pause", 3.5, late(3.1)))
     assert a.backs == [5.5, None, 7.0]  # a longer pause the next time
     a.fresh(); a.backs.clear(); a.change({"over": "roll"})
     run(a, ("listening", 2, {}), ("transcribing", .2, {**OUT, "takes": 3.9}))
@@ -82,6 +82,32 @@ def test_the_music_begins_so_that_it_ends_with_the_words(tmp_path):
     assert a.settings["begin"] == "start"
     a.change({"begin": "auto"})
     assert a.back({}) == 5.0  # an older Spark does not say
+
+
+def test_a_breath_does_not_start_it_and_it_fades_in(tmp_path):
+    a, cues = made(tmp_path)
+    a.change({"wait": 1.0})
+    for _ in range(3):
+        run(a, ("listening", 2, {}), ("pause", .9, {}))  # between two words
+    assert not cues
+    run(a, ("listening", 2, {}), ("pause", .4, {"quiet": .5, "left": 1.0}))
+    assert not cues
+    a.feed({"step": "pause", "quiet": 1.0, "left": .5}, 200.0)
+    assert cues == [("play", .5)] and a.fades == [.9]
+    a.fresh(); cues.clear()
+    a.feed({"step": "pause", "quiet": 1.2, "left": 1.8}, 300.0)  # a pause of three seconds: thinking
+    assert not cues
+    a.feed({"step": "pause", "quiet": 1.5, "left": 1.5}, 300.3)
+    assert cues == [("play", .5)]
+
+
+def test_the_pendant_is_told_of_the_music(tmp_path):
+    a, _ = made(tmp_path, lambda: {"step": "done"})
+    told = []
+    a.expect = told.append
+    a.begun = True
+    a._follow_one()
+    assert told == [.5, None]
 
 
 def test_its_choices(tmp_path):
@@ -116,7 +142,7 @@ def test_the_button_ends_it_without_a_sound(tmp_path):
 
 def test_music_heard_by_the_pendant_itself_dies_away_instead_of_going_on_for_ever(tmp_path):
     a, cues = made(tmp_path)
-    run(a, ("listening", 2, {}), *[("pause", .8, {}), ("listening", .4, {})] * 8, ("pause", 2, {}))
+    run(a, ("listening", 2, {}), *[("pause", .8, {}), ("listening", .2, {})] * 8, ("pause", 2, {}))
     played = [v for do, v in cues if do == "play"]
     assert played[0] == .5 and played == sorted(played, reverse=True) and len(played) == 4
 
