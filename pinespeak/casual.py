@@ -132,8 +132,3 @@ class Casual:
         except Exception:
             log.exception("casual_speak_failed")
             return None  # delivered as usual, never lost
-
-    @staticmethod
-    def missed(db, page_id, seen):
-        """What was said since the window last had this page, so that saving it there does not drop those words."""
-        return "".join(a["part"] for a in _read(db)["added"] if a["page"] == page_id and a["at"] > seen)

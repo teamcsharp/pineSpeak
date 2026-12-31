@@ -3017,6 +3017,9 @@ def refreshes_itself(browser, port, app):
     page.wait_for_timeout(5500)
     assert page.evaluate("window.before") is True  # still being typed in
     page.evaluate("typed = 0")
+    # In a browser it is said; PineNote's own window reloads itself.
+    until(lambda: page.evaluate("version") == "newer", "told", 25)
+    page.evaluate("markPlace(); location.reload()")
     until(lambda: page.evaluate("window.before") is None, "reloaded", 12)
     until(lambda: page.locator("#doc .title").count() == 2, "same pages open")
     assert page.locator("#doc .title").evaluate_all("all => all.map(n => n.value)")[0] == open_pages[0]
@@ -3195,15 +3198,16 @@ def written_again(page, app, shots):
     assert asked[1]["text"] == spoken
     past = page.locator("#doc .do.past")
     past.click()
-    names = page.locator("#pop button[aria-pressed]")
+    names = page.locator("#dialog .pastlist button[aria-pressed]")
     until(lambda: names.count() == 3, "the variants")
-    assert [n.strip() for n in names.all_inner_texts()] == ["As spoken", "Professional", "Presentation"] and names.nth(2).get_attribute("aria-pressed") == "true"
-    edge = page.locator("#pop").bounding_box()
+    assert [n.strip() for n in names.locator(".who").all_inner_texts()] == ["As spoken", "Professional", "Presentation"] and names.nth(2).get_attribute("aria-pressed") == "true"
+    edge = page.locator("#dialog").bounding_box()
     assert edge["x"] + edge["width"] < 1630 and page.locator("#doc .wcount").first.get_attribute("title").startswith("8 words spoken") and page.locator("#doc .title").input_value().startswith("Fix the DocBox"), edge
     if shots:
         page.screenshot(path=shots[0].replace(".png", "-variants.png"))
     names.nth(0).click()
     until(lambda: body.inner_text().strip() == spoken, "as spoken")
+    page.keyboard.press("Escape")
     # The same versions are at the top of the robot's list, which stays open to go back and forth.
     box = page.locator("#page").bounding_box()
     page.mouse.move(box["x"] + box["width"] - 90, box["y"] + 40)
@@ -3475,6 +3479,206 @@ def card(browser, port, shots, problems):
     page.close()
 
 
+def past(browser, port, shots, problems):
+    """Versions: two computers and an agent write the same page, and every change is taken, left, edited or brought back."""
+    import urllib.parse
+
+    base = f"http://127.0.0.1:{port}"
+    pages = []
+    for _ in range(2):
+        page = browser.new_context(viewport={"width": 1400, "height": 900}).new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        page.goto(f"{base}/notebook")
+        page.fill("#token", "t" * 20)
+        page.click("#connect button")
+        page.locator("#rows .row").first.wait_for()
+        pages.append(page)
+    mac, pc = pages
+    wait = lambda check, what, seconds=8: until(lambda: (mac.wait_for_timeout(30), pc.wait_for_timeout(30), check())[2], what, seconds)
+    wait(lambda: pc.evaluate("hearing") and mac.evaluate("hearing"), "both listen")
+    target = mac.locator("#rows .row").nth(1)
+    pid = target.get_attribute("data-id")
+    row, url = f'#rows .row[data-id="{pid}"]', "/notebook/pages/" + urllib.parse.quote(pid, safe="")
+    words = lambda p: p.evaluate("[...document.querySelectorAll('#doc .body > *')].map(n => n.textContent.trim())")
+    kept = lambda: mac.evaluate("async u => { const d = document.createElement('div'); d.innerHTML = (await api(u)).page; return [...d.children].map(n => n.textContent.trim()); }", url)
+    start = "<h2>Plan</h2><p>The red car drives fast.</p><p>Second line.</p><h2>Shopping</h2><ul><li>milk</li><li>bread</li></ul><p>End.</p>"
+    mac.evaluate("([u, page]) => api(u, {page})", [url, start])
+    target.click()
+    pc.locator(row).click()
+    wait(lambda: len(words(mac)) == len(words(pc)) == 6, lambda: f"open on both: {words(mac)} {words(pc)} {[p.evaluate('[[...stale.keys()].length, behind, drafts.size, hearing]') for p in pages]}")
+
+    def typed(p, line, text, key="End"):
+        p.evaluate("""([line, key]) => { const n = [...document.querySelectorAll('#doc .body > *')].find(x => x.textContent.startsWith(line)), r = document.createRange();
+            document.querySelector('#doc .body').focus(); r.selectNodeContents(n); r.collapse(key !== 'End'); getSelection().removeAllRanges(); getSelection().addRange(r); }""", [line, key])
+        p.keyboard.type(text)
+    # Different lines at the same time: both are there, on both computers, and nobody is asked.
+    typed(mac, "Second", " From the Mac.")
+    typed(pc, "End", " From the PC.")
+    both = lambda p: "Second line. From the Mac." in words(p) and "End. From the PC." in words(p)
+    wait(lambda: both(mac) and both(pc), lambda: f"merged: {words(mac)} {words(pc)}")
+    assert mac.locator(".openends").count() == 0 and kept() == words(pc)
+    # The same place in the same line: a conflict, shown on both; going on typing makes no second one.
+    for p in pages:
+        p.wait_for_timeout(950)
+    typed(mac, "The red", " Said the Mac.")
+    typed(pc, "The red", " Said the PC.")
+    wait(lambda: kept()[1] in ("The red car drives fast. Said the Mac.", "The red car drives fast. Said the PC."), "one of both on the page")
+    pc.keyboard.type(" More.")
+    wait(lambda: mac.locator(".openends.clash").count() == 1 and pc.locator(".openends.clash").count() == 1 and pc.locator(row + " .ends.clash").count() == 1, "the conflict is shown")
+    pc.locator(".openends").click()
+    dialog = pc.locator("#dialog")
+    dialog.locator(".pastrow.on").wait_for()
+    said = lambda: dialog.locator(".pastrows").inner_text()
+    wait(lambda: "Said the Mac." in said() and "Said the PC." in said(), lambda: said())
+    if shots:
+        pc.screenshot(path=shots[0])
+    dialog.get_by_role("button", name="Both").click()
+    wait(lambda: pc.locator(".openends").count() == 0 and mac.locator(".openends").count() == 0, "settled on both")
+    assert sum("Said the" in x for x in kept()) == 2, kept()
+    # Everybody is named, and what was decided can still be read.
+    wait(lambda: "Decided" in dialog.locator(".pastlist").inner_text() and "Merged" in dialog.locator(".pastlist").inner_text(), "in the list")
+    pc.keyboard.press("Escape")
+    # An agent suggests: line by line, word by word, by section.
+    now = pc.evaluate("async u => (await api(u)).page", url)
+    better = now.replace("Second line. From the Mac.", "Second row, from the big Mac.").replace("<li>bread</li>", "<li>bread</li><li>butter</li>").replace("End.", "The end.")
+    pc.evaluate("([u, page]) => api(u + '/propose', {page, by: 'Claude', note: 'Clearer words'})", [url, better])
+    wait(lambda: mac.locator(".openends").count() == 1, "suggested")
+    assert kept() == words(pc)
+    pc.locator(".openends").click()
+    changes = dialog.locator(".pastchange")
+    wait(lambda: changes.count() == 3, lambda: f"three changes, not {changes.count()}")
+    changes.nth(0).locator("button.w.new", has_text="row").click()  # not this word
+    assert dialog.locator(".act .primary").inner_text() == "Apply 1 of 3 changes"
+    changes.nth(1).get_by_role("button", name="Accept").click()
+    if shots:
+        pc.screenshot(path=shots[1])
+    dialog.locator(".act .primary").click()
+    wait(lambda: changes.count() == 1, "one is left")
+    got = kept()
+    assert any("Second line" in x and "big Mac" in x for x in got) and "milkbreadbutter" in got and any(x.startswith("End.") for x in got), got
+    changes.nth(0).get_by_role("button", name="Edit").click()
+    dialog.locator(".edit").click()
+    pc.keyboard.press("Control+a")
+    pc.keyboard.type("Finished.")
+    dialog.locator(".act .primary").click()
+    wait(lambda: "Finished." in kept() and pc.locator(".openends").count() == 0, lambda: f"edited: {kept()}")
+    # Back to an earlier state, of one section and of all.
+    before = kept()
+    while dialog.locator(".pastlist .pastmore").count():
+        dialog.locator(".pastlist .pastmore").first.click()
+    dialog.locator(".pastrow.knot").nth(-2).click()  # the plan as it was first typed
+    dialog.locator(".pastsection", has_text="Shopping").wait_for()
+    dialog.locator(".pastsection", has_text="Shopping").get_by_role("button", name="Take section back").click()
+    if shots:
+        pc.screenshot(path=shots[2])
+    dialog.locator(".act .primary").click()
+    wait(lambda: "milkbread" in kept() and "End." in kept() and any("big Mac" in x for x in kept()), lambda: f"one section: {kept()}")
+    dialog.locator(".pastlist .pastrow.knot").nth(1).click()
+    dialog.get_by_role("button", name="Bring back this whole version").click()
+    wait(lambda: kept() == before, lambda: f"as it was: {kept()} {before}")
+    mac.evaluate("document.activeElement.blur()")
+    wait(lambda: words(mac) == words(pc), lambda: f"shown on both: {words(mac)} {words(pc)}")
+    # What one version changed.
+    dialog.locator(".pasthead select").select_option("before")
+    wait(lambda: dialog.locator(".pastdo").count() == 0 and changes.count() > 0, "only to look at")
+    pc.keyboard.press("Escape")
+    # Going back in formatting alone, while the cursor stands elsewhere on the page.
+    typed(pc, "Plan", "", "Home")
+    pc.wait_for_timeout(1000)
+    mac.evaluate("async u => { const i = await api(u); await api(u, {page: i.page.replace('Finished.', '<b>Finished.</b>') + '<p>And one more.</p>'}); }", url)
+    wait(lambda: pc.locator("#doc .body b", has_text="Finished.").count() == 1 and "And one more." in words(pc), "formatting comes too")
+
+
+def copying(browser, port, share, problems):
+    """Pictures and words copied where a browser gives no clipboard: over plain http, as on a phone. Never on somebody's own screen, since it uses the real clipboard."""
+    assert os.environ.get("DISPLAY") and sys.platform != "win32", "run this under xvfb-run"
+    page = browser.new_context(viewport={"width": 1300, "height": 860}).new_page()
+    page.set_default_timeout(8000)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    page.goto(f"http://{share.address}:{share.port_now}/")
+    until(lambda: (page.wait_for_timeout(50), share.asking())[1], "asks")
+    share.answer(share.asking()[0]["id"], True)
+    page.locator("#rows .row").first.wait_for()
+    assert page.evaluate("isSecureContext") is False
+    page.locator("#rows .row").first.click()
+    body = page.locator("#doc .body").first
+    body.click()
+    page.evaluate("""async () => { const c = document.createElement('canvas'); c.width = 320; c.height = 200; const g = c.getContext('2d'); g.fillStyle = 'teal'; g.fillRect(0, 0, 320, 200);
+        const d = new DataTransfer(); d.items.add(new File([await new Promise(f => c.toBlob(f, 'image/png'))], 'shot.png', {type: 'image/png'}));
+        document.activeElement.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); }""")
+    img = page.locator("#doc .body img[data-file]")
+    img.wait_for()
+    page.evaluate("""() => { const t = document.createElement('div'); t.id = 'into'; t.contentEditable = true; t.style = 'position:fixed;right:0;bottom:40px;width:90px;height:40px;z-index:99;background:#333';
+        t.addEventListener('paste', async e => { e.preventDefault(); e.stopImmediatePropagation(); const f = [...e.clipboardData.items].find(i => i.type === 'image/png')?.getAsFile();
+            const b = f && await createImageBitmap(f); window.got = b ? [b.width, b.height] : e.clipboardData.getData('text/plain'); }); document.body.append(t); }""")
+
+    def pasted():
+        page.evaluate("window.got = undefined")
+        page.locator("#into").click()
+        page.keyboard.press("Control+v")
+        until(lambda: (page.wait_for_timeout(50), page.evaluate("window.got !== undefined"))[1], "pasted")
+        return page.evaluate("window.got")
+
+    def words(text):
+        page.evaluate("t => { const b = document.createElement('button'); b.id = 'w'; b.style = 'position:fixed;left:0;bottom:0;z-index:99'; b.textContent = 'w'; b.onclick = () => copy(t); document.body.append(b); }", text)
+        page.click("#w")
+        page.evaluate("document.getElementById('w').remove()")
+        assert pasted() == text
+    said = lambda: page.locator("#say").inner_text()
+    words("words between")
+    # From the menu of the picture.
+    img.click(button="right")
+    until(lambda: (page.wait_for_timeout(50), page.evaluate("!!heldPicture?.ready"))[1], "held")
+    page.locator("#menu button", has_text="Copy Picture").click()
+    until(lambda: (page.wait_for_timeout(50), said() == "Picture copied")[1], said)
+    assert page.locator(".byhand").count() == 0 and pasted() == [320, 200]
+    # From its bar, before it could be made ready: one more press.
+    words("words again")
+    page.evaluate("$('say').textContent = ''; heldPicture.f.remove(); heldPicture = null")
+    page.evaluate("() => { const f = [...items.values()].flatMap(i => i.files || []).find(f => f.name.endsWith('.png')), b = document.createElement('button'); b.id = 'late'; b.textContent = 'late'; b.style = 'position:fixed;left:0;bottom:0;z-index:99'; b.onclick = () => setTimeout(() => guard(copyPicture)(f), 5500); document.body.append(b); }")
+    page.click("#late")
+    page.locator(".byhand img").wait_for(timeout=12000)
+    page.locator(".byhand").get_by_role("button", name="Copy").click()
+    until(lambda: (page.wait_for_timeout(50), said() == "Picture copied")[1], said)
+    assert page.locator(".byhand").count() == 0 and pasted() == [320, 200]
+
+
+def past_asks(browser, port, shots, problems, share):
+    """A device without the digits asks, and the computer allows it or turns it away."""
+    pc = browser.new_context(viewport={"width": 1300, "height": 860}).new_page()
+    phone = browser.new_context(viewport={"width": 390, "height": 800}, user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605 Mobile", has_touch=True, is_mobile=True).new_page()
+    for p in (pc, phone):
+        p.set_default_timeout(8000)
+        p.on("pageerror", lambda e: problems.append(str(e)))
+    pc.goto(f"http://127.0.0.1:{port}/notebook")
+    pc.fill("#token", "t" * 20)
+    pc.click("#connect button")
+    pc.locator("#rows .row").first.wait_for()
+    until(lambda: (pc.wait_for_timeout(50), pc.evaluate("askedMark !== null"))[1], "listens")
+    share.asks.clear()  # this browser asked too, before it signed in
+    until(lambda: (pc.wait_for_timeout(50), pc.locator("#asks").is_hidden())[1], "nobody asks")
+    phone.goto(f"http://127.0.0.1:{share.port_now}/")
+    pc.locator("#asks .askin").wait_for()
+    number = phone.locator("#askBox .asknumber").inner_text()
+    assert pc.locator("#asks .asknumber").inner_text() == number and "iPhone wants to open PineNote" in pc.locator("#asks").inner_text()
+    if shots:
+        pc.screenshot(path=shots[0])
+        phone.screenshot(path=shots[1])
+    pc.locator("#asks").get_by_role("button", name="Turn away").click()
+    phone.locator("#askBox", has_text="did not let").wait_for()
+    assert pc.locator("#asks").is_hidden() and phone.locator("#app").is_hidden()
+    phone.get_by_role("button", name="Ask again").click()
+    phone.locator("#askBox", has_text="turned away").wait_for()
+    share.turned.clear()
+    phone.reload()
+    pc.evaluate("void lettersDialog(null)")  # a window of PineNote is open: it is asked above it
+    pc.locator("#dialog[open]").wait_for()
+    pc.locator("#asks").get_by_role("button", name="Allow").click()
+    phone.locator("#app").wait_for()
+    assert phone.evaluate("(async () => (await api('/notebook/share/join')).known)()") and pc.locator("#asks").is_hidden()
+
+
 def together(browser, port, shots, problems):
     """Two computers: what is pasted on one is on the other at once, listed below its page, and nobody's typing takes it away."""
     import base64
@@ -3713,8 +3917,9 @@ def pocket(browser, playwright, port, shots, problems):
         body.tap()
         until(lambda: shown("#touchbar"), "the bar for formatting")
         page.keyboard.press("Control+A")
+        was = page.evaluate("document.queryCommandState('bold')")  # the page is the same one on the phone and then on the tablet
         page.locator('#touchbar [title="Bold"]').tap()
-        until(lambda: page.evaluate("document.queryCommandState('bold') && document.activeElement.matches('.body')"), "bold, and still writing")
+        until(lambda: page.evaluate("document.activeElement.matches('.body') && document.queryCommandState('bold')") is not was and page.evaluate("document.activeElement.matches('.body')"), "bold, and still writing")
         shot("writing")
         page.locator("#touchbar .done").tap()
         until(lambda: not shown("#touchbar"), "done writing")
@@ -3787,7 +3992,25 @@ def main():
             time.sleep(.02)
         problems = []
         with sync_playwright() as p:
-            browser = p.webkit.launch() if "--safari" in sys.argv else p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--host-resolver-rules=MAP pine.local 127.0.0.1", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            browser = p.webkit.launch(headless="--copying" not in sys.argv) if "--safari" in sys.argv else p.chromium.launch(headless="--copying" not in sys.argv, channel="msedge" if sys.platform == "win32" else None, args=["--host-resolver-rules=MAP pine.local 127.0.0.1", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            if {"--asks", "--copying"} & set(sys.argv):
+                import asyncio
+
+                share = app.state.share
+                share.port, share.announce, share.address, share.kept["on"] = 0, False, os.environ.get("PINE_TEST_ADDRESS", "127.0.0.1"), True
+                loop = asyncio.new_event_loop()
+                threading.Thread(target=loop.run_forever, daemon=True).start()
+                asyncio.run_coroutine_threadsafe(share.start(), loop).result(20)
+                copying(browser, port, share, problems) if "--copying" in sys.argv else past_asks(browser, port, shots, problems, share)
+                assert not problems, problems
+                print("notebook", "copying" if "--copying" in sys.argv else "asks", "passed")
+                asyncio.run_coroutine_threadsafe(share.close(), loop).result(20)
+                return
+            if "--past" in sys.argv:
+                past(browser, port, shots, problems)
+                assert not problems, problems
+                print("notebook past passed")
+                return
             if "--together" in sys.argv:
                 together(browser, port, shots, problems)
                 assert not problems, problems

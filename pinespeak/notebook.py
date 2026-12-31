@@ -20,7 +20,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, camera, clips, commands, devices, learning, news, pictures, product_icons, references, rewrite
+from . import archive, board, camera, clips, commands, devices, learning, news, pictures, product_icons, references, rewrite, versions
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -191,6 +191,48 @@ class Lettering(BaseModel):
     body_size: int | None = Field(default=None, ge=8, le=72)
 
 
+_SIDE = r"^(now|(before:|proposal:)?\d{1,12})$"
+Take = Literal["a", "b", "both"]
+
+
+class Pick(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    n: int = Field(ge=0, le=100000)
+    take: Take = "a"
+    html: str | None = Field(default=None, max_length=_PAGE_LIMIT)
+
+
+class Compose(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    one: str = Field(default="now", pattern=_SIDE)
+    two: str = Field(pattern=_SIDE)
+    head: int
+    picks: list[Pick] = Field(default_factory=list, max_length=20000)
+    rest: Literal["a", "b"] = "a"
+
+
+class Propose(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    page: str = Field(min_length=1, max_length=_PAGE_LIMIT)
+    by: str = Field(default="", max_length=80)
+    note: str = Field(default="", max_length=2000)
+    base: int | None = None
+
+
+class Settle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    conflict: int
+    take: Literal["mine", "theirs", "both"] = "mine"
+    html: str | None = Field(default=None, max_length=_PAGE_LIMIT)
+
+
+class Reconcile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base: str = Field(default="", max_length=60000)
+    one: str = Field(max_length=60000)
+    two: str = Field(max_length=60000)
+
+
 class PageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: str | None = Field(default=None, max_length=_PAGE_LIMIT)
@@ -217,6 +259,21 @@ class TakeOut(BaseModel):
 class ShareSwitch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     on: bool
+
+
+class ShareAsk(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field("", max_length=200)
+
+
+class ShareAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    secret: str = Field(min_length=20, max_length=80)
+
+
+class ShareAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    allow: bool
 
 
 class ShareJoin(BaseModel):
@@ -536,10 +593,10 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     told = news.News(store)
 
-    def named(client):
-        """The name a device was let in under. Computers with PineLink share one."""
+    def named(client, pc=""):
+        """The name a device was let in under. Computers with PineLink share one, so PineLink adds its own."""
         did = client.get("device")
-        return next((d["name"] for d in share.kept["devices"] if d["id"] == did), "") if did and share else ""
+        return (next((d["name"] for d in share.kept["devices"] if d["id"] == did), "") if did and share else "") or pc.strip()
 
     @app.get(base + "/notebook/days")
     def days(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
@@ -593,10 +650,10 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return plans.stop(job)
 
     @app.post(base + "/notebook/pages")
-    def create(req: NewPage, win: str = Query("", max_length=40), client=write):
+    def create(req: NewPage, win: str = Query("", max_length=40), pc: str = Query("", max_length=80), client=write):
         with store.connection() as db:
             made = archive.create(db, req.page, req.title, req.tags, req.idea, req.board)
-            news.touch(db, made["id"], named(client), win)
+            news.touch(db, made["id"], named(client, pc), win)
         fonts.pack(made["page"])
         return made
 
@@ -616,7 +673,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.post(base + "/notebook/board")
     async def board_add(request: Request, name: str = Query(min_length=1, max_length=400), page: str | None = Query(None, pattern=archive.ID),
-                        folder: str = Query("", max_length=2000), fit: bool = False, win: str = Query("", max_length=40), client=write):
+                        folder: str = Query("", max_length=2000), fit: bool = False, win: str = Query("", max_length=40), pc: str = Query("", max_length=80), client=write):
         """Put a file on the Quick Board, or add it to a page. The body is the file; `folder` is its place in a dropped folder.
 
         Pictures of a document (`fit`, or any page that is not on the board) are kept at 5 MB at most; the board hands files on as they are."""
@@ -658,7 +715,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                     pid = page or archive.create(db, "", (board.clean_folder(folder).split("/")[0] if folder else "") or board.clean_name(name), board=True, empty=True)["id"]
                     fid = board.add(db, pid, name, blob, size, sha, folder)
                     if win or not page:  # by hand in a window: the picture of a prompt comes without one
-                        news.touch(db, pid, named(client), win, fid if page else None)
+                        news.touch(db, pid, named(client, pc), win, fid if page else None)
                     return archive.get(db, pid)
             made = await asyncio.to_thread(keep)
             kept = True
@@ -1282,17 +1339,46 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.post(base + "/notebook/share/join")
     def share_join(req: ShareJoin, request: Request):
+        own_page(request)
+        try:
+            device, key = share.join(req.code, req.name, request.client.host if request.client else "")
+        except ShareNotAllowed as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return let_in(device, key, request)
+
+    def own_page(request):
         origin = request.headers.get("origin")
         if origin and urlsplit(origin).netloc != request.headers.get("host"):
             raise HTTPException(403, "Origin not allowed")
-        try:
-            device, key = share.join(req.code, req.name)
-        except ShareNotAllowed as exc:
-            raise HTTPException(403, str(exc)) from exc
+
+    def let_in(device, key, request):
         store.audit("device-" + device["id"], "share.joined", request.client.host if request.client else "")
         answer = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
         answer.set_cookie(SHARE_COOKIE, key, max_age=SHARE_YEAR, httponly=True, samesite="strict", path="/")
         return answer
+
+    @app.post(base + "/notebook/share/ask")
+    def share_ask(req: ShareAsk, request: Request):
+        """A device asks to be let in. PineNote on the computer shows it."""
+        own_page(request)
+        try:
+            return share.ask(req.name, request.client.host if request.client else "")
+        except ShareNotAllowed as exc:
+            return {"secret": None, "why": str(exc)}
+
+    @app.post(base + "/notebook/share/asked")
+    def share_asked(req: ShareAsked, request: Request):
+        own_page(request)
+        state, device, key = share.asked(req.secret, request.client.host if request.client else "")
+        return let_in(device, key, request) if state == "allowed" else {"ok": False, "state": state}
+
+    @app.post(base + "/notebook/share/asks/{aid}")
+    def share_answer(req: ShareAnswer, aid: str = RoutePath(pattern=r"^[0-9a-f]{12}$"), client=write):
+        host(client)
+        if not share.answer(aid, req.allow):
+            raise HTTPException(404, "That device is no longer asking")
+        store.audit(client["name"], "share.allowed" if req.allow else "share.turned_away", aid)
+        return {"asks": share.asking()}
 
     # The maker's manual and the firmware's source, read from the folder the pendant's version was built from.
     @app.get(base + "/notebook/manual")
@@ -1493,27 +1579,38 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return row
 
     @app.get(base + "/notebook/news")
-    async def news_wait(since: float | None = None, client=read):
+    async def news_wait(since: float | None = None, asks: str | None = Query(None, max_length=200), client=read):
         """Answers the moment anything changes, or after twenty seconds: what a window shows is never older than that takes."""
-        return {**await told.wait(since), "page": app.state.notebook_version}
+        def asking():
+            return share.asking() if share and not client.get("device") else []
+        mark = lambda: ".".join(a["id"] for a in asking())
+        got = await told.wait(since, None if asks is None else lambda: mark() != asks)
+        return {**got, "page": app.state.notebook_version, "asks": asking(), "asked": mark()}
 
     @app.post(base + "/notebook/pages/{pid}")
-    def change(req: PageChange, pid: str = RoutePath(pattern=archive.ID), win: str = Query("", max_length=40), client=write):
+    def change(req: PageChange, pid: str = RoutePath(pattern=archive.ID), win: str = Query("", max_length=40), pc: str = Query("", max_length=80), on: int | None = None,
+               client=write):
         with store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                changes, joined = req.model_dump(exclude_unset=True), ""
+                changes, side, conflicts, other_by = req.model_dump(exclude_unset=True), None, [], ""
                 seen = changes.pop("seen", None)
                 before = db.execute("SELECT page,title FROM prompts WHERE id=?", (pid,)).fetchone()
-                if req.page and seen is not None:  # casual speak may have added words while this page was being typed on
-                    joined = Casual.missed(db, pid, seen) + news.overlooked(db, pid, before and before["page"], req.page, seen)
-                    changes["page"] += joined
-                changed = archive.update(db, pid, changes, client["name"])
+                who = named(client, pc)
+                if before and req.page is not None and seen is not None:  # somebody else may have changed the page meanwhile
+                    now, base = versions.ensure(db, pid), versions.line(db, pid, on) or versions.at_time(db, pid, seen)
+                    if base and base["blocks"] != now["blocks"]:
+                        changes["page"], side, conflicts = versions.join(db, pid, base, archive.clean(req.page), who)
+                        other_by = now["by"]
+                changed = archive.update(db, pid, changes, client["name"], by=who, other=side)
+                if conflicts:
+                    versions.add_conflicts(db, pid, versions.head(db, pid)["id"], conflicts, who, other_by)
+                    changed = archive.get(db, pid)
                 after = db.execute("SELECT page,title FROM prompts WHERE id=?", (pid,)).fetchone()
                 if tuple(before) != tuple(after):
-                    news.touch(db, pid, named(client), win)
-                if joined:
-                    changed["joined"] = joined
+                    news.touch(db, pid, who, win)
+                if side:
+                    changed["merged"] = side  # whoever goes on typing without having seen the rest says so with `on`
             except KeyError:
                 raise HTTPException(404, "Page not found")
         if req.page:
@@ -1562,6 +1659,103 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     def revisions(pid: str = RoutePath(pattern=archive.ID), client=read):
         with store.connection() as db:
             return {"items": archive.revisions(db, pid), "variants": rewrite.variants(db, pid)}
+
+    # ---- every version of a page, what differs, and putting it together
+    def put_page(db, pid, client, by, **more):
+        """What a decision about versions does to the page."""
+        def update(page, row):
+            archive.update(db, pid, {"page": page}, client["name"], by=by, **more)
+            news.touch(db, pid, by, "")
+        return update
+
+    def deciding(pid, work):
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                work(db)
+                return archive.get(db, pid)
+            except KeyError as exc:
+                raise HTTPException(404, "That version is no longer there") from exc
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+
+    @app.get(base + "/notebook/pages/{pid}/history")
+    def page_history(pid: str = RoutePath(pattern=archive.ID), client=read):
+        with store.connection() as db:
+            try:
+                return {"items": versions.history(db, pid), **versions.open_ones(db, pid)}
+            except KeyError as exc:
+                raise HTTPException(404, "Page not found") from exc
+
+    def two_sides(db, pid, one, two):
+        """The pages behind two names: a version's number, "now", "before:<number>" for the one it was made from, or "proposal:<number>"."""
+        def side(name):
+            if name == "now":
+                return versions.page_of(db, versions.ensure(db, pid))
+            if name.startswith("before:"):
+                parent = versions.get(db, pid, int(name[7:]))["parent"]
+                return versions.page_of(db, versions.get(db, pid, parent)) if parent else ""
+            return versions.page_of(db, versions.get(db, pid, int(name)))
+        if two.startswith("proposal:"):
+            return versions.review(db, pid, int(two[9:]))
+        return side(one), side(two), set()
+
+    def state(db, pid, two):
+        """A number that grows with every change of the page or the proposal."""
+        return versions.ensure(db, pid)["id"] + (versions.proposal(db, pid, int(two[9:]))["version"] if two.startswith("proposal:") else 0)
+
+    @app.get(base + "/notebook/pages/{pid}/compare")
+    def page_compare(pid: str = RoutePath(pattern=archive.ID), one: str = Query("now", pattern=_SIDE), two: str = Query("now", pattern=_SIDE), client=read):
+        """Two versions side by side, line by line and word by word."""
+        with store.connection() as db:
+            try:
+                a, b, marked = two_sides(db, pid, one, two)
+                return {"rows": versions.compare(a, b, versions.blame(db, pid), marked), "head": state(db, pid, two)}
+            except KeyError as exc:
+                raise HTTPException(404, "That version is no longer there") from exc
+
+    @app.post(base + "/notebook/pages/{pid}/compose")
+    def page_compose(req: Compose, pid: str = RoutePath(pattern=archive.ID), pc: str = Query("", max_length=80), client=write):
+        """Put the page together from two versions, change by change. The page as it was stays a version."""
+        def work(db):
+            if state(db, pid, req.two) != req.head:
+                raise ValueError("The page has changed meanwhile. Look at it again")
+            picks, who = {p.n: {"take": p.take, "html": None if p.html is None else archive.clean(p.html)} for p in req.picks}, named(client, pc)
+            if req.two.startswith("proposal:"):
+                number = int(req.two[9:])
+                row = versions.proposal(db, pid, number)
+                versions.decide(db, pid, number, picks, who, put_page(db, pid, client, row["by"], other=row["version"], kind="accepted", note="Taken over by " + (who or "you")))
+                return
+            a, b, _ = two_sides(db, pid, req.one, req.two)
+            put_page(db, pid, client, who, kind="restored")(versions.apply(a, b, picks, req.rest), None)
+        return deciding(pid, work)
+
+    @app.post(base + "/notebook/pages/{pid}/propose")
+    def page_propose(req: Propose, pid: str = RoutePath(pattern=archive.ID), pc: str = Query("", max_length=80), client=write):
+        """Suggest another wording without changing the page. An agent names itself."""
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                return {"proposal": versions.propose(db, pid, versions.as_page(req.page), req.by.strip() or named(client, pc) or client["name"], req.note.strip(), req.base)}
+            except KeyError as exc:
+                raise HTTPException(404, "Page not found") from exc
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+
+    @app.post(base + "/notebook/pages/{pid}/settle")
+    def page_settle(req: Settle, pid: str = RoutePath(pattern=archive.ID), pc: str = Query("", max_length=80), client=write):
+        """End one conflict: `mine` stays, `theirs` or both take its place, or the edited line."""
+        who = named(client, pc)
+        return deciding(pid, lambda db: versions.settle(db, pid, req.conflict, req.take, None if req.html is None else archive.clean(req.html),
+                                                        put_page(db, pid, client, who, kind="settled")))
+
+    @app.post(base + "/notebook/pages/{pid}/reconcile")
+    async def page_reconcile(req: Reconcile, pid: str = RoutePath(pattern=archive.ID), client=write):
+        """Let the model on Spark write one line out of two. Its state is under /notebook/plans; nothing is changed by it."""
+        try:
+            return rewriter.reconcile(pid, *(archive.plain(x) for x in (req.base, req.one, req.two)))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.get(base + "/notebook/templates")
     async def template_list(models: bool = False, client=read):

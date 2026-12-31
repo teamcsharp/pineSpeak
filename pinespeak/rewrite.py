@@ -200,6 +200,17 @@ class Rewriter:
             raise ValueError("No model is set for this on Spark")
         return self.plans.begin({"kind": "rewrite", "name": how["name"], "page": pid, "html": None}, self.run, how, words, things, text is not None)
 
+    def reconcile(self, pid, before, one, two):
+        """One wording out of two that were made from the same line at the same time."""
+        if not self.plans.model:
+            raise ValueError("No model is set for this on Spark")
+        how = {"model": None, "rules": "Two people changed the same passage at the same time. Write the one passage that contains what both of them changed or added. "
+               "Leave nothing out that either of them wrote, add nothing of your own, and where they truly contradict each other keep both statements."}
+        words = f"BEFORE:\n{before or '(nothing)'}\n\nVERSION A:\n{one or '(removed)'}\n\nVERSION B:\n{two or '(removed)'}"
+        if len(words) > LONGEST:
+            raise ValueError("That is too long for the model. Settle it by hand")
+        return self.plans.begin({"kind": "rewrite", "name": "Merge", "page": pid, "html": None}, self.run, how, words, [], True)
+
     async def run(self, client, job, how, words, things, part):
         job["state"] = "writing"
         ask = self.ask_vllm if how["model"].startswith("vllm:") else self.ask_ollama

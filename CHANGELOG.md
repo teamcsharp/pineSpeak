@@ -2,6 +2,16 @@
 
 ## December 30, 2026
 
+Every page has a version history, like Git. The clock on a page (**Versions**) shows who changed what and when, compares any two versions side by side with the words that differ marked, and brings back a whole version, a section, a line or single words. Bringing something back adds a version; nothing is taken out of the history.
+
+Two computers can write the same page at the same time. What does not clash is merged, down to single words in one line. If both changed the same words, the page shows the newest, the other is kept, and a yellow bar below the title asks you to choose: one, both, an edited wording, or one that Spark writes from both.
+
+Agents can suggest changes to a page through MCP, under their own name, without changing it. You accept, reject or edit each change, a section, or everything.
+
+A device that opens http://pine.local without the six digits now asks to be let in. PineNote on your computer shows its name, address and a number that the device shows too, with **Allow** and **Turn away**.
+
+Pictures can be copied in a browser and on a phone at http://pine.local. Copying text in Safari no longer says that it failed when it worked.
+
 What is added on one computer is on all others at once. Spark tells every open PineNote the moment something changes, also a page you have open: new pictures appear in it while your cursor stays where it is. If two computers save the same page, pictures added meanwhile are kept.
 
 Pictures, films and files added to a page are listed below it, with the time and the device. **Recently updated** in the navigation pane lists every page by its last change, marks what is new to you, and a note at the bottom right names what was added. Click it to go there.

@@ -5317,6 +5317,8 @@ def make_handler(service: PineLinkService):
                 except ValueError:
                     self._send_raw(413, b'{"detail":"That is too large to send"}')
                     return
+                if method == "POST" and sub.startswith("/notebook/pages"):  # who changed it: Spark knows only that it was a computer with PineLink
+                    query = (query + "&" if query else "") + urllib.parse.urlencode({"pc": socket.gethostname()[:80]})
                 more = {"timeout": 200.0} if media else {"timeout": 3600.0} if re.fullmatch(r"/notebook/files/[0-9a-f]{32}/words", sub) else {}
                 status, raw, kind = service.spark.fetch(method, sub + ("?" + query if query else ""), body, **more)
             self._send_raw(status, raw, kind)

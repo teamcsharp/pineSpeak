@@ -15,7 +15,7 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import board, clips, failed, ink, news, references, reminders
+from . import board, clips, failed, ink, news, references, reminders, versions
 from .commands import ON_AIR, initialize as initialize_commands, filed, own_words
 from .product_icons import product_id, words
 
@@ -199,6 +199,7 @@ def initialize(db, history_query):
             db.execute("UPDATE prompts SET inline_in=parent,parent=NULL WHERE id=? AND parent=?", (a["id"], a["page"]))
     db.execute("CREATE INDEX IF NOT EXISTS prompts_parent ON prompts(parent) WHERE parent IS NOT NULL")
     news.initialize(db)
+    db.executescript(versions.SCHEMA)
     db.executescript(clips.SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS prompts_due ON prompts(due_at) WHERE reminder=1 AND done_at IS NULL")
     initialize_commands(db)
@@ -398,6 +399,8 @@ _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'at',saved_at,'by',by)) FROM (SELECT f.*,a.by FROM prompt_files f JOIN prompt_added a ON a.file=f.id "
             "WHERE f.page=prompts.id AND prompts.board=0 ORDER BY f.saved_at DESC LIMIT 100)) AS added,"
             "(SELECT at FROM prompt_touched WHERE page=prompts.id) AS touched_at,"
+            "(SELECT count(*) FROM page_conflicts WHERE prompt_id=prompts.id AND state='open') AS conflicts,"
+            "(SELECT count(*) FROM page_proposals WHERE prompt_id=prompts.id AND state='open') AS proposals,"
             "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,"
             "coalesce((SELECT seconds FROM watch_clips w WHERE prompts.id='capture:'||w.id),(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL)) AS audio_seconds,"
             "(EXISTS(SELECT 1 FROM watch_clips w WHERE prompts.source!='note' AND prompts.id='capture:'||w.id) OR EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL)) AS has_audio,run.id AS command_run,run.command_name,run.target AS command_target,run.state AS command_state,"
@@ -499,7 +502,7 @@ def _view(row):
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
-            "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]), "added": json.loads(item["added"]), "touched": item["touched_at"],
+            "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]), "added": json.loads(item["added"]), "touched": item["touched_at"], "conflicts": item["conflicts"], "proposals": item["proposals"],
             "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]) or (went or {}).get("app"), "where": went,
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
@@ -657,12 +660,14 @@ def said_in(db, page):
             for i in (get(db, r["id"]) for r in db.execute("SELECT id FROM prompts WHERE inline_in=? AND removed_at IS NULL ORDER BY spoken_at", (page,)).fetchall())]
 
 
-def update(db, pid, changes, actor):
+def update(db, pid, changes, actor, by=None, other=None, kind=None, note=""):
     """Edit a page. Its earlier wording is kept, and library entries follow the corrected words."""
     row = db.execute("SELECT * FROM prompts WHERE id=?", (pid,)).fetchone()
     if row is None:
         raise KeyError(pid)
-    now, sets = time.time(), {}
+    if "page" in changes or "title" in changes:
+        versions.ensure(db, pid)
+    now, sets, how = time.time(), {}, kind
     kind, raw = pid.split(":", 1)
     if "title" in changes:
         sets["title"] = re.sub(r"\s+", " ", changes["title"] or "").strip()[:200] or None
@@ -731,6 +736,8 @@ def update(db, pid, changes, actor):
     if sets:
         sets["updated_at"] = now
         db.execute("UPDATE prompts SET " + ",".join(k + "=?" for k in sets) + " WHERE id=?", [*sets.values(), pid])
+    if "page" in sets or "title" in sets:
+        versions.record(db, pid, actor, by, other, note, how)
     return get(db, pid)
 
 
@@ -741,7 +748,7 @@ def delete(db, pid):
         return False
     now = time.time()
     db.execute("UPDATE prompts SET parent=?,updated_at=? WHERE parent=?", (row["parent"], now, pid))
-    for table in ("prompt_revisions", "prompt_variants", "prompt_book_pages", "command_runs"):
+    for table in ("prompt_revisions", "prompt_variants", "prompt_book_pages", "command_runs", *versions.TABLES):
         db.execute(f"DELETE FROM {table} WHERE prompt_id=?", (pid,))
     references.forget_page(db, pid)
     db.execute("DELETE FROM prompts WHERE id=?", (pid,))

@@ -1,4 +1,5 @@
 """The permanent record, idea board, pages and voice commands. Every outside system here is a stand-in."""
+import urllib.parse
 import asyncio
 import base64
 import http.client
@@ -593,7 +594,7 @@ def test_pinelink_serves_the_notebook_to_its_own_window_only():
         status, raw, headers = ask("/notebook")
         assert status == 200 and b'content="/notebook/api"' in raw and "Access-Control-Allow-Origin" not in headers
         assert ask("/notebook/api/notebook/pages/capture%3Aa?x=1", "POST", b"{}", Origin=f"http://127.0.0.1:{port}")[0] == 200
-        assert service.spark.asked[-1] == ("POST", "/notebook/pages/capture%3Aa?x=1", b"{}")
+        assert service.spark.asked[-1] == ("POST", "/notebook/pages/capture%3Aa?x=1&" + urllib.parse.urlencode({"pc": socket.gethostname()}), b"{}")  # who changed it
         # Handled on this PC: opening the window from Clipboard History, and PineLink's own log.
         opened = []
         service.events = type("E", (), {"publish": staticmethod(lambda name, data: opened.append(name))})()

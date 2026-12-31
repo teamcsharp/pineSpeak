@@ -1,6 +1,5 @@
 """What was added to pages after they were made, and when a page was last changed by hand, so that every open window can show it at once."""
 import asyncio
-import re
 import time
 
 SCHEMA = """
@@ -26,17 +25,6 @@ def touch(db, page, by="", win="", file=None):
     if file:
         db.execute("INSERT OR REPLACE INTO prompt_added VALUES(?,?,?)", (file, by, win))
     db.execute("INSERT OR REPLACE INTO prompt_touched VALUES(?,?,?,?)", (page, time.time(), by, win))
-
-
-def overlooked(db, pid, before, after, seen):
-    """Pictures that another computer put on the page while this one was still typing on it: saving here must not take them away."""
-    if "data-file" not in (before or ""):
-        return ""
-    lost = []
-    for row in db.execute("SELECT f.id FROM prompt_files f JOIN prompt_added a ON a.file=f.id WHERE f.page=? AND f.saved_at>? ORDER BY f.saved_at", (pid, seen)):
-        if row["id"] not in after and (img := re.search(r'<img\b[^>]*data-file="' + row["id"] + r'"[^>]*>', before)):
-            lost.append("<p>" + img[0] + "</p>")
-    return "".join(lost)
 
 
 def latest(db):
@@ -77,10 +65,10 @@ class News:
                 self.value, self.at = await asyncio.to_thread(self._read), time.monotonic()
             return self.value
 
-    async def wait(self, known):
+    async def wait(self, known, stir=None):
         """Answers as soon as something is different from `known`, or after a while."""
         until = time.monotonic() + self.HOLD
-        while (value := await self.now()) == known and time.monotonic() < until:
+        while (value := await self.now()) == known and not (stir and stir()) and time.monotonic() < until:
             await asyncio.sleep(self.EVERY)
 
         def read():

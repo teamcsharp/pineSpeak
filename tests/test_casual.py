@@ -124,9 +124,9 @@ def test_saving_a_page_keeps_what_was_said_meanwhile(config):  # noqa: F811
         speech.take(said(store, "b", "second thought about it"), "second thought about it")
         save = lambda html, seen: c.post(BASE + "/notebook/pages/" + doc, json={"page": html, "seen": seen}, headers=writer).json()
         got = save("<p>First thought, reworded.</p>", seen)
-        assert "second thought" in got["joined"].lower() and "reworded" in got["page"] and "second thought" in got["page"].lower()
+        assert got["merged"] and "reworded" in got["page"] and "second thought" in got["page"].lower()
         again = save(got["page"], got["updated_at"])
-        assert "joined" not in again and again["page"].lower().count("second thought") == 1
+        assert "merged" not in again and again["page"].lower().count("second thought") == 1
         assert c.post(url, json={"do": "show"}, headers=writer).json()["show"] > 0
         assert c.post(url, json={"do": "command", "text": "mow the lawn"}, headers=writer).status_code == 422
         # Nabu's words are not handed to a computer either.

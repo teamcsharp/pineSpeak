@@ -6,6 +6,7 @@ from starlette.responses import JSONResponse
 from urllib.parse import urlsplit
 
 PAIR_PATH="/api/v1/pinespeak/pinelink/pair"
+ASK_PATHS=("/api/v1/pinespeak/notebook/share/ask","/api/v1/pinespeak/notebook/share/asked")  # a device on this network asks to be let in
 JOIN_PATH="/api/v1/pinespeak/notebook/share/join"  # checks the code shown on the computer
 
 class AuthMiddleware:
@@ -26,7 +27,7 @@ class AuthMiddleware:
         if scope["type"]!="http":
             return await self.app(scope,receive,send)
         path=scope.get("path","")
-        if path in (PAIR_PATH,JOIN_PATH):
+        if path in (PAIR_PATH,JOIN_PATH,*ASK_PATHS):
             # Checks its own credential: the Pine Box sign-in, not a PineSpeak token.
             return await self.app(scope,receive,send)
         if path in ("/","/notebook","/notebook/icon.png","/install","/install/mac.zip","/install/mac.sha256","/install/version","/install/report","/healthz","/docs","/openapi.json","/docs/oauth2-redirect","/.well-known/pinespeak.json"):

@@ -2,13 +2,14 @@
 
 This opens a second door on port 80 of Spark and announces the name on the network. It belongs to the service, so it is there
 whenever Spark runs, whatever the computers do, and it is on unless somebody switched it off. A device is let in once, with a
-code shown in PineNote on the computer, and is remembered by a cookie. Switched off, the door is closed. Only the
+code shown in PineNote on the computer or because somebody allowed it there, and is remembered by a cookie. Switched off, the door is closed. Only the
 fingerprint of each device's key is kept.
 """
 import asyncio
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import secrets
@@ -27,6 +28,7 @@ log = logging.getLogger(__name__)
 NAME, NICE = "pine.local", "pine.note"
 COOKIE, YEAR = "pinenote", 400 * 86400  # as long as browsers keep one
 CODE_LASTS, WRONG_CODES = 600, 5
+ASK_LASTS, ASK_GONE, ASK_QUIET, MOST_ASKS = 600, 40, 600, 6  # how long a device may wait, is thought to be there without a word, and stays silent once turned away
 AGAIN = 15  # seconds until a door that could not be opened, or fell shut, is tried again
 SCOPES = ["read", "write", "device"]
 
@@ -51,6 +53,7 @@ class Share:
     def __init__(self, folder, address, port=80, announce=True):
         self.file, self.address, self.port, self.announce = Path(folder) / "share.json", address, port, announce
         self.lock, self.code, self.tries = threading.Lock(), None, []
+        self.asks, self.turned = {}, {}
         self.app = self.door = self.task = self.names = self.guard = None
         self.error = ""
         try:
@@ -149,6 +152,7 @@ class Share:
             await self.start()
         else:
             self.code = None
+            self.asks.clear()
             await self.close()
 
     # ---- the devices
@@ -165,7 +169,7 @@ class Share:
         link = f"http://{NAME}/#join={self.code['scanned']}"
         return {"code": self.code["typed"], "link": link, "until": self.code["until"], "dots": ["".join("1" if x else "0" for x in row) for row in qr.matrix(link)]}
 
-    def join(self, code, name):
+    def join(self, code, name, where=None):
         """The key for a device that knows the code."""
         now = time.time()
         with self.lock:
@@ -182,11 +186,70 @@ class Share:
                         self.code = None
                 raise NotAllowed("That code is not right, or no longer valid. PineNote on your computer shows a new one")
             self.code = None
-            device = {"id": secrets.token_hex(6), "name": " ".join(name.split())[:60] or "A device", "added": now, "used": now}
-            key = secrets.token_urlsafe(32)
-            self.kept["devices"].append(device | {"mark": _mark(key)})
-            self._save()
+            self.asks = {k: a for k, a in self.asks.items() if a["where"] != where}  # it need not ask any more
+            return self._let_in(name)
+
+    def _let_in(self, name):
+        device = {"id": secrets.token_hex(6), "name": " ".join(name.split())[:60] or "A device", "added": time.time(), "used": time.time()}
+        key = secrets.token_urlsafe(32)
+        self.kept["devices"].append(device | {"mark": _mark(key)})
+        self._save()
         return device, f"{device['id']}.{key}"
+
+    # A device without a code asks, and somebody at the computer allows it. Both show the same number, so that it is the right one.
+    def _waiting(self):
+        now = time.time()
+        self.asks = {k: a for k, a in self.asks.items() if now - a["at"] < ASK_LASTS and now - a["heard"] < ASK_GONE}
+        self.turned = {k: at for k, at in self.turned.items() if now - at < ASK_QUIET}
+        return self.asks
+
+    def ask(self, name, where):
+        try:
+            near = ipaddress.ip_address(where)
+        except ValueError:
+            near = None
+        if near is None or not (near.is_private or near.is_loopback or near.is_link_local):
+            raise NotAllowed("Only devices on this network can ask")
+        if not self.open:
+            raise NotAllowed("")  # the page then asks only for the digits
+        with self.lock:
+            asks = self._waiting()
+            if where in self.turned:
+                raise NotAllowed("This device was turned away. Type the six digits, or ask again in ten minutes")
+            for old in [k for k, a in asks.items() if a["where"] == where and a["state"] == "waiting"]:
+                del asks[old]
+            if len(asks) >= MOST_ASKS:
+                raise NotAllowed("Too many devices are asking. Try again later")
+            secret = secrets.token_urlsafe(32)
+            asks[secret] = {"id": secrets.token_hex(6), "name": " ".join(name.split())[:60] or "A device", "where": where, "number": f"{secrets.randbelow(10**4):04d}",
+                            "at": time.time(), "heard": time.time(), "state": "waiting"}
+            return {"secret": secret, "number": asks[secret]["number"]}
+
+    def asking(self):
+        with self.lock:
+            return [{k: a[k] for k in ("id", "name", "where", "number", "at")} for a in self._waiting().values() if a["state"] == "waiting"]
+
+    def answer(self, aid, allow):
+        with self.lock:
+            a = next((a for a in self._waiting().values() if a["id"] == aid and a["state"] == "waiting"), None)
+            if a is None:
+                return False
+            a["state"] = "allowed" if allow else "turned"
+            if not allow:
+                self.turned[a["where"]] = time.time()
+            return True
+
+    def asked(self, secret, where):
+        """(state, device, key): the key goes once, to the device that asked."""
+        with self.lock:
+            a = self._waiting().get(secret)
+            if a is None or a["where"] != where:
+                return "over", None, None
+            a["heard"] = time.time()
+            if a["state"] == "waiting":
+                return "waiting", None, None
+            del self.asks[secret]
+            return ("allowed", *self._let_in(a["name"])) if a["state"] == "allowed" and self.open else ("turned", None, None)
 
     def known(self, cookie):
         """Who this key belongs to, or None. Nobody gets in while it is switched off."""

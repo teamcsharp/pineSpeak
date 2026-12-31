@@ -60,6 +60,61 @@ def test_a_device_is_let_in_with_the_code_and_shut_out_again(app, config):  # no
     asyncio.run(go())
 
 
+def test_a_device_asks_and_is_let_in_only_when_somebody_allows_it(config):  # noqa: F811
+    app = create_app(config, start_worker=False, mount_mcp=False)
+    share = app.state.share
+    share.port, share.announce, share.address, share.kept["on"] = 0, False, "127.0.0.1", True
+
+    async def go():
+        await share.start()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://spark", headers=auth("write-test-token")) as computer:
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{share.port_now}") as phone:
+                news = lambda: computer.get("/api/v1/pinespeak/notebook/news", params={"asks": "none"})
+                asked = (await phone.post(BASE + "/share/ask", json={"name": "iPhone"})).json()
+                got = (await news()).json()
+                assert [(a["name"], a["number"]) for a in got["asks"]] == [("iPhone", asked["number"])] and "secret" not in str(got["asks"])
+                assert (await phone.post(BASE + "/share/asked", json={"secret": asked["secret"]})).json() == {"ok": False, "state": "waiting"}
+                aid = got["asks"][0]["id"]
+                assert (await phone.post(f"{BASE}/share/asks/{aid}", json={"allow": True})).status_code == 401  # not by itself
+                assert (await phone.post(BASE + "/share/ask", json={}, headers={"Origin": "http://elsewhere"})).status_code == 403
+                assert (await computer.post(f"{BASE}/share/asks/{aid}", json={"allow": True})).json() == {"asks": []}
+                assert (await phone.post(BASE + "/share/asked", json={"secret": "x" * 30})).json()["state"] == "over" and not share.kept["devices"]
+                let = await phone.post(BASE + "/share/asked", json={"secret": asked["secret"]})
+                assert let.json() == {"ok": True} and "HttpOnly" in let.headers["set-cookie"]
+                assert (await phone.get(BASE + "/share")).json()["devices"][0]["name"] == "iPhone"
+                assert (await phone.post(BASE + "/share/asked", json={"secret": asked["secret"]})).json()["state"] == "over"  # the key goes once
+                assert (await phone.post(f"{BASE}/share/asks/{aid}", json={"allow": True})).status_code == 403  # nor for others
+                assert (await phone.get(BASE + "/news", params={"asks": "none"})).json()["asks"] == []
+        await share.close()
+    asyncio.run(go())
+
+
+def test_who_may_ask_and_how_often(tmp_path, monkeypatch):
+    share = Share(tmp_path, "127.0.0.1", 0, announce=False)
+    monkeypatch.setattr(Share, "open", property(lambda s: s.kept["on"]))
+    for where in ("8.8.8.8", "", "nonsense"):
+        with pytest.raises(ValueError):
+            share.ask("x", where)
+    share.ask("Mac", "10.0.0.5")
+    again = share.ask("Mac", "10.0.0.5")
+    assert len(share.asking()) == 1  # the page was loaded again
+    assert share.asked(again["secret"], "10.0.0.6")[0] == "over"  # only where it was asked from
+    share.answer(share.asking()[0]["id"], False)
+    assert share.asked(again["secret"], "10.0.0.5")[0] == "turned" and not share.kept["devices"]
+    with pytest.raises(ValueError):
+        share.ask("Mac", "10.0.0.5")
+    for n in range(6):
+        share.ask("x", f"10.0.1.{n}")
+    with pytest.raises(ValueError):
+        share.ask("x", "10.0.1.9")
+    share.new_code()
+    share.join(share.code["typed"], "x", "10.0.1.0")
+    assert len(share.asking()) == 5  # in with the digits: it no longer asks
+    for a in share.asks.values():
+        a["heard"] -= 60
+    assert share.asking() == []  # gone away
+
+
 def test_codes_run_out_and_cannot_be_guessed(tmp_path):
     share = Share(tmp_path, "127.0.0.1", 0, announce=False)
     share.kept["on"] = True
