@@ -120,15 +120,14 @@ BASH = next((b for b in ("C:/Program Files/Git/bin/bash.exe", "/bin/bash") if Pa
 
 
 @pytest.mark.skipif(not BASH, reason="needs bash")
-@pytest.mark.parametrize("busy", [False, True])
-def test_the_deploy_job_does_what_the_service_asked(tmp_path, busy):
+@pytest.mark.parametrize("busy,state", [(False, "IDLE"), (True, "LISTENING"), (False, "unknown")])  # unknown: the pendant is away
+def test_the_deploy_job_does_what_the_service_asked(tmp_path, busy, state):
     text = (ROOT / "bin/pinespeak_deploy_sync").read_text("utf-8").replace("\r", "")
     body = text[text.index("rebuild_requested() {"):text.index('mode="${1:-')]
     repo = tmp_path / "repo"
     (repo / "data").mkdir(parents=True)
     (repo / "bin").mkdir()
-    state = "LISTENING" if busy else "IDLE"
-    (repo / "bin/pinespeak_status").write_text(f'#!/bin/bash\necho \'{{"pinespeak":{{"active_jobs":0}},"clip":{{"state":"{state}","physical_recording":false}}}}\'\n', newline="\n")
+    (repo / "bin/pinespeak_status").write_text(f'#!/bin/bash\necho \'{{"pinespeak":{{"active_jobs":0}},"clip":{{"connected":{str(state != "unknown").lower()},"state":"{state}","physical_recording":false}}}}\'\n', newline="\n")
     (repo / "bin/pinespeak_restart").write_text(f'#!/bin/bash\necho "$@" > "{(tmp_path / "restarted").as_posix()}"\n', newline="\n")
     (repo / "data/rebuild-request").write_text("b" * 32)
     script = tmp_path / "t.sh"

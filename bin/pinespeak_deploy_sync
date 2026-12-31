@@ -178,7 +178,7 @@ rebuild_requested() {
   done
   tell files "" "Spark handed out the parts for the computers"
   for _ in $(seq 1 30); do
-    if "$REPO/bin/pinespeak_status" --json 2>/dev/null | tr -d ' \n' | grep -q '"active_jobs":0.*"state":"IDLE".*"physical_recording":false'; then
+    if "$REPO/bin/pinespeak_status" --json 2>/dev/null | tr -d ' \n' | grep -qE '"active_jobs":0.*("connected":false|"state":"IDLE").*"physical_recording":false'; then
       if "$REPO/bin/pinespeak_restart" --force >/dev/null 2>&1 < /dev/null; then
         rm -f "$RESTART_PENDING"
         tell done good "PineSpeak on Spark was restarted"
