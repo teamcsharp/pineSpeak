@@ -561,3 +561,26 @@ def test_recovery_proof_never_crosses_disabled_or_new_lease(tmp_path):
         finally:
             await link.close(); await live.close()
     asyncio.run(scenario())
+
+
+def test_how_long_the_words_usually_take(tmp_path):
+    import contextlib
+    import sqlite3
+    import types
+    from pinespeak.button_link import ButtonLink
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE dictation_traces(audio_duration_sec,delivered_at,client_received_at,final_emitted_at,recording_stopped_at,recording_started_at)")
+    link = ButtonLink.__new__(ButtonLink)
+    link.worker = types.SimpleNamespace(store=types.SimpleNamespace(connection=lambda: contextlib.nullcontext(db)))
+    assert link.takes() == ButtonLink.TAKES  # nothing to go by yet
+    for n in range(40):  # short ones take 2 seconds, long ones 6
+        long = n % 2
+        db.execute("INSERT INTO dictation_traces VALUES(?,?,NULL,NULL,?,?)", (90 if long else 10, 1000 + n + (6 if long else 2), 1000 + n, n))
+    db.execute("INSERT INTO dictation_traces VALUES(10,9000,NULL,NULL,1000,99)")  # one that got stuck
+    ago = lambda seconds: {"pending": {"a": {"started_at": time.time() - seconds, "stopped": False}}}
+    assert link.takes(ago(12)) == 2 and link.takes(ago(80)) == 6
+    db.execute("DELETE FROM dictation_traces")
+    s = ago(50)
+    link.takes(s)
+    db.close()
+    assert link.takes(s) == ButtonLink.TAKES  # asked ten times a second, looked up every few seconds

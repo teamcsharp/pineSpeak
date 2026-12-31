@@ -1673,9 +1673,9 @@ class StandIn:
             preview = self._preview == self._turn and turn != str(self._turn)
             return {"known": f"{self._turn}-{int(on)}-{self._cue['n']}", "anxiety": self.anxiety.chosen() if self.anxiety else None, "cue": dict(self._cue), "recording": on, "settings": {**self.settings, "mic": self.settings["mic"] or self.real}, "preview": preview, "trying": self._trying > time.monotonic()}
 
-    def cue(self, do: str, volume: float = 1.0, music: float | None = None) -> None:
+    def cue(self, do: str, volume: float = 1.0, music: float | None = None, back: float | None = None) -> None:
         with self._change:
-            self._cue = {"n": self._cue["n"] + 1, "do": do, "volume": round(volume, 3), **({} if music is None else {"music": round(music, 3)})}
+            self._cue = {"n": self._cue["n"] + 1, "do": do, "volume": round(volume, 3), **({} if music is None else {"music": round(music, 3)}), **({} if back is None else {"back": back})}
             self._change.notify_all()
 
     def told(self, status: dict[str, Any]) -> None:
@@ -1834,7 +1834,7 @@ class AnxietySound:
     def __init__(self, folder: Path, saved: Any, look: Any, cue: Any, room: Any = lambda on: None) -> None:
         self.folder, self.look, self.cue, self.room = folder, look, cue, room
         saved = saved if isinstance(saved, dict) else {}
-        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "roll", "over_volume": 0.8, "long": 1.4, "done": "none"}
+        self.settings: dict[str, Any] = {"sound": "", "volume": 0.6, "over": "roll", "over_volume": 0.8, "long": 1.4, "done": "none", "begin": "auto", "back": 6.0}
         if "over_volume" not in saved and saved.get("over") == "drums":  # what it was before there was a drumroll
             saved = {**saved, "over": "roll"}
         try:
@@ -1855,9 +1855,11 @@ class AnxietySound:
             self.settings["sound"] = asked["sound"]
         if isinstance(asked.get("volume"), (int, float)) and not isinstance(asked["volume"], bool):
             self.settings["volume"] = round(min(1.0, max(0.0, float(asked["volume"]))), 3)
-        for key, least, most in (("over_volume", 0.0, 1.0), ("long", 0.4, 4.0)):
+        for key, least, most in (("over_volume", 0.0, 1.0), ("long", 0.4, 4.0), ("back", 0.5, 120.0)):
             if isinstance(asked.get(key), (int, float)) and not isinstance(asked[key], bool):
                 self.settings[key] = round(min(most, max(least, float(asked[key]))), 3)
+        if asked.get("begin") in ("auto", "fixed", "start"):  # where in the music: so that it ends with the words, a fixed time before its end, or its beginning
+            self.settings["begin"] = asked["begin"]
         for key in ("over", "done"):  # as the recording stops, and when the words are there
             if isinstance(asked.get(key), str) and (asked[key] in self.OVERS or any(s["id"] == asked[key] for s in self.sounds)):
                 self.settings[key] = asked[key]
@@ -2037,12 +2039,19 @@ class AnxietySound:
                 time.sleep(0.05)
             self.room(False)
 
-    def _play(self) -> None:
+    def back(self, pendant: dict[str, Any], left: float | None = None) -> float | None:
+        """How long before its end the music has to begin: what is left of the silence, and what writing the words down usually takes."""
+        if self.settings["begin"] != "auto":
+            return self.settings["back"] if self.settings["begin"] == "fixed" else None
+        number = lambda value, instead: float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else instead
+        return round((number(pendant.get("left"), 1.0) if left is None else left) + number(pendant.get("takes"), 4.0), 2)
+
+    def _play(self, pendant: dict[str, Any], left: float | None = None) -> None:
         if self.soft < 0.2 or self.playing:
             return
         self.playing = True
         self.room(True)
-        self.cue("play", self.settings["volume"] * self.soft)
+        self.cue("play", self.settings["volume"] * self.soft, back=self.back(pendant, left))
 
     def _stop(self, do: str = "stop") -> None:
         if self.playing:
@@ -2051,15 +2060,15 @@ class AnxietySound:
             if do == "stop":
                 self.room(None)
 
-    def _switch(self, music: bool) -> None:
+    def _switch(self, pendant: dict[str, Any], music: bool) -> None:
         """The recording has stopped, and the words are being written down: its own sound, over the music, which goes on."""
         self.switched = True
         music = music and self.soft >= 0.2
         if self.settings["over"] == "none":
-            return self._play() if music else None
+            return self._play(pendant, 0.0) if music else None
         self.room(True)
         self.playing = self.playing or music
-        self.cue("switch", self.settings["over_volume"], self.settings["volume"] * self.soft if music else 0.0)
+        self.cue("switch", self.settings["over_volume"], self.settings["volume"] * self.soft if music else 0.0, back=self.back(pendant, 0.0))
 
     def feed(self, pendant: dict[str, Any], now: float) -> None:
         step = pendant.get("step")
@@ -2080,13 +2089,13 @@ class AnxietySound:
                     self.soft *= 0.6
                 self.spoke_at = None
             if now - self.quiet_at >= self.STARTS:
-                self._play()
+                self._play(pendant)
         elif step == "transcribing":
             if self.stopped_at is None:
                 self.stopped_at = now
             if pendant.get("ran_out"):
                 if not self.switched:
-                    self._switch(True)
+                    self._switch(pendant, True)
             elif now - self.stopped_at > 0.3 or not self.playing:  # the button ended it: nothing to be anxious about
                 self._stop()
                 self.over = True
@@ -2095,7 +2104,7 @@ class AnxietySound:
                 self.over = True
         else:  # the words are there, or never will be
             if step == "done" and pendant.get("ran_out") and not self.switched:
-                self._switch(False)  # written down before it was seen to have stopped
+                self._switch(pendant, False)  # written down before it was seen to have stopped
             elif step == "done" and self.switched:
                 if self.settings["done"] != "none":
                     self.playing = False
@@ -3702,7 +3711,13 @@ class PineLinkService:
                     a.hear(body["hear"])
                 except ValueError as exc:
                     return 422, {"detail": str(exc)}
-        return 200, {"supported": self.win32.is_win and (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), **a.state()}
+        if method == "GET" and not a.step:  # what "auto" comes to with a recording of the usual length
+            try:
+                pendant = self._pendant_now() or {}
+                self._usual_back = round(max(0.0, float(pendant["silence"]) - a.STARTS) + float(pendant["takes"]), 1)
+            except (OSError, KeyError, TypeError, ValueError):
+                pass
+        return 200, {"supported": self.win32.is_win and (Path(__file__).resolve().parent / "window" / "PineSpeak.exe").is_file(), "usual_back": getattr(self, "_usual_back", 5.5), **a.state()}
 
     def _start_voice(self) -> None:
         program = Path(__file__).resolve().parent / "window" / "PineSpeak.exe"

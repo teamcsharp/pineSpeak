@@ -13,8 +13,9 @@ import pinelink_service as service  # noqa: E402
 
 
 def made(tmp_path, look=lambda: None, room=lambda on: None):
-    cues = []
-    a = service.AnxietySound(tmp_path / "a", {}, look, lambda do, volume=1.0, music=None: cues.append((do, round(volume, 2)) if music is None else (do, round(volume, 2), round(music, 2))), room)
+    cues, backs = [], []
+    a = service.AnxietySound(tmp_path / "a", {}, look, lambda do, volume=1.0, music=None, back=None: (backs.append(back), cues.append((do, round(volume, 2)) if music is None else (do, round(volume, 2), round(music, 2)))), room)
+    a.backs = backs
     (tmp_path / "a").mkdir(exist_ok=True)
     a.sounds = [{"id": "0" * 12, "name": "x", "url": "", "start": 0, "end": 1, "at": 1}]
     a.change({"sound": "0" * 12, "volume": .5, "over": "none"})
@@ -61,6 +62,26 @@ def test_a_drumroll_as_the_recording_stops_and_the_music_goes_on(tmp_path):
     cues.clear(); a.fresh()
     run(a, ("listening", 2, {}), ("pause", 1, {}), ("transcribing", 2, {"ran_out": False}), ("done", .1, {}))
     assert cues == [("play", .5), ("stop", .5)]  # the button: nothing to hear
+
+
+def test_the_music_begins_so_that_it_ends_with_the_words(tmp_path):
+    a, cues = made(tmp_path)
+    late = lambda left: {"left": left, "takes": 3.9}
+    run(a, ("listening", 2, {}), ("pause", 1, late(1.6)))
+    assert cues == [("play", .5)] and a.backs == [5.5]  # what is left of the silence, and the writing down
+    run(a, ("listening", 3, {}), ("pause", 1, late(3.1)))
+    assert a.backs == [5.5, None, 7.0]  # a longer pause the next time
+    a.fresh(); a.backs.clear(); a.change({"over": "roll"})
+    run(a, ("listening", 2, {}), ("transcribing", .2, {**OUT, "takes": 3.9}))
+    assert cues[-1][0] == "switch" and a.backs == [3.9]
+    a.change({"begin": "fixed", "back": 7})
+    assert a.back(late(1)) == 7
+    a.change({"begin": "start"})
+    assert a.back(late(1)) is None
+    a.change({"begin": "elsewhere"})
+    assert a.settings["begin"] == "start"
+    a.change({"begin": "auto"})
+    assert a.back({}) == 5.0  # an older Spark does not say
 
 
 def test_its_choices(tmp_path):

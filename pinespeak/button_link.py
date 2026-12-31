@@ -11,6 +11,7 @@ import hmac
 import json
 import math
 import re
+import statistics
 import time
 import uuid
 from collections import deque
@@ -50,7 +51,31 @@ class ButtonLink:
         s = self.current if self.current and not self.current["closed"] else None
         pause = s.get("pause") if s and step == "listening" else None
         return {"step": "pause" if pause else step if s or state or step != "listening" else "off", "age": round(time.time() - at, 2), "ran_out": self.ran_out,
-                "left": round(max(0, pause["seconds"] - (time.time() - pause["since"])), 2) if pause else None}
+                "left": round(max(0, pause["seconds"] - (time.time() - pause["since"])), 2) if pause else None,
+                "silence": self.current["silence_seconds"] if self.current else 1.5, "takes": self.takes(s)}
+
+    TAKES = 4.0  # until there is something to go by
+    _takes = (None, 0.0, TAKES)
+
+    def takes(self, s=None):
+        """Seconds from the end of a recording until its words are there: the middle of what recordings of about this length took lately."""
+        item = next((i for i in reversed((s or {}).get("pending", {}).values()) if i.get("started_at") and not i.get("stopped")), None)
+        since, now = item and item["started_at"], time.time()
+        if self._takes[0] == since and now - self._takes[1] < (5 if since else 60):
+            return self._takes[2]
+        try:
+            with self.worker.store.connection() as db:
+                rows = [tuple(r) for r in db.execute(
+                    "SELECT * FROM (SELECT audio_duration_sec AS long,coalesce(delivered_at,client_received_at,final_emitted_at)-recording_stopped_at AS took FROM dictation_traces "
+                    "WHERE recording_stopped_at IS NOT NULL AND audio_duration_sec>0 ORDER BY recording_started_at DESC LIMIT 150) WHERE took BETWEEN 0.2 AND 60 LIMIT 120")]
+            if since:
+                long = max(1.0, now - since)
+                rows = sorted(rows, key=lambda r: abs(r[0] - long) / (5 + long))[:15]
+            value = round(statistics.median(r[1] for r in rows), 2) if len(rows) >= 5 else self.TAKES
+        except Exception:
+            value = self.TAKES
+        self._takes = (since, now, value)
+        return value
 
     def expecting(self, age):
         """Are the words of a recording still on their way to the computer that holds the link?"""
