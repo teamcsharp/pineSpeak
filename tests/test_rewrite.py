@@ -124,3 +124,20 @@ def test_the_table_of_templates_and_the_second_server(made):
     assert url == "http://second:8000/v1/chat/completions" and sent["model"] == "org/Big" and sent["messages"][0]["content"].endswith("Arr.")
     r.vllm_url = ""
     assert "No vLLM server" in go(r, pid, now[0]["id"])["error"]
+
+
+def test_two_wordings_become_one_without_touching_the_page(made):
+    store, rewriter, asked, left = made
+    with store.connection() as db:
+        pid = db.execute("SELECT id FROM prompts LIMIT 1").fetchone()[0]
+        before = archive.get(db, pid)
+
+    async def go():
+        left.append({"blocks": [{"kind": "paragraph", "text": "The blue car on Sundays.", "items": []}]})
+        job = rewriter.reconcile(pid, "The red car.", "The blue car.", "The red car on Sundays.")
+        await rewriter.plans.tasks[job["id"]]
+        return job
+    job = asyncio.run(go())
+    assert job["state"] == "done" and "The blue car on Sundays." in job["html"], job
+    with store.connection() as db:
+        assert archive.get(db, pid) == before

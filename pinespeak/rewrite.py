@@ -204,7 +204,7 @@ class Rewriter:
         """One wording out of two that were made from the same line at the same time."""
         if not self.plans.model:
             raise ValueError("No model is set for this on Spark")
-        how = {"model": None, "rules": "Two people changed the same passage at the same time. Write the one passage that contains what both of them changed or added. "
+        how = {"model": "", "rules": "Two people changed the same passage at the same time. Write the one passage that contains what both of them changed or added. "
                "Leave nothing out that either of them wrote, add nothing of your own, and where they truly contradict each other keep both statements."}
         words = f"BEFORE:\n{before or '(nothing)'}\n\nVERSION A:\n{one or '(removed)'}\n\nVERSION B:\n{two or '(removed)'}"
         if len(words) > LONGEST:
