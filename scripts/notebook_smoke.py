@@ -3475,6 +3475,110 @@ def card(browser, port, shots, problems):
     page.close()
 
 
+def together(browser, port, shots, problems):
+    """Two computers: what is pasted on one is on the other at once, listed below its page, and nobody's typing takes it away."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    def picture(colour):
+        out = io.BytesIO()
+        Image.new("RGB", (300, 160), colour).save(out, "PNG")
+        return base64.b64encode(out.getvalue()).decode()
+    paste = """([name, b64]) => { const d = new DataTransfer(); d.items.add(new File([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], name, {type: 'image/png'}));
+        document.activeElement.dispatchEvent(new ClipboardEvent('paste', {clipboardData: d, bubbles: true, cancelable: true})); }"""
+    pages = []
+    for _ in range(2):
+        page = browser.new_context(viewport={"width": 1300, "height": 860}).new_page()
+        page.set_default_timeout(8000)
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        page.goto(f"http://127.0.0.1:{port}/notebook")
+        page.fill("#token", "t" * 20)
+        page.click("#connect button")
+        page.locator("#rows .row").first.wait_for()
+        pages.append(page)
+    mac, pc = pages
+    wait = lambda check, what, seconds=8: until(lambda: (mac.wait_for_timeout(30), pc.wait_for_timeout(30), check())[2], what, seconds)
+    wait(lambda: pc.evaluate("hearing") and mac.evaluate("hearing"), "both listen")
+    target = mac.locator("#rows .row").nth(2)
+    pid, title = target.get_attribute("data-id"), target.locator(".t").inner_text()
+    row = f'#rows .row[data-id="{pid}"]'
+    kept = "[...document.querySelectorAll('#doc .body img[data-file]')].map(n => n.alt)"
+
+    def write(page, words):
+        page.locator("#doc .body").first.click()
+        page.keyboard.press("Control+End")
+        page.keyboard.type(words)
+    # The page is not open on the other computer.
+    target.click()
+    write(mac, " x")
+    mac.keyboard.press("Enter")
+    mac.evaluate(paste, ["error 1.png", picture("red")])
+    wait(lambda: mac.evaluate(kept) == ["error 1.png"], "kept")
+    done = time.time()
+    pc.locator(row + ".news").wait_for()
+    pc.locator("#rows .extra", has_text="error 1.png").wait_for()
+    pc.locator("#added").wait_for()
+    print("on the other computer after", round(time.time() - done, 2), "s;", pc.locator("#added").inner_text())
+    assert title.split(" x")[0][:12] in pc.locator("#added").inner_text() and pc.locator("#views [data-view=updated]").inner_text().split() == ["Recently", "updated", "1", "new"]
+    assert not mac.locator("#added").is_visible() and mac.locator(row + ".news").count() == 0 and mac.locator("#rows .extra").count() == 1
+    if shots:
+        pc.screenshot(path=shots[0])
+    pc.locator("#added").click()
+    pc.locator("#doc .body img[data-file].found").wait_for()
+    wait(lambda: pc.locator(row + ".news").count() == 0 and "new" not in pc.locator("#views [data-view=updated]").inner_text(), "seen")
+    # It is open there, and the cursor stands in it.
+    pc.locator("#doc .body").first.click()
+    pc.evaluate("""() => { const b = document.querySelector('#doc .body'), r = document.createRange(), n = document.createTreeWalker(b, NodeFilter.SHOW_TEXT).nextNode(); r.setStart(n, 3); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); window.spot = n; }""")
+    pc.wait_for_timeout(1000)
+    mac.evaluate(paste, ["error 2.png", picture("blue")])
+    wait(lambda: pc.evaluate(kept) == ["error 1.png", "error 2.png"], lambda: f"in the open page: {pc.evaluate(kept)}")
+    assert pc.evaluate("getSelection().anchorNode === spot && spot.isConnected && getSelection().anchorOffset === 3 && document.activeElement.matches('.body')")
+    # Both at once: what is typed here is saved after a picture came there.
+    pc.evaluate("window.keepFresh = freshen; freshen = () => {}; window.keepUp = catchUp; catchUp = () => {}")
+    mac.evaluate(paste, ["error 3.png", picture("green")])
+    wait(lambda: mac.evaluate(kept) == ["error 1.png", "error 2.png", "error 3.png"], "the third")
+    pc.keyboard.type("typed")
+    pc.evaluate("flush()")
+    wait(lambda: sorted(pc.evaluate(kept)) == ["error 1.png", "error 2.png", "error 3.png"], lambda: f"not lost: {pc.evaluate(kept)}")
+    pc.evaluate("freshen = keepFresh; catchUp = keepUp")
+    mac.locator("#search").click()
+    wait(lambda: "typed" in mac.locator("#doc .body").first.inner_text() and len(mac.evaluate(kept)) == 3, "back on the first")
+    # The list of what changed last.
+    pc.click("#views [data-view=updated]")
+    wait(lambda: pc.locator("#rows .row").first.get_attribute("data-id") == pid and pc.locator("#rows .extra").count() == 3, "the list")
+    assert pc.locator("#rows .extra .t").all_inner_texts() == ["error 3.png", "error 2.png", "error 1.png"]
+    if shots:
+        pc.screenshot(path=shots[0].replace(".png", "-list.png"))
+    # Hidden meanwhile: it is there on coming back.
+    pc.evaluate("Object.defineProperty(document, 'hidden', {value: true, configurable: true})")
+    mac.locator("#doc .body").first.click()
+    mac.keyboard.press("Control+End")
+    mac.evaluate(paste, ["error 4.png", picture("white")])
+    wait(lambda: len(mac.evaluate(kept)) == 4, "the fourth")
+    pc.wait_for_timeout(800)
+    pc.evaluate("Object.defineProperty(document, 'hidden', {value: false, configurable: true}); document.dispatchEvent(new Event('visibilitychange'))")
+    pc.locator("#rows .extra", has_text="error 4.png").wait_for()
+    # A file let go outside a page is a new entry in PineShare; on the page it stays the page's.
+    drag = """([where, name, kinds]) => { const n = document.querySelector(where), r = n.getBoundingClientRect(), d = new DataTransfer(); d.items.add(new File(['x'], name));
+        for (const k of kinds) n.dispatchEvent(new DragEvent(k, {dataTransfer: d, bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); }"""
+    shared = lambda: int(pc.evaluate("boardCount") or 0)
+    for where, name in (("#ribbon", "one.zip"), ("#tabs", "two.zip"), ("#bar", "three.zip"), ("#days", "four.zip"), ("#views", "five.zip"), ("#rows", "six.zip")):
+        had = shared()
+        pc.evaluate("$('bar').hidden = false")
+        pc.evaluate(drag, [where, name, ["dragover"]])
+        assert pc.locator("#shareHere").is_visible(), where
+        if shots and where in ("#ribbon", "#days"):
+            pc.screenshot(path=shots[0].replace(".png", f"-drop-{where[1:]}.png"))
+        pc.evaluate(drag, [where, name, ["drop"]])
+        wait(lambda: shared() == had + 1 and not pc.locator("#shareHere").is_visible(), f"{name} on {where}: {had}")
+    mac.wait_for_timeout(300)
+    wait(lambda: mac.evaluate("boardCount") == pc.evaluate("boardCount"), "the other computer has them as well")
+    for page in pages:
+        page.close()
+
+
 def media(browser, playwright, port, shots, problems):
     """Pictures and files on the line one is writing on: pasted, from the camera, and cut out of the screen."""
     import io
@@ -3684,6 +3788,14 @@ def main():
         problems = []
         with sync_playwright() as p:
             browser = p.webkit.launch() if "--safari" in sys.argv else p.chromium.launch(channel="msedge" if sys.platform == "win32" else None, args=["--host-resolver-rules=MAP pine.local 127.0.0.1", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+            if "--together" in sys.argv:
+                together(browser, port, shots, problems)
+                assert not problems, problems
+                print("notebook together passed")
+                browser.close()
+                server.should_exit = True
+                thread.join(10)
+                return
             if "--media" in sys.argv:
                 media(browser, p, port, shots, problems)
                 assert not problems, problems

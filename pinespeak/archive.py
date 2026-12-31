@@ -15,7 +15,7 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import board, clips, failed, ink, references, reminders
+from . import board, clips, failed, ink, news, references, reminders
 from .commands import ON_AIR, initialize as initialize_commands, filed, own_words
 from .product_icons import product_id, words
 
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS prompt_book_pages (
  book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
 """
 ID = r"^(?:recording|capture|note):[A-Za-z0-9_-]{1,80}$"
-VIEWS = ("all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed")
+VIEWS = ("all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated")
 FOLLOW_UP_SECONDS = 300
 REVISION_SECONDS = 600
 # Where a page is filed: the day and time it was said, unless it was moved by hand.
@@ -198,6 +198,7 @@ def initialize(db, history_query):
         for a in json.loads(row["value"]).get("added", []) if row else []:
             db.execute("UPDATE prompts SET inline_in=parent,parent=NULL WHERE id=? AND parent=?", (a["id"], a["page"]))
     db.execute("CREATE INDEX IF NOT EXISTS prompts_parent ON prompts(parent) WHERE parent IS NOT NULL")
+    news.initialize(db)
     db.executescript(clips.SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS prompts_due ON prompts(due_at) WHERE reminder=1 AND done_at IS NULL")
     initialize_commands(db)
@@ -332,9 +333,9 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
     in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
     clauses += {"ideas": ["idea=1"], "reminders": ["reminder=1"], "projects": [in_project], "commands": ["run.id IS NOT NULL"],
-                "requests": ["idea=0", "reminder=0", "NOT " + in_project, "run.id IS NULL", "board=0"], "board": ["board=1"], "failed": failed.WHERE}.get(view, [])
+                "requests": ["idea=0", "reminder=0", "NOT " + in_project, "run.id IS NULL", "board=0"], "board": ["board=1"], "updated": ["prompts.id IN (SELECT page FROM prompt_touched)"], "failed": failed.WHERE}.get(view, [])
     # Clear noises have a list of their own. Searching still finds them everywhere.
-    if not failures and not q.strip() and view not in ("failed", "removed", "board"):
+    if not failures and not q.strip() and view not in ("failed", "removed", "board", "updated"):
         clauses.append("NOT (" + " AND ".join(["failed_sure(text)", *failed.WHERE]) + ")")
     # Words spoken into a page are part of it. Should the page go, they are listed again.
     if not failures and not inline and not q.strip() and not book and view in ("all", "requests", "projects"):
@@ -394,6 +395,9 @@ _COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'count',n)) FROM (SELECT min(id) AS id,CASE top WHEN '' THEN name ELSE top END AS name,"
             "CASE top WHEN '' THEN kind ELSE 'Folders' END AS kind,sum(size) AS size,count(*) AS n,top='' AS loose "
             "FROM prompt_files f WHERE f.page=prompts.id GROUP BY top,CASE top WHEN '' THEN id END ORDER BY loose,2 COLLATE NOCASE)) AS files,"
+            "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'at',saved_at,'by',by)) FROM (SELECT f.*,a.by FROM prompt_files f JOIN prompt_added a ON a.file=f.id "
+            "WHERE f.page=prompts.id AND prompts.board=0 ORDER BY f.saved_at DESC LIMIT 100)) AS added,"
+            "(SELECT at FROM prompt_touched WHERE page=prompts.id) AS touched_at,"
             "(SELECT count(*) FROM prompt_revisions WHERE prompt_id=prompts.id) AS versions,"
             "coalesce((SELECT seconds FROM watch_clips w WHERE prompts.id='capture:'||w.id),(SELECT duration FROM recordings r WHERE prompts.id='recording:'||r.id AND r.id=substr(prompts.id,11) AND r.trashed_at IS NULL)) AS audio_seconds,"
             "(EXISTS(SELECT 1 FROM watch_clips w WHERE prompts.source!='note' AND prompts.id='capture:'||w.id) OR EXISTS(SELECT 1 FROM recordings r WHERE prompts.source!='note' AND r.id=substr(prompts.id,11) AND prompts.id LIKE 'recording:%' AND r.trashed_at IS NULL)) AS has_audio,run.id AS command_run,run.command_name,run.target AS command_target,run.state AS command_state,"
@@ -495,7 +499,7 @@ def _view(row):
             "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
             "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
-            "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]),
+            "whole": bool(item["whole"]), "failed": failed.kind(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]), "added": json.loads(item["added"]), "touched": item["touched_at"],
             "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]) or (went or {}).get("app"), "where": went,
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
                                                              "state": item["command_state"], "reply": item["command_reply"]}}
@@ -506,7 +510,8 @@ def listing(db, limit=500, offset=0, order="newest", **where):
     sql, args = _where(**where)
     way = "ASC" if order == "oldest" else "DESC"
     total = db.execute("SELECT count(*)" + sql, args).fetchone()[0]
-    rows = db.execute(_COLUMNS + sql + f" ORDER BY {DAY} {way},{PLACE} {way},seq {way} LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
+    order_by = f"touched_at {way},seq {way}" if where.get("view") == "updated" else f"{DAY} {way},{PLACE} {way},seq {way}"
+    rows = db.execute(_COLUMNS + sql + f" ORDER BY {order_by} LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
     return {"items": [_view(r) for r in rows], "total": total, "limit": limit, "offset": offset}
 
 
@@ -517,9 +522,7 @@ def days(db, **where):
     items = [dict(r) for r in rows]
     counts = {view: db.execute("SELECT count(*)" + _where(view)[0]).fetchone()[0] for view in VIEWS}
     counts["reminders"] = db.execute("SELECT count(*)" + _where("reminders")[0] + " AND done_at IS NULL").fetchone()[0]
-    changed = db.execute("SELECT max(coalesce((SELECT max(updated_at) FROM prompts),0),coalesce((SELECT max(updated_at) FROM command_runs),0),"
-                         "coalesce((SELECT max(updated_at) FROM prompt_books),0),coalesce((SELECT max(updated_at) FROM prompt_products),0),"
-                         "coalesce((SELECT max(updated_at) FROM dictation_traces WHERE delivered_at IS NOT NULL),0))").fetchone()[0]
+    changed = news.latest(db)
     newest = db.execute("SELECT max(logged_at)" + _where("reminders")[0] + " AND done_at IS NULL").fetchone()[0]
     return {"items": items, "counts": counts, "reminded": newest or 0, "changed": changed, "books": books(db), "products": products_changed(db)}
 

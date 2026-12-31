@@ -294,12 +294,76 @@ def test_the_other_programs_go_quiet_before_the_speakers_come_on(tmp_path):
     one.other_sounds.close()
 
 
-def types_service(tmp_path, speakers, programs):
+def test_it_is_heard_on_a_muted_computer_and_everything_is_put_back(tmp_path):
+    log = []
+
+    class Speakers:
+        off = {"jack"}  # by hand
+
+        def ids(self):
+            return ["jack", "monitor"]
+
+        def muted(self, i):
+            return i in self.off
+
+        def set_muted(self, i, on):
+            (self.off.add if on else self.off.discard)(i)
+            log.append((i, on))
+
+    class Programs(Speakers):
+        off = set()
+
+        def ids(self):
+            return ["game"]
+
+    class Mixer:
+        kept = {"pinespeak": [True, .2]}
+
+        def output(self):
+            return "jack", "jack" in speakers.off
+
+        def set_output(self, device, muted):
+            speakers.set_muted(device, muted)
+
+        def levels(self):
+            return {k: list(v) for k, v in self.kept.items()}
+
+        def set_levels(self, wanted):
+            self.kept.update({k: list(v) for k, v in wanted.items()})
+            log.append(("mixer", wanted["pinespeak"]))
+    speakers, mixer = Speakers(), Mixer()
+    one = types_service(tmp_path, speakers, Programs(), lambda: mixer)
+    one.capture_mute.hold("clip", 30)
+    one.capture_mute.settled(1)
+    assert speakers.off == {"jack", "monitor"}
+    one._room_for_anxiety(True)
+    assert log.index(("game", True)) < log.index(("jack", False)) and speakers.off == set() and mixer.kept == {"pinespeak": [False, .5]}
+    one._room_for_anxiety(None)  # speaking on
+    one.capture_mute.settled(.5)
+    assert speakers.off == {"jack", "monitor"} and mixer.kept == {"pinespeak": [True, .2]} and one.capture_mute._ours == {"monitor"}
+    one._room_for_anxiety(True)
+    one.audible = service.Audible(tmp_path / "v.json", lambda: mixer)  # PineLink came back after a crash
+    one.audible.restore()
+    assert "jack" in speakers.off and mixer.kept == {"pinespeak": [True, .2]} and not (tmp_path / "v.json").exists()
+    one._room_for_anxiety(True)
+    one.capture_mute.release("clip")
+    one._room_for_anxiety(False)
+    one.capture_mute.settled(.5)
+    one.other_sounds.settled(.5)
+    assert speakers.off == {"jack"} and not Programs.off and mixer.kept == {"pinespeak": [True, .2]}  # as it was
+    one.capture_mute.close()
+    one.other_sounds.close()
+
+
+def types_service(tmp_path, speakers, programs, mixer=None):
     import types
     one = types.SimpleNamespace(_anxious=False, stand_in=types.SimpleNamespace(talks_back=False))
     one.capture_mute = service.CaptureMute(tmp_path / "s.json", True, speakers)
     one.capture_mute.unless = lambda: one._anxious
     one.other_sounds = service.CaptureMute(tmp_path / "p.json", False, programs)
+    class Loud:
+        output, levels = lambda self: ("jack", False), lambda self: {}
+    one.audible = service.Audible(tmp_path / "v.json", mixer or Loud)
     one._room_for_anxiety = lambda on: service.PineLinkService._room_for_anxiety(one, on)
     for c in (one.capture_mute, one.other_sounds):
         threading.Thread(target=c.run, daemon=True).start()

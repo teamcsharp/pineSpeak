@@ -2,6 +2,14 @@
 
 ## December 30, 2026
 
+What is added on one computer is on all others at once. Spark tells every open PineNote the moment something changes, also a page you have open: new pictures appear in it while your cursor stays where it is. If two computers save the same page, pictures added meanwhile are kept.
+
+Pictures, films and files added to a page are listed below it, with the time and the device. **Recently updated** in the navigation pane lists every page by its last change, marks what is new to you, and a note at the bottom right names what was added. Click it to go there.
+
+Drop files anywhere outside a page, on the ribbon, the navigation pane or the list, and they become a new entry in PineShare.
+
+The anxiety sound is heard even when the computer is muted or PineSpeak is turned down in Windows' volume mixer. Afterwards everything is as it was.
+
 The drumroll now plays at the very end, as your words are typed, instead of when the recording stops. The sound you had chosen moved along. **When the recording stops** can still have a sound of its own in the **Anxiety sound** window.
 
 The countdown no longer starts over because of the anxiety sound. The pendant heard the music from the speakers and took it for you. While the music may be playing, only a voice at the pendant's own loudness counts as speech now, so in silence the ring runs down and your words are written. A whisper does not count during that time.

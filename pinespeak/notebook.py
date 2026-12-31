@@ -20,7 +20,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, camera, clips, commands, devices, learning, pictures, product_icons, references, rewrite
+from . import archive, board, camera, clips, commands, devices, learning, news, pictures, product_icons, references, rewrite
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -40,7 +40,7 @@ PARTS = {f"pinelink/{name}": f"pinelink/{place}{name}" for place, names in {
     "window/": ("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html",
                 "pinespeak-voice.html", "pinespeak-menu.html")}.items() for name in names}
 PARTS |= {name: f"integrations/{name}" for name in ("pinespeak-local-asr.py", "pinespeak-live-input.cs")}
-View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed"]
+View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated"]
 
 
 class PlanAnswer(BaseModel):
@@ -534,6 +534,13 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             archive.remove_product(db, pid)
         return {"id": pid}
 
+    told = news.News(store)
+
+    def named(client):
+        """The name a device was let in under. Computers with PineLink share one."""
+        did = client.get("device")
+        return next((d["name"] for d in share.kept["devices"] if d["id"] == did), "") if did and share else ""
+
     @app.get(base + "/notebook/days")
     def days(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
              book: str | None = Query(None, pattern=_BOOK_ID), client=read):
@@ -586,9 +593,10 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         return plans.stop(job)
 
     @app.post(base + "/notebook/pages")
-    def create(req: NewPage, client=write):
+    def create(req: NewPage, win: str = Query("", max_length=40), client=write):
         with store.connection() as db:
             made = archive.create(db, req.page, req.title, req.tags, req.idea, req.board)
+            news.touch(db, made["id"], named(client), win)
         fonts.pack(made["page"])
         return made
 
@@ -608,7 +616,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.post(base + "/notebook/board")
     async def board_add(request: Request, name: str = Query(min_length=1, max_length=400), page: str | None = Query(None, pattern=archive.ID),
-                        folder: str = Query("", max_length=2000), fit: bool = False, client=write):
+                        folder: str = Query("", max_length=2000), fit: bool = False, win: str = Query("", max_length=40), client=write):
         """Put a file on the Quick Board, or add it to a page. The body is the file; `folder` is its place in a dropped folder.
 
         Pictures of a document (`fit`, or any page that is not on the board) are kept at 5 MB at most; the board hands files on as they are."""
@@ -648,7 +656,9 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                 with store.connection() as db:
                     db.execute("BEGIN IMMEDIATE")
                     pid = page or archive.create(db, "", (board.clean_folder(folder).split("/")[0] if folder else "") or board.clean_name(name), board=True, empty=True)["id"]
-                    board.add(db, pid, name, blob, size, sha, folder)
+                    fid = board.add(db, pid, name, blob, size, sha, folder)
+                    if win or not page:  # by hand in a window: the picture of a prompt comes without one
+                        news.touch(db, pid, named(client), win, fid if page else None)
                     return archive.get(db, pid)
             made = await asyncio.to_thread(keep)
             kept = True
@@ -1482,17 +1492,26 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             raise HTTPException(404, "Page not found")
         return row
 
+    @app.get(base + "/notebook/news")
+    async def news_wait(since: float | None = None, client=read):
+        """Answers the moment anything changes, or after twenty seconds: what a window shows is never older than that takes."""
+        return {**await told.wait(since), "page": app.state.notebook_version}
+
     @app.post(base + "/notebook/pages/{pid}")
-    def change(req: PageChange, pid: str = RoutePath(pattern=archive.ID), client=write):
+    def change(req: PageChange, pid: str = RoutePath(pattern=archive.ID), win: str = Query("", max_length=40), client=write):
         with store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 changes, joined = req.model_dump(exclude_unset=True), ""
                 seen = changes.pop("seen", None)
+                before = db.execute("SELECT page,title FROM prompts WHERE id=?", (pid,)).fetchone()
                 if req.page and seen is not None:  # casual speak may have added words while this page was being typed on
-                    joined = Casual.missed(db, pid, seen)
+                    joined = Casual.missed(db, pid, seen) + news.overlooked(db, pid, before and before["page"], req.page, seen)
                     changes["page"] += joined
                 changed = archive.update(db, pid, changes, client["name"])
+                after = db.execute("SELECT page,title FROM prompts WHERE id=?", (pid,)).fetchone()
+                if tuple(before) != tuple(after):
+                    news.touch(db, pid, named(client), win)
                 if joined:
                     changed["joined"] = joined
             except KeyError:

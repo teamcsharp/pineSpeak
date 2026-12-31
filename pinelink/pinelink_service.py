@@ -1757,6 +1757,7 @@ def can_write(data: bytes) -> bool:
 class OtherSounds(WindowsMicrophones):
     """What the other programs play, each by the name it has in Windows' volume mixer, so that one sound of ours can be
     heard while the rest of this computer stays quiet."""
+    OWN = False  # PineSpeak itself is left out
 
     def _each(self, do: Any) -> None:
         for device_id in WindowsSpeakers.ids(self):
@@ -1785,7 +1786,7 @@ class OtherSounds(WindowsMicrophones):
                     self._call(more, 12, [ctypes.c_void_p], ctypes.byref(name))
                     known = ctypes.wstring_at(name.value)
                     self._ole.CoTaskMemFree(name)
-                    if "\\pinespeak.exe%" in known.lower():
+                    if ("\\pinespeak.exe%" in known.lower()) != self.OWN:
                         continue
                     volume = self._query(session, "87CE5498-68D6-44E5-9215-6DA47EF883D8")
                     held.append(volume)
@@ -1820,6 +1821,105 @@ class OtherSounds(WindowsMicrophones):
         self._each(turn)
         if not found:  # Windows remembers it for the program, so it is put right once that plays again
             raise OSError("The program is closed")
+
+
+class OwnSounds(OtherSounds):
+    """PineSpeak's own place in the volume mixer, and the output it plays on."""
+    OWN = True
+
+    def output(self) -> tuple[str, bool]:
+        first = self.default_id()
+        return first, WindowsSpeakers.muted(self, first)
+
+    def set_output(self, device: str, muted: bool) -> None:
+        WindowsSpeakers.set_muted(self, device, muted)
+
+    def levels(self) -> dict[str, list[Any]]:
+        found: dict[str, list[Any]] = {}
+
+        def look(name: str, playing: bool, volume: ctypes.c_void_p) -> None:
+            quiet, loud = ctypes.c_int(), ctypes.c_float()
+            self._call(volume, 6, [ctypes.c_void_p], ctypes.byref(quiet))
+            self._call(volume, 4, [ctypes.c_void_p], ctypes.byref(loud))
+            found[name] = [bool(quiet.value), round(loud.value, 4)]
+        self._each(look)
+        return found
+
+    def set_levels(self, wanted: dict[str, list[Any]]) -> None:
+        def turn(name: str, playing: bool, volume: ctypes.c_void_p) -> None:
+            if name in wanted:
+                self._call(volume, 3, [ctypes.c_float, ctypes.c_void_p], float(wanted[name][1]), None)
+                self._call(volume, 5, [ctypes.c_int, ctypes.c_void_p], int(wanted[name][0]), None)
+        self._each(turn)
+
+
+class Audible:
+    """The anxiety sound is heard even when this computer is muted, or PineSpeak is turned down in Windows' volume mixer.
+    How it was is on disk before anything is changed, and comes back afterwards, also after a crash."""
+    LEAST = 0.5  # of the mixer's volume; the sound's own volume is chosen in its window
+
+    def __init__(self, marker: Path, kind: Any = OwnSounds) -> None:
+        self.marker, self._kind, self._mixer = marker, kind, None
+        self._work: queue.Queue = queue.Queue()
+        self._thread: threading.Thread | None = None
+
+    def _run(self) -> None:
+        while True:
+            task, done = self._work.get()
+            try:
+                if self._mixer is None:
+                    self._mixer = self._kind()
+                task()
+            except Exception as exc:
+                log.warning("The anxiety sound could not be made audible, or its volume not put back: %s", exc)
+            finally:
+                done.set()
+
+    def _do(self, task: Any, seconds: float) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="pinelink-audible", daemon=True)
+            self._thread.start()
+        done = threading.Event()
+        self._work.put((task, done))
+        done.wait(seconds)
+
+    def muted(self) -> bool:
+        """Is the output off that PineSpeak plays on?"""
+        found: list[bool] = []
+        self._do(lambda: found.append(self._mixer.output()[1]), 0.4)
+        return bool(found and found[0])
+
+    def lift(self) -> None:
+        def task() -> None:
+            if self.marker.exists():
+                return  # already so, and what it was is known
+            device, quiet = self._mixer.output()
+            levels = {k: v for k, v in self._mixer.levels().items() if v[0] or v[1] < self.LEAST}
+            if not quiet and not levels:
+                return
+            partial = self.marker.with_suffix(".part")
+            partial.write_text(json.dumps({"output": device if quiet else None, "levels": levels}), encoding="utf-8")
+            os.replace(partial, self.marker)
+            self._mixer.set_levels({k: [False, max(v[1], self.LEAST)] for k, v in levels.items()})
+            if quiet:
+                self._mixer.set_output(device, False)
+        self._do(task, 0.5)
+
+    def restore(self) -> None:
+        def task() -> None:
+            try:
+                was = json.loads(self.marker.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return
+            except (OSError, ValueError):
+                was = {}
+            if was.get("output"):
+                self._mixer.set_output(was["output"], True)
+            if was.get("levels"):
+                self._mixer.set_levels(was["levels"])
+            self.marker.unlink(missing_ok=True)
+        if self.marker.exists():
+            self._do(task, 1.0)
 
 
 class AnxietySound:
@@ -3298,6 +3398,7 @@ class PineLinkService:
         self.stand_in.anxiety = self.anxiety
         self._anxious = False
         self.other_sounds = CaptureMute(pinelink_data_dir() / "programs-muted.json", False, kind=OtherSounds)
+        self.audible = Audible(pinelink_data_dir() / "anxiety-volume.json")
         self.every_program = EveryProgram(self.stand_in, pinelink_data_dir() / "microphone-before.json")
         self.mic_mute = CaptureMute(pinelink_data_dir() / "microphones-muted.json", config.get("mute_microphone") is not False,
                                     kind=lambda: StandInMicrophones(self.stand_in), partner=Together(self.stand_in, self.snapshots, self.anxiety))
@@ -3692,13 +3793,18 @@ class PineLinkService:
         """While the speakers are off for the recording, only this sound may be heard: the other programs go quiet first,
         then the speakers come on. None: the speakers go off again, and the programs stay as they are."""
         if on:
-            if self.capture_mute.enabled and not self.stand_in.talks_back:
+            if (self.capture_mute.enabled or self.audible.muted()) and not self.stand_in.talks_back:
                 self.other_sounds.hold("anxiety", 120)
                 self.other_sounds.set_enabled(True)
                 self.other_sounds.settled(0.4)
             self._anxious = True
+            self.capture_mute.nudge()
+            self.capture_mute.settled(0.3)  # our own mute goes first: what is still off then was switched off by hand
+            self.audible.lift()
+            return
         else:
-            time.sleep(0.12)  # its last moment
+            time.sleep(0.3 if on is None else 0.12)  # its last moment
+            self.audible.restore()
             self._anxious = False
         self.capture_mute.nudge()
         if on is False and self.other_sounds.enabled:
@@ -3986,6 +4092,7 @@ class PineLinkService:
             self._mute_thread = threading.Thread(target=self.capture_mute.run, name="pinelink-capture-mute", daemon=True)
             self._mute_thread.start()
             threading.Thread(target=self.other_sounds.run, name="pinelink-program-mute", daemon=True).start()
+            self.audible.restore()  # after a crash in the middle of the sound
             self._mic_thread = threading.Thread(target=self.mic_mute.run, name="pinelink-mic-mute", daemon=True)
             self._mic_thread.start()
             threading.Thread(target=self._voice_loop, name="pinelink-voice", daemon=True).start()
@@ -4425,6 +4532,7 @@ class PineLinkService:
         self.capture_mute.close()
         self.mic_mute.close()
         self.other_sounds.close()
+        self.audible.restore()
         if self._mute_thread:
             self._mute_thread.join(timeout=2.0)
         self._stop.set()
