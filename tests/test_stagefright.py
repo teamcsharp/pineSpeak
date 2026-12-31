@@ -198,3 +198,32 @@ def test_the_film_comes_from_vidbox_when_it_can(tmp_path):
     assert films.whole("sf-1-0001") == b"whole moment" and asked == [("/v1/stagefright/film", "Bearer t", {"id": "sf-1-0001"})]
     assert films.whole("sf-1-0002") is None
     server.shutdown()
+
+
+def test_earlier_recordings_become_moments(tmp_path):
+    from pinespeak import archive, stagefright
+    from pinespeak.store import Store
+    store = Store(tmp_path / "p.db")
+    said = {1: (0, 20, "the first words"), 2: (50, 20, "yes"), 3: (131, 10, "a third thing"), 4: (150, 10, "it was edited"), 5: (170, 10, "and the last"), 7: (260, 5, "much later")}
+    ids = {}
+    with store.connection() as db:
+        for n, (at, long, text) in said.items():
+            ids[n] = stagefright.take(db, f"sf-1-aa-{n:04d}", text, recorded=1798000000 + at, seconds=long)["id"]
+        ids[9] = stagefright.take(db, "sf-2-bb-0001", "another session", recorded=1798000001, seconds=5)["id"]
+        archive.update(db, ids[4], {"page": "<p>My own words</p>"}, "test")
+    dry = stagefright.join_earlier(store)
+    listed = lambda: {i["id"]: i for i in archive.listing(db, 100, 0, "newest", view="stagefright")["items"]}  # noqa: E731
+    with store.connection() as db:
+        before = {r["id"]: r["text"] for r in db.execute("SELECT id,text FROM prompts")}
+        assert not db.execute("SELECT 1 FROM stagefright WHERE joined IS NOT NULL").fetchone()
+    # 1 and 2 are one moment; 3 begins 61 seconds after it; 4 was edited and stays.
+    assert stagefright.join_earlier(store, True) == dry == {"before": 7, "moments": 4, "joined": 2, "left": 1}
+    with store.connection() as db:
+        now = {r["id"]: r["text"] for r in db.execute("SELECT id,text FROM prompts")}
+        assert now[ids[1]] == before[ids[1]] + " " + before[ids[2]] and now[ids[3]] == before[ids[3]] + " " + before[ids[5]]
+        assert {k: v for k, v in now.items() if k not in (ids[1], ids[3])} == {k: v for k, v in before.items() if k not in (ids[1], ids[3])}
+        assert ids[2] not in listed() and ids[5] not in listed() and ids[4] in listed()
+        assert archive.get(db, ids[1])["seconds"] == 70
+        stagefright.take(db, "sf-1-aa-0001", "one recording sent once more", recorded=1798000000)
+        assert archive.get(db, ids[1])["text"] == now[ids[1]]
+    assert stagefright.join_earlier(store, True)["joined"] == 0

@@ -50,6 +50,46 @@ def mend(store):
                            (text, text, title, text, json.dumps(archive.projects_in(text, [])), time.time(), r["id"]))
 
 
+def join_earlier(store, keep=False, gap=60.0, rest=600.0):
+    """Make one entry of the recordings that belong to one moment, by VidBox's rule: the same session, at most `gap` seconds apart.
+
+    The first one gets all the words; the others are kept, but no longer listed. What somebody edited, filed, gave a file or
+    removed is left as it is. A moment that ended less than `rest` seconds ago waits. Without `keep` it only counts."""
+    out = {"before": 0, "moments": 0, "joined": 0, "left": 0}
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        free = {r["id"] for r in db.execute("SELECT id FROM prompts WHERE source=? AND removed_at IS NULL AND " + _UNTOUCHED, (SOURCE,))}
+        sessions = {}
+        for r in db.execute("SELECT s.key,s.seconds,p.id,p.text,p.spoken_at FROM stagefright s JOIN prompts p ON p.id=s.prompt WHERE s.joined IS NULL AND p.removed_at IS NULL ORDER BY p.spoken_at,s.key"):
+            sessions.setdefault(r["key"].rpartition("-")[0] or r["key"], []).append(r)
+        now = time.time()
+        for rows in sessions.values():
+            moments, end = [], None
+            for r in rows:
+                if end is None or r["spoken_at"] - end > gap:
+                    moments.append([[], 0.0])
+                    end = r["spoken_at"]
+                end = max(end, r["spoken_at"] + (r["seconds"] or 0))
+                moments[-1][0].append(r)
+                moments[-1][1] = end
+            for found, end in moments:
+                out["before"] += len(found)
+                mine = [r for r in found if r["id"] in free]
+                out["left"] += len(found) - len(mine)
+                out["moments"] += 1
+                if len(mine) < 2 or now - end < rest:
+                    continue
+                out["joined"] += len(mine) - 1
+                if not keep:
+                    continue
+                first, text = mine[0], " ".join(r["text"].strip() for r in mine)
+                last = max(r["spoken_at"] + (r["seconds"] or 0) for r in mine)
+                db.execute("UPDATE prompts SET text=?,original=?,projects=?,auto_title=NULL,titled_for=NULL,updated_at=? WHERE id=?", (text, text, json.dumps(archive.projects_in(text, [])), now, first["id"]))
+                db.execute("UPDATE stagefright SET seconds=? WHERE prompt=?", (last - first["spoken_at"], first["id"]))
+                db.executemany("UPDATE stagefright SET joined=? WHERE prompt=?", [(first["id"], r["id"]) for r in mine[1:]])
+    return out
+
+
 def take(db, key, text, *, spell=lambda text: text, video="", pc="", recorded=None, seconds=None, takes=(), title=""):
     """Keep one transcript. Sent again it changes nothing; written anew it changes the words, unless they were edited here.
 
@@ -61,7 +101,8 @@ def take(db, key, text, *, spell=lambda text: text, video="", pc="", recorded=No
     digest = hashlib.sha256((text + (f"\0{title}\0{sorted(takes)}" if title or takes else "")).encode()).hexdigest()
     old = db.execute("SELECT prompt,digest FROM stagefright WHERE key=?", (key,)).fetchone()
     pid = old["prompt"] if old else "note:" + uuid.uuid5(_HOME, key).hex
-    if old and old["digest"] == digest:
+    if old and (old["digest"] == digest or not takes and db.execute("SELECT 1 FROM stagefright WHERE joined=? OR key=? AND joined IS NOT NULL", (pid, key)).fetchone()):
+        # the same again, or one recording of what is a whole moment by now
         return archive.get(db, pid)
     text = archive.begin(spell(text))
     found = json.dumps(archive.projects_in(text, []))
