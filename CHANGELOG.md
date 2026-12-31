@@ -2,6 +2,8 @@
 
 ## December 31, 2026
 
+The MCP tab also has the commands of the programs on your computers: DocBox, vidBox and fBox. Words you give them work from the pendant and Nabu too. When two computers have the same program, the one you used last gets the command. fBox opens its own window to run a command.
+
 Installing PineLink from Pine Box now puts its pine tree in view by the clock. Windows 11 hides every new icon behind the small arrow, so it looked as if nothing was installed. The install button also says so when the icon could not be made.
 
 PineNote has an MCP tab with every command of every connected system: gBox, PineCam and Spark's own tools. Give a command words of your own, also a keyword such as 4926, and saying them to the pendant or Nabu runs it. What you say after them can be its input: "forty-five seconds" arrives as 45.

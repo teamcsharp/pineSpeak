@@ -20,7 +20,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, camera, clips, commands, devices, learning, names, news, pictures, product_icons, references, rewrite, stagefright, versions
+from . import archive, board, camera, clips, commands, devices, learning, names, news, pictures, product_icons, references, relay, rewrite, stagefright, versions
 from . import ink as drawn
 from . import words as spoken
 from . import fonts as font_library
@@ -413,6 +413,30 @@ class VoiceCommand(BaseModel):
     station_check: str | None = None  # kept from the starter command; not editable
     max_age: float = Field(default=86400, ge=0, le=604800, allow_inf_nan=False)
     enabled: bool = True
+
+
+class Program(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=relay.ID)
+    name: str = Field(min_length=1, max_length=60)
+
+
+class ProgramsPoll(BaseModel):
+    """A computer's PineLink: which programs here take commands, and is there one to run."""
+    model_config = ConfigDict(extra="forbid")
+    pc: str = Field(min_length=1, max_length=80)
+    pc_name: str = Field(min_length=1, max_length=100)
+    boot: str = Field(min_length=1, max_length=64)
+    idle: float = Field(default=1e9, ge=0, allow_inf_nan=False)
+    programs: list[Program] = Field(default_factory=list, max_length=40)
+
+
+class ProgramsAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pc: str = Field(min_length=1, max_length=80)
+    job: str = Field(min_length=1, max_length=64)
+    result: dict[str, Any] | None = None
+    error: str | None = Field(default=None, max_length=500)
 
 
 class RunTool(BaseModel):
@@ -1888,6 +1912,15 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         if fresh:
             await center.refresh()
         return await asyncio.to_thread(center.directory)
+
+    @app.post(base + "/commands/programs/poll")
+    async def programs_poll(req: ProgramsPoll, client=write):
+        center.offered(req.pc, req.pc_name, req.boot, req.idle, relay.programs(req.programs))
+        return await center.relay.poll(req.pc)
+
+    @app.post(base + "/commands/programs/answer")
+    async def programs_answer(req: ProgramsAnswer, client=write):
+        return {"ok": center.relay.answer(req.pc, req.job, req.result, req.error)}
 
     @app.post(base + "/commands/tools/run")
     async def tool_run(req: RunTool, client=write):

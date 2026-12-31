@@ -3262,6 +3262,255 @@ class StageFrightWords:
             stop.wait(self.EVERY)
 
 
+class ProgramServer:
+    """One program's MCP server on this computer: started when it is needed, one JSON message per line."""
+
+    def __init__(self, command: list[str], env: dict[str, str] | None = None):
+        self._answers: dict[int, queue.Queue[dict[str, Any] | None]] = {}
+        self._number, self._lock, self.used, self.recording = 0, threading.Lock(), time.monotonic(), False
+        self._proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+                                      creationflags=0x08000000 if os.name == "nt" else 0)
+        threading.Thread(target=self._read, name="pinelink-program", daemon=True).start()
+        try:
+            self.ask("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "PineLink", "version": "1"}}, 65)
+            self._say({"method": "notifications/initialized"})
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def alive(self) -> bool:
+        return self._proc.poll() is None
+
+    @property
+    def busy(self) -> bool:
+        return bool(self._answers) or self.recording
+
+    def _say(self, message: dict[str, Any]) -> None:
+        with self._lock:
+            assert self._proc.stdin is not None
+            self._proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            self._proc.stdin.flush()
+
+    def _read(self) -> None:
+        assert self._proc.stdout is not None
+        for line in self._proc.stdout:
+            try:
+                message = json.loads(line)
+                number = message.get("id")
+            except (ValueError, AttributeError):
+                continue  # something the program printed
+            if "method" in message:  # it asks us something, for example whether we are still here
+                if number is not None:
+                    try:
+                        self._say({"id": number, "result": {}} if message["method"] == "ping" else
+                                  {"id": number, "error": {"code": -32601, "message": "Not available"}})
+                    except OSError:
+                        break
+                continue
+            waiting = self._answers.get(number)
+            if waiting:
+                waiting.put(message)
+        for waiting in list(self._answers.values()):
+            waiting.put(None)
+
+    def ask(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        with self._lock:
+            self._number += 1
+            number = self._number
+        waiting: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._answers[number] = waiting
+        try:
+            self._say({"id": number, "method": method, "params": params})
+            if not self.alive:
+                raise OSError("It has ended")
+            message = waiting.get(timeout=timeout)
+        except queue.Empty:
+            try:
+                self._say({"method": "notifications/cancelled", "params": {"requestId": number, "reason": "It took too long"}})
+            except OSError:
+                pass
+            raise TimeoutError(f"no answer within {timeout:.0f} seconds") from None
+        finally:
+            self._answers.pop(number, None)
+            self.used = time.monotonic()
+        if message is None:
+            raise OSError("It ended before it answered")
+        if message.get("error"):
+            raise ValueError(str((message["error"] or {}).get("message") or "It refused the command")[:400])
+        return message.get("result") or {}
+
+    def close(self) -> None:
+        """Its input ends, which is how these servers are asked to stop."""
+        try:
+            assert self._proc.stdin is not None
+            self._proc.stdin.close()
+            self._proc.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            self._proc.kill()
+
+
+class Programs:
+    """Lets Spark run the commands of programs on this computer: DocBox, vidBox, fBox and those named in the settings.
+
+    PineLink asks Spark for work, so nothing here is open to the network. A program is offered as long as its server's
+    file is there. "programs" in config.json adds others: {"id": "...", "name": "...", "command": ["...", "..."]}.
+    """
+
+    IDLE = 600.0
+    MOST = 200_000
+
+    def __init__(self, spark: Any, config: Any, idle: Any, kept: Path, roots: list[Path] | None = None):
+        self.spark, self.config, self.idle, self.kept = spark, config, idle, kept
+        self.roots, self.boot = roots, uuid.uuid4().hex
+        self._servers: dict[str, tuple[float, ProgramServer]] = {}
+        self._locks: collections.defaultdict[str, threading.Lock] = collections.defaultdict(threading.Lock)
+
+    def offered(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        node = shutil.which("node") or next((p for p in (r"C:\Program Files\nodejs\node.exe",) if Path(p).is_file()), None)
+        roots = self.roots if self.roots is not None else [Path(f"{d}:/_tools") for d in "CDE"]
+        for root in roots if node else ():
+            fbox = root / "fBox/system/distribution/artifacts/win-unpacked"
+            for key, name, script, more, window in (
+                ("docbox", "DocBox", root / "docBox/system/scripts/docbox-mcp.mjs", [], False),
+                ("vidbox", "vidBox", root / "vidBox/source/packages/mcp/dist/server.js", [], False),
+                ("fbox", "fBox", fbox / "resources/fm1box/mcp-launcher.mjs", [fbox / "fbox.exe"], True),
+            ):
+                if key not in out and all(p.is_file() for p in (script, *more)):
+                    out[key] = {"name": name, "command": [node, str(script), *map(str, more)], "window": window}
+        for more in self.config.get("programs") or []:
+            try:
+                key, command = str(more["id"]), [str(c) for c in more["command"]]
+                if re.match(r"^[a-z][a-z0-9-]{0,30}$", key) and command:
+                    out[key] = {"name": str(more.get("name") or key)[:60], "command": command, "window": bool(more.get("window"))}
+            except (KeyError, TypeError):
+                log.warning("An entry of \"programs\" in config.json is not complete")
+        return out
+
+    @staticmethod
+    def _version(command: list[str]) -> float:
+        """Changes when the program is replaced: the newest file beside those it is started with."""
+        newest = 0.0
+        for part in command[1:] or command:
+            try:
+                path = Path(part)
+                if path.is_file():
+                    newest = max([newest, *(f.stat().st_mtime for f in path.parent.iterdir() if f.is_file())])
+            except OSError:
+                pass
+        return newest
+
+    def _server(self, key: str, about: dict[str, Any]) -> ProgramServer:
+        with self._locks[key]:
+            version, (had, server) = self._version(about["command"]), self._servers.get(key, (0.0, None))
+            if server and server.alive and (had == version or server.busy):
+                return server
+            if server:
+                server.close()
+            server = ProgramServer(about["command"])
+            self._servers[key] = version, server
+            return server
+
+    def tools(self, key: str, about: dict[str, Any], timeout: float) -> dict[str, Any]:
+        """The program's commands. One that opens a window is only started for this when it was replaced."""
+        if not about["window"]:
+            return self._all(self._server(key, about), timeout)
+        path, version = self.kept / f"{key}.json", self._version(about["command"])
+        try:
+            kept = json.loads(path.read_text("utf-8"))
+            if kept["version"] == version:
+                return {"tools": kept["tools"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        # fBox shows its window without taking the keyboard when it is told that nobody is using it.
+        server = ProgramServer(about["command"], {**os.environ, "FM1BOX_E2E": "1"})
+        try:
+            found = self._all(server, timeout)
+        finally:
+            server.close()
+        self.kept.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": version, **found}), "utf-8")
+        return found
+
+    @staticmethod
+    def _all(server: ProgramServer, timeout: float) -> dict[str, Any]:
+        tools, after = [], None
+        for _ in range(50):
+            page = server.ask("tools/list", {"cursor": after} if after else {}, timeout)
+            tools += page.get("tools") or []
+            after = page.get("nextCursor")
+            if not after:
+                break
+        return {"tools": [{k: t[k] for k in ("name", "title", "description", "inputSchema") if t.get(k) is not None} for t in tools]}
+
+    def call(self, key: str, about: dict[str, Any], params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        server = self._server(key, about)
+        result = server.ask("tools/call", params, timeout)
+        if not result.get("isError"):  # a recording lives in the program's server: it has to stay until the recording ends
+            tool = str(params.get("name"))
+            server.recording = True if tool.endswith("record_start") else False if tool.endswith("record_stop") else server.recording
+        words = "\n".join(str(c["text"]) for c in result.get("content") or [] if isinstance(c, dict) and c.get("text"))
+        if not words and result.get("structuredContent") is not None:
+            words = json.dumps(result["structuredContent"], ensure_ascii=False)
+        return {"content": [{"type": "text", "text": words[:self.MOST]}] if words else [], "isError": bool(result.get("isError"))}
+
+    def work(self, pc: str, job: dict[str, Any]) -> None:
+        """Run what Spark asked for, and bring the answer back."""
+        answer: dict[str, Any] = {"pc": pc, "job": job["job"]}
+        about = self.offered().get(str(job.get("program")))
+        name, timeout = (about or {}).get("name", "This program"), float(job.get("timeout") or 600)
+        try:
+            if not about:
+                raise ValueError("It is not on this computer any more")
+            answer["result"] = (self.tools(job["program"], about, timeout) if job.get("method") == "tools/list"
+                                else self.call(job["program"], about, job.get("params") or {}, timeout))
+        except Exception as exc:
+            log.info("%s could not do it: %s", name, exc)
+            answer["error"] = f"{name}: {exc}"[:500]
+        for pause in (1, 3, 6, None):
+            status = self.spark.post("/commands/programs/answer", answer, timeout=20.0)[0]
+            if status not in (0, 502, 503, 504) or pause is None:
+                break
+            time.sleep(pause)
+
+    def rest(self) -> None:
+        """Servers nobody used for a while end. One with a window is the user's to close."""
+        offered = self.offered()
+        for key, (_, server) in list(self._servers.items()):
+            if server.alive and not server.busy and not (offered.get(key) or {}).get("window") and time.monotonic() - server.used > self.IDLE:
+                with self._locks[key]:
+                    if not server.busy:
+                        server.close()
+                        self._servers.pop(key, None)
+
+    def step(self) -> float:
+        """Ask Spark for work once. Returns how long to wait before asking again."""
+        pc, idle = _program_pc(), self.idle()
+        status, job = self.spark.post("/commands/programs/poll", {
+            "pc": pc, "pc_name": socket.gethostname()[:100], "boot": self.boot, "idle": idle if idle is not None else 1e9,
+            "programs": [{"id": k, "name": v["name"]} for k, v in self.offered().items()]}, timeout=12.0)
+        if status == 200 and job.get("job"):
+            threading.Thread(target=self.work, args=(pc, job), name="pinelink-program-work", daemon=True).start()
+        self.rest()
+        return 0.0 if status == 200 else 5.0 if status in (0, 502, 503, 504) else 60.0
+
+    def run(self, stop: threading.Event) -> None:
+        stop.wait(3)
+        while not stop.is_set():
+            pause = 5.0
+            try:
+                if self.spark.configured:
+                    pause = self.step()
+            except Exception:
+                log.exception("The commands of this computer's programs could not be offered")
+            stop.wait(pause)
+
+
+def _program_pc() -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "-", socket.gethostname())[:80] or "pc"
+
+
 class BoardSender:
     """Puts what was right-clicked in PineShare and tells the tray how it is going."""
 
@@ -3504,6 +3753,7 @@ class PineLinkService:
         self.library_backup = self._init_library_backup()
         self.exports = AppFetcher(self.spark, self._show_in_explorer)
         self.stagefright = StageFrightWords(self.spark, _localappdata_dir() / "vidBox" / "pinenote-outbox")
+        self.programs = Programs(self.spark, self.config, self.win32.idle_seconds, pinelink_data_dir() / "programs")
         self.sender = BoardSender(self.spark, self.events.publish, lambda: self.library_backup and self.library_backup.wake.set())
         try:
             write_extension(pinelink_data_dir() / "send-to-pine")
@@ -4245,6 +4495,7 @@ class PineLinkService:
         self._start_library_backup()
         if os.name == "nt":
             threading.Thread(target=self.stagefright.run, args=(self._stop,), name="pinelink-stagefright", daemon=True).start()
+        threading.Thread(target=self.programs.run, args=(self._stop,), name="pinelink-programs", daemon=True).start()
         if not self.config.get("pinespeak_token"):
             t = threading.Thread(target=self._pair_loop, name="pinelink-pair", daemon=True)
             t.start()

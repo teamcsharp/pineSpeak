@@ -15,6 +15,8 @@ from pathlib import Path
 
 import httpx
 
+from . import relay
+
 log = logging.getLogger("pinespeak.commands")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS voice_commands (
@@ -333,20 +335,21 @@ class CommandCenter:
         self.recorded = None  # makes the MP3 of what was said, see onair.py
         self.store, self.targets_file = store, Path(targets_file)
         self._targets, self._stamp, self.tasks, self.down = {}, None, set(), {}
+        self.relay = relay.Relay(store, CommandError)  # programs on the computers of the house
 
     # --- where commands may go
     def targets(self):
         try:
             stamp = self.targets_file.stat().st_mtime_ns
         except OSError:
-            return {}
+            return self.relay.targets()
         if stamp != self._stamp:
             try:
                 self._targets = {str(t["id"]): t for t in json.loads(self.targets_file.read_text(encoding="utf-8"))["targets"]}
                 self._stamp = stamp
             except (OSError, ValueError, KeyError, TypeError):
                 log.warning("targets_file_invalid")
-        return self._targets
+        return {**self.relay.targets(), **self._targets}
 
     def describe(self):
         """Every place a command can go, without addresses or keys."""
@@ -869,6 +872,8 @@ class CommandCenter:
             raise CommandError(f"{name} refused it (HTTP {answer.status_code})")
 
     def mcp(self, target):
+        if target.get("relay"):
+            return self.relay.session(target)
         from contextlib import asynccontextmanager
         from datetime import timedelta
         from mcp import ClientSession
@@ -908,26 +913,35 @@ class CommandCenter:
 
     async def refresh(self):
         """Ask every system for its commands. One that does not answer keeps those it had."""
-        async def ask(target):
-            now, error, tools = time.time(), None, None
-            try:
-                async with asyncio.timeout(25):
-                    async with self.mcp({**target, "timeout": 20}) as session:
-                        tools = (await session.list_tools()).tools
-            except CommandError as exc:
-                error = str(exc)
-            except Exception as exc:
-                if tools is None:
-                    log.warning("mcp_list_failed target=%s error=%s", target["id"], type(exc).__name__)
-                    error = f"It refused the key (HTTP {_status(exc)})" if _status(exc) in (401, 403) else "It does not answer"
-            with self.store.connection() as db:
-                if tools is not None:
-                    db.execute("DELETE FROM mcp_tools WHERE target=?", (target["id"],))
-                    db.executemany("INSERT OR REPLACE INTO mcp_tools VALUES(?,?,?,?,?,?)", [
-                        (target["id"], t.name, t.title or "", t.description or "", json.dumps(t.inputSchema or {}), n) for n, t in enumerate(tools)])
-                db.execute("INSERT INTO mcp_targets VALUES(?,?,?,?) ON CONFLICT(target) DO UPDATE SET seen_at=coalesce(excluded.seen_at,seen_at),asked_at=excluded.asked_at,error=excluded.error",
-                           (target["id"], now if tools is not None else None, now, error))
-        await asyncio.gather(*(ask(t) for t in self.targets().values() if t.get("kind") == "mcp"))
+        await asyncio.gather(*(self._ask(t) for t in self.targets().values() if t.get("kind") == "mcp"))
+
+    def offered(self, pc, pc_name, boot, idle, programs):
+        """What a computer says it has. Commands of a program that is new here are asked for at once."""
+        fresh = self.relay.offers(pc, pc_name, boot, idle, programs)
+        for target in [t for i, t in self.targets().items() if i in fresh and t.get("relay")]:
+            task = asyncio.create_task(self._ask(target))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+
+    async def _ask(self, target):
+        now, error, tools = time.time(), None, None
+        try:
+            async with asyncio.timeout(25):
+                async with self.mcp({**target, "timeout": 20}) as session:
+                    tools = (await session.list_tools()).tools
+        except CommandError as exc:
+            error = str(exc)
+        except Exception as exc:
+            if tools is None:
+                log.warning("mcp_list_failed target=%s error=%s", target["id"], type(exc).__name__)
+                error = f"It refused the key (HTTP {_status(exc)})" if _status(exc) in (401, 403) else "It does not answer"
+        with self.store.connection() as db:
+            if tools is not None:
+                db.execute("DELETE FROM mcp_tools WHERE target=?", (target["id"],))
+                db.executemany("INSERT OR REPLACE INTO mcp_tools VALUES(?,?,?,?,?,?)", [
+                    (target["id"], t.name, t.title or "", t.description or "", json.dumps(t.inputSchema or {}), n) for n, t in enumerate(tools)])
+            db.execute("INSERT INTO mcp_targets VALUES(?,?,?,?) ON CONFLICT(target) DO UPDATE SET seen_at=coalesce(excluded.seen_at,seen_at),asked_at=excluded.asked_at,error=excluded.error",
+                       (target["id"], now if tools is not None else None, now, error))
 
     def directory(self):
         def field(name, what, needed):
@@ -945,7 +959,7 @@ class CommandCenter:
                 tools.append({"target": r["target"], "name": r["name"], "title": r["title"], "about": r["description"],
                               "fields": [field(n, w if isinstance(w, dict) else {}, schema.get("required") or []) for n, w in (schema.get("properties") or {}).items()]})
         return {"targets": [{"id": i, "name": t.get("name", i), "seen_at": seen.get(i, {}).get("seen_at"), "asked_at": seen.get(i, {}).get("asked_at"),
-                             "error": seen.get(i, {}).get("error")} for i, t in known.items()], "tools": tools, "commands": mine}
+                             "error": self.relay.missing(i) if t.get("relay") else seen.get(i, {}).get("error")} for i, t in known.items()], "tools": tools, "commands": mine}
 
     def run_tool(self, target_id, tool, arguments):
         """Run one command of the directory now. Returns the run; its answer comes later."""
