@@ -57,3 +57,7 @@ test('the bubble names what others hear, while it sounds',()=>{
   f.widget.showPlaying({title:'',font:null});assert.equal(ran.at(-1),'setPlaying(null)');assert.equal(w.bounds.height,low);
   f.widget.showLevel({bars:[9]});assert.equal(ran.at(-1),'setPlaying(null)');
 });
+test('closing it over a pendant that is stuck transcribing puts that away as well',()=>{
+  const clip={...ARMED,state:'transcribing',activity_visible:true};const f=setup(clip);f.widget.update(clip);
+  f.widget.showNabu('inserted');f.close();assert.equal(f.shown(),false);assert.deepEqual(f.counts(),[0,1]);f.widget.destroy();
+});

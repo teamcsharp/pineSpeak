@@ -2008,6 +2008,7 @@ namespace PineLinkTrayApp
         private readonly ToolStripMenuItem _liveLinkItem;
         private readonly ToolStripMenuItem _historyMenu;
         private readonly ToolStripMenuItem _syncItem;
+        private readonly ToolStripMenuItem _reinitItem;
         private readonly ToolStripMenuItem _startItem;
         private readonly ToolStripMenuItem _restartItem;
         private readonly ToolStripMenuItem _stopItem;
@@ -2066,6 +2067,10 @@ namespace PineLinkTrayApp
             _historyMenu.DropDownOpening += (s, e) => RefreshHistorySubmenuAsync();
 
             _syncItem = new ToolStripMenuItem("Sync && Transcribe Clip Now", null, (s, e) => SyncNow());
+            _reinitItem = new ToolStripMenuItem("Reinitialize Pendant", null, (s, e) => ReinitializePendant())
+            {
+                ToolTipText = "Stops the music, gives up a stuck transcription and connects the pendant again. Recordings are kept."
+            };
             var notebookItem = new ToolStripMenuItem("PineNote...", null, (s, e) => OpenNotebook()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
             var profilerItem = new ToolStripMenuItem("3D Latency Profiler...", null, (s, e) => OpenUrl(PineApi.BaseUrl + "/profiler"));
 
@@ -2102,6 +2107,7 @@ namespace PineLinkTrayApp
             _menu.Items.Add(new ToolStripMenuItem("Add Send to Pine to Edge or Chrome...", null, (s, e) => AddToBrowser()));
             _menu.Items.Add(profilerItem);
             _menu.Items.Add(_syncItem);
+            _menu.Items.Add(_reinitItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(manageMenu);
             _menu.Items.Add(new ToolStripSeparator());
@@ -2549,6 +2555,21 @@ namespace PineLinkTrayApp
                     if (_menu.IsHandleCreated) _menu.BeginInvoke((Action)(() => ShowTip("Standalone Live Link armed.")));
                 }
                 Thread.Sleep(350);
+                PollHealthAsync();
+            });
+        }
+
+        private void ReinitializePendant()
+        {
+            _reinitItem.Enabled = false;
+            ShowTip("Reinitializing the pendant...");
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var got = PineApi.Post("/pendant/reinitialize", null, 25000);
+                object said;
+                string text = got != null && got.TryGetValue("message", out said) && said != null
+                    ? said.ToString() : "PineLink did not answer. Use Manage PineLink Service > Restart Service.";
+                if (_menu.IsHandleCreated) _menu.BeginInvoke((Action)(() => { _reinitItem.Enabled = true; ShowTip(text); }));
                 PollHealthAsync();
             });
         }

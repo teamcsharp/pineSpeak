@@ -83,10 +83,10 @@ def test_the_drumroll_plays_as_the_words_are_typed_and_not_before(tmp_path):
     assert cues == [("play", .5), ("stop", .5)]  # no words, no drumroll
 
 
-def test_the_music_goes_on_however_long_the_words_take(tmp_path):
+def test_the_music_goes_on_while_the_words_take_long(tmp_path):
     a, cues = made(tmp_path)
     a.change({"done": "roll", "over_volume": .9})
-    run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", 150, OUT))
+    run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", 100, {**OUT, "takes": 30}))
     assert cues == [("play", .5)] and not a.over
     run(a, ("transcribing", .5, {**OUT, "soon": .8}), ("done", .1, OUT))
     assert cues == [("play", .5), ("roll", .9), ("over", .9)] and a.over
@@ -452,3 +452,32 @@ def test_a_sound_from_a_link_is_what_others_hear(tmp_path):
         assert service.PineLinkService.anxiety_request(me, "POST", {"remove": keys[1]})[0] == 200 and stand.settings["style"] == "off"
     finally:
         service.save_config_values = before
+
+
+def test_the_music_gives_up_when_the_words_do_not_come(tmp_path):
+    for takes, least, most in ((None, 45, 46), (4, 45, 46), (20, 80, 81), (60, 120, 121)):
+        a, cues = made(tmp_path)
+        more = {**OUT, **({} if takes is None else {"takes": takes})}
+        run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", least - 1, more))
+        assert a.playing and not a.over
+        a, cues = made(tmp_path)
+        run(a, ("listening", 2, {}), ("pause", 1.5, {}), ("transcribing", most, more))
+        assert cues[-1] == ("stop", .5) and a.over and not a.playing
+
+
+def test_hush_ends_it_at_once_while_the_pendant_still_says_transcribing(tmp_path):
+    says = {"step": "listening"}
+    a, cues = made(tmp_path, look=lambda source: dict(says))
+    a.hold("clip", 60)
+    time.sleep(.25); says.update(step="transcribing", ran_out=True)
+    until = time.monotonic() + 3
+    a.talked = 5
+    while not a.playing and time.monotonic() < until:
+        time.sleep(.02)
+    assert a.playing
+    a.hush()
+    assert cues[-1] == ("stop", 0) and not a.playing
+    until = time.monotonic() + 6
+    while a._following and time.monotonic() < until:
+        time.sleep(.02)
+    assert not a._following and cues[-1] == ("stop", 0)

@@ -1502,7 +1502,11 @@ function createWidget(options){
   ipcMain.handle('pinespeak:activity-stop',event=>{
     own(event);const state=getStatus();
     if(historyOpen){dismissHistory();return getStatus();}
-    if(nabu){nabuHidden=true;endNabu();return getStatus();}
+    if(nabu){
+      nabuHidden=true;endNabu();
+      // A pendant that waits for its words underneath would come straight back: this X is meant for both.
+      if(!(state.mode==='button'&&state.state==='transcribing'))return getStatus();
+    }
     // Closing this notice must not turn off Live Link.
     if(state.connection_notice===true){onDismissNotice();return getStatus();}
     const finishCapture=state.enabled&&!state.finishing&&state.mode!=='button'&&

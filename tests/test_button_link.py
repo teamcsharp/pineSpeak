@@ -618,3 +618,57 @@ def test_when_the_words_are_about_to_come_and_a_silence_the_link_interrupts():
     assert not item.get("picked_up")  # the same silence
     link.picked_up(item, None, 4)
     assert item["picked_up"] == 1
+
+
+def test_words_that_cannot_be_handed_out_do_not_keep_the_pendant_transcribing(tmp_path, monkeypatch):
+    """2027-01-01: every recording was filed under Unknown_Device, and the music played for ten minutes each time."""
+    async def scenario():
+        link, live, journal, store = await fixture(tmp_path)
+        try:
+            start = await link.start("pinebox", "computer-one-instance")
+            journal.add("recording.started"); journal.add("recording.stopped")
+            await link.poll(link.current)
+            store.index({"id": "other", "device_id": "Some_Other", "session_id": SID, "path": "/unused.ogg", "digest": "d", "size": 1, "duration": 1, "metadata": {}})
+            store.finish_transcript(store.enqueue("transcribe", "x", recording_id="other", session_id=SID, payload={"digest": "d"}), "Words", "fixture", "en")
+            await link.poll(link.current)
+            assert link.now()["step"] == "transcribing"  # they may still be written down again
+            later = time.time() + link.UNUSABLE_SECONDS + 1
+            monkeypatch.setattr("pinespeak.button_link.time.time", lambda: later)
+            link.current["expires_at"] = later + 60
+            link.process_store(link.current)
+            assert link.now()["step"] == "failed" and not link.current["pending"] and link.current["state"] == "armed"
+            failed = [e for e in link.current["events"] if e["event"] == "recording.failed"]
+            assert [e["payload"]["reason"] for e in failed] == ["words_unusable"] and not finals(link, start["id"])
+        finally:
+            monkeypatch.undo(); await link.close(); await live.close()
+    asyncio.run(scenario())
+
+
+def test_reset_gives_up_what_is_stuck_and_keeps_the_link(tmp_path):
+    async def scenario():
+        link, live, journal, store = await fixture(tmp_path)
+        try:
+            await link.start("pinebox", "computer-one-instance")
+            journal.add("recording.started"); journal.add("recording.stopped")
+            await link.poll(link.current)
+            assert link.now()["step"] == "transcribing"
+            asked, answer = [], [httpx.Response(200, json={"ok": True}), httpx.Response(409), httpx.Response(503)]
+
+            def reply(request):
+                asked.append(request.url.path)
+                return answer.pop(0)
+            await link.client.aclose()
+            link.client = httpx.AsyncClient(base_url="http://fixture", transport=httpx.MockTransport(reply))
+            assert await link.reset() == {"ok": True, "ended": 1, "connection": "renewed"}
+            assert link.now()["step"] == "off" and link.active and link.current["state"] == "armed" and not link.current["pending"]
+            assert [(await link.reset())["connection"] for _ in range(2)] == ["recording", "unavailable"]
+            assert set(asked) == {"/api/button-events/reconnect"}
+        finally:
+            await link.close(); await live.close()
+    asyncio.run(scenario())
+
+
+def test_recordings_filed_without_a_name_belong_to_the_pendant(tmp_path):
+    store = Store(tmp_path / "x.sqlite3")
+    store.index({"id": "a", "device_id": "Unknown_Device", "session_id": SID, "path": "/a.ogg", "digest": "d", "size": 1, "duration": 1, "metadata": {}})
+    assert Store(tmp_path / "x.sqlite3").get("a")["device_id"] == "Clip_B1FB"

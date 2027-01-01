@@ -115,6 +115,29 @@ class ButtonLink:
         """Are the words of a recording still on their way to the computer that holds the link?"""
         return age < 3 or bool(self.active and self.current["pending"]) and age < self.PROCESSING_SECONDS
 
+    async def reset(self, reconnect=True):
+        """Starts the pendant over: nothing is waited for any more, and its connection is made anew. What was
+        recorded stays in the library; only its words are no longer typed."""
+        ended, s = 0, self.current
+        if self.active:
+            for sid in list(s["pending"]):
+                s["pending"].pop(sid, None)
+                self.emit(s, "recording.failed", {"segment_id": sid, "session_id": sid, "reason": "reset"})
+                ended += 1
+            self.show_pause(s)
+            self.refresh_state(s)
+        self.step, self.ran_out = ("off", time.time()), False
+        connection = "kept"
+        if reconnect:
+            try:
+                response = await self.client.post("/api/button-events/reconnect", json={}, timeout=13)
+                connection = "recording" if response.status_code == 409 else "unavailable" if response.is_error else "renewed"
+            except Exception:
+                connection = "unavailable"
+            self.worker.next_poll = 0
+        return {"ok": True, "ended": ended, "connection": connection}
+
+    UNUSABLE_SECONDS = 15  # words that came but cannot be handed out are not waited for any longer
     IDLE_SECONDS = 2.0  # idle this long without a stop: the stop was lost
     EARLY_SECONDS = 3.0  # less said than this may only be a noise or a first word
     EARLY_SILENCE = 3.0
@@ -1010,8 +1033,10 @@ class ButtonLink:
             expired = (time.monotonic() >= item.get("continuity_deadline", float("inf"))
                        if item.get("continuity") else
                        item["stopped"] and now - item.get("stopped_at", item["started_at"]) > self.PROCESSING_SECONDS)
-            if expired:
-                self.emit(s, "recording.failed", {"segment_id": sid, "session_id": sid, "reason": "processing_timeout"})
+            unusable = not item.get("continuity") and now - item.get("unusable_since", now) > self.UNUSABLE_SECONDS
+            if expired or unusable:
+                self.emit(s, "recording.failed", {"segment_id": sid, "session_id": sid,
+                    "reason": "processing_timeout" if expired else "words_unusable"})
                 s["pending"].pop(sid, None)
         result = self.worker.store.events(s["store_cursor"], 200)
         for event in result["items"]:
@@ -1035,6 +1060,8 @@ class ButtonLink:
                 continue
             sid = str(payload.get("session_id", ""))
             item = s["pending"].get(sid)
+            if event["event"] == "transcription.completed" and item and item["stopped"] and event["created_at"] >= item["started_at"]:
+                item.setdefault("unusable_since", now)  # unless they pass what follows, now or when they are written down again
             if (event["event"] != "transcription.completed" or not item or not (item["stopped"] or item.get("completion_verified"))
                     or payload.get("device_id") != "Clip_B1FB"
                     or event["created_at"] < item["started_at"]):

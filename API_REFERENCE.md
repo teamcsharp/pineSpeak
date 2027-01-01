@@ -102,3 +102,5 @@ MCP clients use the read-only `pinespeak_list_history` and `pinespeak_get_histor
 ## Notebook and voice commands
 
 See [docs/NOTEBOOK.md](docs/NOTEBOOK.md#api). A button-link `transcript.final` whose words were a command has an empty `text` and `command: {name, target}`; clients must not insert or copy anything for it.
+
+`POST /button-link/reset` (device permission) gives up recordings that are still waited for and reconnects the pendant. It answers `{"ok", "ended", "connection"}`, where `connection` is `renewed`, `recording` (kept, because it records) or `unavailable`. On a computer, `POST /pendant/reinitialize` at PineLink does the same and stops the music.

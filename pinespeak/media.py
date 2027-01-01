@@ -127,6 +127,9 @@ def verify_ogg_chunks(path,chunks):
     if not count or count!=ogg_count or raw_hash.digest()!=ogg_hash.digest():
         raise ValueError("Playable OGG does not contain exactly the validated raw audio; synchronization is required")
 
+# The Clip's service files recordings under this name when it could not ask the pendant for its own. There is one pendant.
+UNNAMED,PENDANT="Unknown_Device","Clip_B1FB"
+
 class Media:
     def __init__(self,config,store):
         self.config,self.store=config,store
@@ -161,7 +164,7 @@ class Media:
             if p.exists():
                 metadata[name]=json.loads(p.read_text())
         return {"id":uuid.uuid5(uuid.NAMESPACE_URL,"pinespeak:"+rel.parts[0]+":"+rel.parts[1]).hex,
-                "device_id":rel.parts[0],"session_id":rel.parts[1],"path":str(path),
+                "device_id":PENDANT if rel.parts[0]==UNNAMED else rel.parts[0],"session_id":rel.parts[1],"path":str(path),
                 "digest":digest,"size":after.st_size,"duration":duration,"metadata":metadata}
 
     def legacy(self,path):

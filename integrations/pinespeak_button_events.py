@@ -439,6 +439,12 @@ class ButtonEvents:
                     self.commands.pop(token, None)
                 # An uncertain/lost START reply retains bounded suppression,
                 # so a late local command event cannot become dictation.
+            if text == "AT+GSTAT" and isinstance(result, dict) and isinstance(result.get("data"), dict):
+                # The SDK asks for the name once, while it connects. When that fails it files every later recording
+                # under "Unknown_Device", and no computer gets those words. Every status tells the name as well.
+                name = result["data"].get("device")
+                if isinstance(name, str) and name.strip() and getattr(device, "_device_name", None) in (None, "", "Unknown_Device"):
+                    device._device_name = name.strip()
             if text == "AT+GSTAT" and self.cursor == before_cursor and isinstance(result, dict) and result.get("ok"):
                 data = result.get("data")
                 if isinstance(data, dict) and data.get("state") in self.STATES:
@@ -524,6 +530,17 @@ def install(app, get_existing):
     async def expect_music(req: ExpectMusic):
         observer.expect_music(req.after, req.seconds)
         return {"ok": True}
+    @app.post("/api/button-events/reconnect")
+    async def reconnect():
+        """The next status request lets go of the pendant and connects to it anew. Only marked here: that request holds the
+        service's own lock. Disconnecting from here as well crossed a connection being made, and left one without answers."""
+        device = get_existing()
+        if device is None or not hasattr(device, "_unsynced"):
+            return {"ok": True, "reconnecting": False}
+        if observer.snapshot(0).get("state") in ("RECORDING", "PAUSED"):
+            raise HTTPException(409, "The Clip is recording")
+        device._unsynced = True
+        return {"ok": True, "reconnecting": True}
     @app.post("/api/button-events/resume-observation")
     async def resume_observation(req: ResumeObservation):
         device = get_existing()  # Metadata only: never connect or send a command.

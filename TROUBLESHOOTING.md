@@ -17,3 +17,11 @@
 Logs intentionally record job IDs and exception types instead of transcript text. SDK debug logging is inherited from the existing deployment and may contain device metadata.
 
 If a pending job is no longer wanted while the Clip is away, cancel waiting_for_device work through the normal job endpoint. A cancelled job will not restart when the device returns. For tuning, presence_interval defaults to 10 seconds and presence_stale_after to 30; the stale limit must be at least twice the presence interval. These controls do not change the SDK connection timeout.
+
+## The pendant stays on "transcribing" and the music goes on
+
+Right-click the PineLink icon and choose **Reinitialize Pendant**. It stops the music, gives up whatever is stuck and connects the pendant again. Recordings are kept in the library.
+
+By itself the music stops after 45 to 120 seconds, depending on how long words usually take. Words that arrived but cannot be handed to a computer are given up after 15 seconds (`words_unusable`).
+
+Known cause (2027-01-01): the Clip's service could not ask the pendant for its name while connecting, and filed recordings under `Unknown_Device`. Only words of `Clip_B1FB` are handed to a computer. The name is now learned from every status reply, and `Unknown_Device` counts as the pendant.

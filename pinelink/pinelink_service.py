@@ -2010,6 +2010,7 @@ class AnxietySound:
     WAIT = 2.0  # speech goes on after a pause of 1 s in half of the recordings, after 2 s in one of ten
     TALKED = 1.5
     LONGEST = 900
+    LEAST_PATIENT, MOST_PATIENT = 45.0, 120.0
     OVERS = ("roll", "drums", "buzzer", "bell", "none")  # made by the page; one of the sounds can be chosen as well
     VIDEO = re.compile(r"^https?://(?:www\.|m\.|music\.)?(?:youtu\.be/|youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/))([\w-]{11})(?![\w-])", re.I)
 
@@ -2236,6 +2237,14 @@ class AnxietySound:
         with self.lock:
             self._held.pop(source, None)
 
+    def hush(self) -> None:
+        """Silent at once, whatever the pendant is said to be doing."""
+        with self.lock:
+            self._held.clear()
+            self.over = True  # what follows the recording ends with its next look
+        self.playing = False
+        self.cue("stop", 0)
+
     def _recording(self) -> bool:
         return any(until > time.monotonic() for until in list(self._held.values()))
 
@@ -2302,6 +2311,12 @@ class AnxietySound:
         """Once in a silence. A noise that passed for speech does not start it a second time: only going on to talk does."""
         return not self.played or self.talked >= self.TALKED
 
+    def patience(self, pendant: dict[str, Any]) -> float:
+        """How long the music waits for words. Far longer than they ever take, and never for minutes: then something is wrong."""
+        takes = pendant.get("takes")
+        usual = float(takes) if isinstance(takes, (int, float)) and not isinstance(takes, bool) else 4.0
+        return min(self.MOST_PATIENT, max(self.LEAST_PATIENT, usual * 4))
+
     def _stop(self, do: str = "stop") -> None:
         if self.playing:
             self.playing = False
@@ -2357,7 +2372,10 @@ class AnxietySound:
             elif now - self.stopped_at > 0.3 or not self.playing:  # the button ended it: nothing to be anxious about
                 self._stop()
                 self.over = True
-            if now - self.stopped_at > 600:  # as long as Spark waits for a recording: until then the music goes on
+            if not self.over and now - self.stopped_at > self.patience(pendant):
+                log.warning("The words of a recording did not come within %.0f s: the music stops", now - self.stopped_at)
+                if self.rolling and not self.playing:
+                    self.cue("stop", 0)
                 self._stop()
                 self.over = True
         else:  # the words are there, or never will be
@@ -4754,12 +4772,28 @@ class PineLinkService:
         if status != 200:
             log.info("The pendant's service was not told of the music (%s)", status)
 
+    def reinitialize_pendant(self) -> dict[str, Any]:
+        """The pendant is stuck: the music stops, the sound of this computer comes back, and Spark starts the pendant over."""
+        self.anxiety.hush()
+        for source in ("pinebox", "clip", "nabu"):
+            self.capture_mute.release(source)
+        if not self.asr.ready and not self.asr.loading and self.config.get("local_asr_enabled", True):
+            threading.Thread(target=self.asr.load_sync, name="pinelink-asr-again", daemon=True).start()
+        status, got = self.spark.post("/button-link/reset", {}, timeout=18.0)
+        connection = got.get("connection") if status == 200 else None
+        said = {"renewed": "Pendant reinitialized. It is connecting again.",
+                "recording": "Reinitialized. The pendant is recording, so its connection was kept.",
+                "unavailable": "Reinitialized, but the pendant's service did not answer.",
+                }.get(str(connection), "The music was stopped, but Spark could not reinitialize the pendant." if status != 200 else "Pendant reinitialized.")
+        log.info("Pendant reinitialized: Spark %s, connection %s, %s recordings given up", status, connection, got.get("ended"))
+        return {"ok": status == 200, "connection": connection, "ended": got.get("ended"), "message": said}
+
     def _room_for_anxiety(self, on: bool | None) -> None:
         """While the speakers are off for the recording, only this sound may be heard: the other programs go quiet first,
         then the speakers come on. None: the speakers go off again, and the programs stay as they are."""
         if on:
             if (self.capture_mute.enabled or self.audible.muted()) and not self.stand_in.talks_back:
-                self.other_sounds.hold("anxiety", 660)
+                self.other_sounds.hold("anxiety", 150)
                 self.other_sounds.set_enabled(True)
                 self.other_sounds.settled(0.4)
             self._anxious = True
@@ -6773,6 +6807,13 @@ def make_handler(service: PineLinkService):
                         self._send_json({"ok": False, "error": "not_for_web_pages"}, 403)
                         return
                     self._send_json(service.capture_mute_request(self._read_json()))
+                    return
+
+                if path == "/pendant/reinitialize":
+                    if self.headers.get("Origin"):
+                        self._send_json({"ok": False, "error": "not_for_web_pages"}, 403)
+                        return
+                    self._send_json(service.reinitialize_pendant())
                     return
 
                 if path == "/pinebox/heartbeat":

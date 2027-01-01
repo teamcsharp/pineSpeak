@@ -266,3 +266,36 @@ def test_music_from_the_computer_does_not_pass_for_speech():
     now[0] += 61  # a computer that went away
     hear(voice, *[still] * 6)
     assert hear([2] * 13) is None
+
+
+def test_a_name_that_was_not_known_at_connecting_is_learned_from_the_status():
+    """Otherwise every recording is filed under Unknown_Device, and its words never reach a computer."""
+    owner, device = fixture()
+    for before, after in ((None, "Clip B1FB"), ("Unknown_Device", "Clip B1FB"), ("Clip 7777", "Clip 7777")):
+        device._device_name = before
+        ticket = owner.command_started(device, "AT+GSTAT")
+        owner.command_finished(device, ticket, {"ok": True, "data": {"state": "IDLE", "device": "Clip B1FB"}})
+        assert device._device_name == after
+    for reply in ({"ok": False}, {"ok": True, "data": None}, None, {"ok": True, "data": {"state": "IDLE", "device": 3}}):
+        device._device_name = None
+        owner.command_finished(device, owner.command_started(device, "AT+GSTAT"), reply)
+        assert device._device_name is None
+
+
+def test_reconnect_only_marks_the_link_and_never_during_a_recording():
+    """The service's next status request reconnects under its own lock; a disconnect from here would cross it."""
+    async def scenario():
+        async def disconnect():
+            raise AssertionError("not from here")
+        device = SimpleNamespace(is_connected=True, event_callback=None, _unsynced=False, disconnect=disconnect)
+        app = FastAPI()
+        owner = install(app, lambda: device)
+        owner.attach(device)
+        owner.command_finished(device, owner.command_started(device, "AT+GSTAT"), {"ok": True, "data": {"state": "IDLE"}})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+            assert (await client.post("/api/button-events/reconnect")).json() == {"ok": True, "reconnecting": True}
+            assert device._unsynced is True
+            device._unsynced = False
+            state(device, "RECORDING")
+            assert (await client.post("/api/button-events/reconnect")).status_code == 409 and device._unsynced is False
+    asyncio.run(scenario())

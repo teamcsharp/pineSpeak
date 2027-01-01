@@ -819,6 +819,11 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         except (LiveError,PermissionError,KeyError) as exc:
             live_failure(exc)
 
+    @app.post(BASE+"/button-link/reset")
+    async def button_reset(client=device):
+        """The pendant is stuck: whatever it waits for is given up, and it is connected anew."""
+        return await button.reset()
+
     @app.post(BASE+"/button-link/here")
     async def button_here(req:ButtonClaim,client=passive_device):
         """The mouse is on this computer's widget: it takes the pendant and Nabu, and hears whether they are there."""

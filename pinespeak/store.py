@@ -112,6 +112,8 @@ class Store:
                     db.execute("ALTER TABLE recordings ADD COLUMN "+column+" REAL")
             if "session_reference_override" not in columns:
                 db.execute("ALTER TABLE recordings ADD COLUMN session_reference_override TEXT")
+            # Recorded while the Clip's service did not know the pendant's name (see media.UNNAMED).
+            db.execute("UPDATE OR IGNORE recordings SET device_id='Clip_B1FB' WHERE device_id='Unknown_Device'")
             cap_columns={row[1] for row in db.execute("PRAGMA table_info(capture_history)")}
             if "tags" not in cap_columns:
                 db.execute("ALTER TABLE capture_history ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
