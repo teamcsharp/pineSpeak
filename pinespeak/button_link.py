@@ -1086,7 +1086,11 @@ class ButtonLink:
             command = commands.held("recording:" + rid) if commands else None
             if failed.kind(text) in ("silence", "sound") or len(text) > failed.LONGEST and failed.kind(text) == "repeat" or self.worker.store.is_noise(rid):
                 final["text"] = ""  # a noise is never typed
-            if command:
+            page_router = getattr(self.worker.store, "page_dictation", None)
+            document = page_router.delivered("recording:" + rid) if page_router else None
+            if document:
+                final["text"], final["command"], final["document"] = "", {"name": "Notebook page", "target": "document"}, document
+            elif command:
                 # Spark is carrying these words out; the PC must not type or copy them.
                 final["text"], final["command"] = "", command
             elif final["text"] and getattr(self.worker, "casual", None):

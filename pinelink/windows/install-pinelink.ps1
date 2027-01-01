@@ -26,6 +26,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Reinstall from the tray may run the installed script itself. Copying a file
+# onto itself is an error in PowerShell, and must not abort that repair.
+function Copy-PineLinkFile([string]$Source, [string]$Destination) {
+  if ([IO.Path]::GetFullPath($Source).Equals([IO.Path]::GetFullPath($Destination), [StringComparison]::OrdinalIgnoreCase)) { return }
+  Copy-Item -LiteralPath $Source -Destination $Destination -Force
+}
+
 # --- the Windows service -----------------------------------------------------
 # A service cannot type or paste: Windows gives it no desktop. So it starts PineLink's own task on the
 # desktop of the user it was installed for, as soon as that user has signed in, and again if it stops.
@@ -210,7 +217,7 @@ $ParentDir = Split-Path -Parent $ScriptDir
 # Support running either from repo (pinelink/windows/) or bundled inside PineBox (desktop/pinelink/)
 if (Test-Path (Join-Path $ScriptDir "pinelink_service.py")) {
   $PineLinkSrc = $ScriptDir
-  $IntegrationsDir = $ParentDir
+  $IntegrationsDir = if (Test-Path (Join-Path $ScriptDir "pinespeak-local-asr.py")) { $ScriptDir } else { $ParentDir }
 } else {
   $PineLinkSrc = $ParentDir
   $RepoRoot = Split-Path -Parent $PineLinkSrc
@@ -248,20 +255,24 @@ $PythonW = Join-Path $PythonDir "pythonw.exe"
 if (-not (Test-Path $PythonW)) { $PythonW = $PythonExe }
 
 Write-Host "Installing PineLink to $InstallDir ..."
-Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_service.py") (Join-Path $InstallDir "pinelink_service.py")
-Copy-Item -Force (Join-Path $PineLinkSrc "pinelink_cli.py") (Join-Path $InstallDir "pinelink_cli.py")
-Copy-Item -Force (Join-Path $PineLinkSrc "pinelink.cmd") (Join-Path $InstallDir "pinelink.cmd")
+Copy-PineLinkFile (Join-Path $PineLinkSrc "pinelink_service.py") (Join-Path $InstallDir "pinelink_service.py")
+Copy-PineLinkFile (Join-Path $PineLinkSrc "pinelink_cli.py") (Join-Path $InstallDir "pinelink_cli.py")
+Copy-PineLinkFile (Join-Path $PineLinkSrc "pinelink.cmd") (Join-Path $InstallDir "pinelink.cmd")
 $LocalBleSrc = Join-Path $PineLinkSrc "local_ble.py"
 if (Test-Path $LocalBleSrc) {
-  Copy-Item -Force $LocalBleSrc (Join-Path $InstallDir "local_ble.py")
+  Copy-PineLinkFile $LocalBleSrc (Join-Path $InstallDir "local_ble.py")
 }
 $BackupSrc = Join-Path $PineLinkSrc "library_backup.py"
 if (Test-Path $BackupSrc) {
-  Copy-Item -Force $BackupSrc (Join-Path $InstallDir "library_backup.py")
+  Copy-PineLinkFile $BackupSrc (Join-Path $InstallDir "library_backup.py")
+}
+$ModelsSrc = Join-Path $PineLinkSrc "blender_assets.py"
+if (Test-Path $ModelsSrc) {
+  Copy-PineLinkFile $ModelsSrc (Join-Path $InstallDir "blender_assets.py")
 }
 $ProfilerSrc = Join-Path $PineLinkSrc "profiler.html"
 if (Test-Path $ProfilerSrc) {
-  Copy-Item -Force $ProfilerSrc (Join-Path $InstallDir "profiler.html")
+  Copy-PineLinkFile $ProfilerSrc (Join-Path $InstallDir "profiler.html")
 }
 $ThreeSrc = @(
   (Join-Path $PineLinkSrc "vendor\three.min.js"),
@@ -270,22 +281,23 @@ $ThreeSrc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($ThreeSrc) {
   New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "vendor") | Out-Null
-  Copy-Item -Force $ThreeSrc (Join-Path $InstallDir "vendor\three.min.js")
+  Copy-PineLinkFile $ThreeSrc (Join-Path $InstallDir "vendor\three.min.js")
 }
-Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-local-asr.py") (Join-Path $InstallDir "pinespeak-local-asr.py")
-Copy-Item -Force (Join-Path $IntegrationsDir "pinespeak-live-input.cs") (Join-Path $InstallDir "pinespeak-live-input.cs")
-Copy-Item -Force $MyInvocation.MyCommand.Path (Join-Path $InstallDir "install-pinelink.ps1")
+Copy-PineLinkFile (Join-Path $IntegrationsDir "pinespeak-local-asr.py") (Join-Path $InstallDir "pinespeak-local-asr.py")
+Copy-PineLinkFile (Join-Path $IntegrationsDir "pinespeak-live-input.cs") (Join-Path $InstallDir "pinespeak-live-input.cs")
+Copy-PineLinkFile $MyInvocation.MyCommand.Path (Join-Path $InstallDir "install-pinelink.ps1")
 $TrayCsSrc = @((Join-Path $ScriptDir "PineLinkTray.cs"), (Join-Path $PineLinkSrc "windows\PineLinkTray.cs")) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $TrayCsSrc) { throw "This PineLink installer is missing the tray application. Download the complete installer from Pine Box and try again." }
 $TrayChanged = $Rebuild -or -not (Test-Path (Join-Path $InstallDir "PineLinkTray.exe"))
 if ($TrayCsSrc) {
   $TrayOld = Join-Path $InstallDir "PineLinkTray.cs"
   if (-not (Test-Path $TrayOld) -or (Get-FileHash $TrayOld).Hash -ne (Get-FileHash $TrayCsSrc).Hash) { $TrayChanged = $true }
-  Copy-Item -Force $TrayCsSrc (Join-Path $InstallDir "PineLinkTray.cs")
+  Copy-PineLinkFile $TrayCsSrc (Join-Path $InstallDir "PineLinkTray.cs")
 }
 # PineSpeak's own window and desktop widget. They run on the Electron that Pine Box Desktop brings along;
 # without it the Notebook opens in Edge.
 $RunnerDir = Join-Path $env:LOCALAPPDATA "PineBoxDesktop\runner"
-$WindowNames = @("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html")
+$WindowNames = @("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-clipboard.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html")
 $WindowMore = @("pinespeak-voice.html", "pinespeak-menu.html")  # newer; an older Pine Box does not hand it on
 $WindowSrc = @((Join-Path $PineLinkSrc "window"), $PineLinkSrc, (Join-Path $RunnerDir "desktop\pinelink")) |
   Where-Object { $d = $_; -not ($WindowNames | Where-Object { -not (Test-Path (Join-Path $d $_)) }) } | Select-Object -First 1
@@ -352,7 +364,11 @@ if ($SparkUrl -or $ApiKey -or ($Port -ne 8189)) {
   $cfgPath = Join-Path $DataDir "config.json"
   $cfg = @{}
   if (Test-Path $cfgPath) {
-    try { $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json -AsHashtable } catch { $cfg = @{} }
+    # Pine Box launches Windows PowerShell 5.1, which has no -AsHashtable.
+    # Preserve saved pairing, notebook, and microphone settings on an update.
+    $oldConfig = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    if (-not ($oldConfig -is [PSCustomObject])) { throw "PineLink config.json must contain an object." }
+    foreach ($property in $oldConfig.PSObject.Properties) { $cfg[$property.Name] = $property.Value }
   }
   if ($SparkUrl) { $cfg["spark_url"] = $SparkUrl }
   if ($ApiKey) { $cfg["api_key"] = $ApiKey }
@@ -391,9 +407,9 @@ if ($TrayChanged -and (Test-Path $TrayCs)) {
       "/reference:$(Join-Path $fw 'System.Web.Extensions.dll')" `
       $TrayCs
     if ($LASTEXITCODE -ne 0) {
-      Write-Warning "Could not compile PineLinkTray.exe (exit $LASTEXITCODE)"
+      throw "Could not compile PineLinkTray.exe (exit $LASTEXITCODE). PineLink needs its tray application to open PineNote."
     }
-  }
+  } else { throw "Windows could not find its C# compiler to build the PineLink tray application." }
 }
 
 $TaskName = "PineLink"
@@ -427,6 +443,7 @@ Write-Host "Registered and started Windows background service task '$TaskName'."
 # Register & start the Pine Tree system tray icon by the Windows clock
 if (-not (Test-Path $TrayExe)) {
   Write-Host "ICON: not installed. $(if (Test-Path $TrayCs) { 'Windows could not build it' } else { 'This copy of the installer came without it' })."
+  throw "The PineLink tray application was not installed. PineNote cannot be opened from the taskbar yet."
 } else {
   $TrayTaskName = "PineLinkTray"
   $TrayAction = New-ScheduledTaskAction -Execute $TrayExe -WorkingDirectory $InstallDir
@@ -450,9 +467,10 @@ if (-not (Test-Path $TrayExe)) {
   Start-ScheduledTask -TaskName $TrayTaskName
   $InThisSession = { @(Get-Process PineLinkTray -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId }).Count -gt 0 }
   for ($i = 0; $i -lt 10 -and -not (& $InThisSession); $i++) { Start-Sleep -Milliseconds 300 }
-  if (-not (& $InThisSession)) { Start-Process $TrayExe -WorkingDirectory $InstallDir; Start-Sleep -Milliseconds 1500 }
+  if (-not (& $InThisSession)) { Start-Process $TrayExe -WorkingDirectory $InstallDir -WindowStyle Hidden; Start-Sleep -Milliseconds 1500 }
   if (-not (& $InThisSession)) {
     Write-Host "ICON: not installed. It was built, but it does not start."
+    throw "The PineLink tray application did not start in this Windows session."
   } elseif (Show-TrayIcon $TrayExe ([bool]$SystemService)) {
     Write-Host "ICON: installed"
   } else {

@@ -3634,14 +3634,17 @@ class Programs:
     IDLE = 600.0
     MOST = 200_000
 
-    def __init__(self, spark: Any, config: Any, idle: Any, kept: Path, roots: list[Path] | None = None, report: ComputerReport | None = None):
+    def __init__(self, spark: Any, config: Any, idle: Any, kept: Path, roots: list[Path] | None = None, report: ComputerReport | None = None, models: Any = None):
         self.spark, self.config, self.idle, self.kept, self.report = spark, config, idle, kept, report
+        self.models = models
         self.roots, self.boot = roots, uuid.uuid4().hex
         self._servers: dict[str, tuple[float, ProgramServer]] = {}
         self._locks: collections.defaultdict[str, threading.Lock] = collections.defaultdict(threading.Lock)
 
     def offered(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {"pinelink": {"name": "PineLink", "command": [], "window": False}} if self.report else {}
+        if self.models:
+            out["pinenote-models"] = {"name": "PineNote 3D models", "command": [], "window": False}
         node = shutil.which("node") or next((p for p in (r"C:\Program Files\nodejs\node.exe",) if Path(p).is_file()), None)
         roots = self.roots if self.roots is not None else [Path(f"{d}:/_tools") for d in "CDE"]
         for root in roots if node else ():
@@ -3690,6 +3693,8 @@ class Programs:
 
     def tools(self, key: str, about: dict[str, Any], timeout: float) -> dict[str, Any]:
         """The program's commands. One that opens a window is only started for this when it was replaced."""
+        if key == "pinenote-models" and self.models:
+            return self.models.tools()
         if key == "pinelink" and self.report:
             return self.report.tools()
         if not about["window"]:
@@ -3723,6 +3728,8 @@ class Programs:
         return {"tools": [{k: t[k] for k in ("name", "title", "description", "inputSchema") if t.get(k) is not None} for t in tools]}
 
     def call(self, key: str, about: dict[str, Any], params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        if key == "pinenote-models" and self.models:
+            return self.models.call(params)
         if key == "pinelink" and self.report:
             return self.report.call(params)
         server = self._server(key, about)
@@ -4352,8 +4359,9 @@ class PineLinkService:
         self.stagefright = StageFrightWords(self.spark, _localappdata_dir() / "vidBox" / "pinenote-outbox")
         self.films = Films(self.spark, _appdata_dir() / "videoboard" / "stagefright-last-config.json", Path.home() / "Videos" / "vidBox" / "Stagefright", _appdata_dir() / "videoboard" / "control-api.json")
         self.report = ComputerReport() if self.win32.is_win else None
-        self.programs = Programs(self.spark, self.config, self.win32.idle_seconds, pinelink_data_dir() / "programs", report=self.report)
         self.sender = BoardSender(self.spark, self.events.publish, lambda: self.library_backup and self.library_backup.wake.set())
+        self.models = self._init_models()
+        self.programs = Programs(self.spark, self.config, self.win32.idle_seconds, pinelink_data_dir() / "programs", report=self.report, models=self.models)
         try:
             write_extension(pinelink_data_dir() / "send-to-pine")
         except OSError as exc:
@@ -4365,6 +4373,9 @@ class PineLinkService:
             self.stand_in.opened = natural_sound
         self._next_font: dict[str, str] | None = None
         self._nabu_here = False
+        self._active_pc_checked_at = 0.0
+        self._notebook_ready = False
+        self._notebook_session_lock = threading.Lock()
         self.snapshots = Snapshots(
             config.get("screenshot") is True and self.win32.is_win, config.get("screenshot_then"),
             self._spoken, self._keep_screenshot, self._draw_on_screenshot,
@@ -4406,6 +4417,17 @@ class PineLinkService:
         self._speaking_to: str | None = None
 
         self._threads: list[threading.Thread] = []
+
+    def _init_models(self):
+        """3D assets live on Spark; OS and Blender clipboards belong to this PC."""
+        import importlib.util
+        path = self.script_dir / "blender_assets.py"
+        if not path.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("pinelink_blender_assets", str(path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.ModelBridge(self.spark, self.config, pinelink_data_dir() / "models", self._files_to_clipboard, self.sender.paths)
 
     def _init_library_backup(self):
         if not self.config.get("backup_dir"):
@@ -5128,6 +5150,8 @@ class PineLinkService:
             t.start()
             self._threads.append(t)
         self._start_library_backup()
+        if self.models:
+            threading.Thread(target=self.models.watch, args=(self._stop,), name="pinelink-model-clipboard", daemon=True).start()
         if os.name == "nt":
             threading.Thread(target=self.stagefright.run, args=(self._stop,), name="pinelink-stagefright", daemon=True).start()
         threading.Thread(target=self.programs.run, args=(self._stop,), name="pinelink-programs", daemon=True).start()
@@ -5168,6 +5192,50 @@ class PineLinkService:
         log.info("PineLink now talks to PineSpeak directly")
         return True
 
+    def notebook_session_status(self) -> dict[str, Any]:
+        """This computer's link, without claiming devices or revealing its sign-in."""
+        return {
+            "ok": True,
+            "linked": bool(self.spark.is_direct_pinespeak),
+            "ready": self._notebook_ready,
+            "active_pc": bool(self._nabu_here and time.monotonic() - self._active_pc_checked_at < 10.0),
+            "client_name": socket.gethostname(),
+            "client_instance": self.effective_client_instance,
+            "url": "/notebook",
+        }
+
+    def start_notebook_session(self, open_window: bool = False) -> tuple[int, dict[str, Any]]:
+        """An explicit click on this PC links PineNote and selects its pendant destination.
+
+        Passive installation updates and health checks never call this: they must
+        leave the computer the person is currently using selected.
+        """
+        with self._notebook_session_lock:
+            if not self.spark.is_direct_pinespeak and not self.pair_once():
+                return 503, {"ok": False, "linked": False,
+                             "detail": "Sign in to Pine Box on this computer, then choose Link this PC to PineNote again."}
+            status, answer = self.spark.get("/notebook/kinds", timeout=8.0)
+            if status in (401, 403) and self.pair_once():
+                status, answer = self.spark.get("/notebook/kinds", timeout=8.0)
+            if status != 200:
+                self._notebook_ready = False
+                return 503, {"ok": False, "linked": False,
+                             "detail": "PineNote could not be reached. Check Pine Box's connection and try again."}
+            status, answer = self.take_devices()
+            if status != 200 or not answer.get("claimed"):
+                return 503, {"ok": False, "linked": True,
+                             "detail": "PineNote is connected, but the pendant could not be linked to this computer. Try again."}
+            save_config_values({"standalone_live_link": True})
+            self.config["standalone_live_link"] = self.standalone_enabled = True
+            self._notebook_ready = self._nabu_here = True
+            self._active_pc_checked_at = time.monotonic()
+            self.last_claim_at = self.transferred_away_at = 0.0
+            result = {**self.notebook_session_status(), "pendant": answer.get("pendant"), "nabu": answer.get("nabu")}
+            self.events.publish("notebook.session", result)
+            if open_window:
+                self.events.publish("notebook.open", {"source": "this_pc"})
+            return 200, result
+
     def show_note_files(self, page_id: Any) -> tuple[int, dict[str, Any]]:
         """Open Explorer on a page's note and recording in the shared library.
 
@@ -5179,6 +5247,12 @@ class PineLinkService:
         if st != 200:
             return 502, {"detail": "Spark did not say where this page is kept"}
         shared = self.config.get("backup_dir") or info.get("folder")
+        relative = str(info.get("page_folder") or "").replace("\\", "/")
+        if shared and re.fullmatch(r"Pages/(?:note|capture|recording)_[A-Za-z0-9_-]{1,80}", relative):
+            page_folder = Path(shared).joinpath(*relative.split("/"))
+            if page_folder.resolve().is_relative_to(Path(shared).resolve()) and (page_folder / "page.md").is_file():
+                self._show_in_explorer(page_folder / "page.md")
+                return 200, {"path": str(page_folder / "page.md"), "folder": str(page_folder), "shared": True}
         found = self._library_file(shared, info.get("file")) or self._board_file(shared, info.get("board"))
         if found:
             self._show_in_explorer(found)
@@ -5359,6 +5433,7 @@ class PineLinkService:
                     continue
 
                 self._nabu_here = bool(res.get("active_pc"))
+                self._active_pc_checked_at = time.monotonic()
                 new_mode = str(res.get("nabu_mode") or "assistant")
                 first_poll = self._nabu_activity_seq is None
                 if new_mode != self.nabu_mode:
@@ -5495,10 +5570,11 @@ class PineLinkService:
             if not self.spark.configured or not self.native_overlay_active:
                 self._stop.wait(0.35)
                 continue
-            # Only intercept gestures when this PC is active (PineBox/LiveLink active or recent input)
-            idle = self.win32.idle_seconds()
-            pc_active = self.pinebox_connected or bool(self.lease_id) or (idle is None or idle < 180.0)
+            # The observer broadcasts its raw journal to every PC. Recent input or
+            # a running Pine Box alone does not make this computer the recipient.
+            pc_active = self._nabu_here and time.monotonic() - self._active_pc_checked_at < 10.0
             if not pc_active:
+                self._gesture_cursor = None  # never replay taps from before the handoff
                 self._stop.wait(0.5)
                 continue
             try:
@@ -5704,6 +5780,9 @@ class PineLinkService:
         if status == 200 and not answer.get("already_active"):
             # Pine Box Desktop sees by itself that it was chosen; without it, the loop below links up at once.
             self.last_claim_at = self.transferred_away_at = 0.0
+        if status == 200 and answer.get("claimed"):
+            self._nabu_here = True
+            self._active_pc_checked_at = time.monotonic()
         return status, answer
 
     def _standalone_live_link_loop(self) -> None:
@@ -6199,6 +6278,15 @@ def make_handler(service: PineLinkService):
                         and not (method == "GET" and path == "/notebook" and self.headers.get("Sec-Fetch-Dest") == "document"))):
                 self._send_raw(403, b'{"detail":"Only the notebook window may use this"}')
                 return
+            if path == "/notebook/api/local/session":
+                if method == "GET":
+                    status, answer = 200, service.notebook_session_status()
+                elif method == "POST":
+                    status, answer = service.start_notebook_session(self._read_json().get("open") is True)
+                else:
+                    status, answer = 405, {"detail": "Method not allowed"}
+                self._send_raw(status, json.dumps(answer).encode("utf-8"))
+                return
             if not service.spark.is_direct_pinespeak:
                 self._send_raw(503, b'{"detail":"PineLink is not connected directly to PineSpeak yet"}')
                 return
@@ -6209,6 +6297,26 @@ def make_handler(service: PineLinkService):
                 raw = raw.replace(b'name="notebook-api" content=""', b'name="notebook-api" content="/notebook/api"')
             else:
                 sub = path[len("/notebook/api"):]
+                if sub in ("/local/models", "/local/models/import", "/local/models/copy"):
+                    bridge = getattr(service, "models", None)
+                    if bridge is None:
+                        self._send_raw(503, b'{"detail":"Update PineLink on this computer to use Blender models"}')
+                        return
+                    try:
+                        if sub == "/local/models" and method == "GET":
+                            answer = bridge.status()
+                        elif method == "POST" and sub != "/local/models":
+                            asked = self._read_json()
+                            answer = (bridge.import_buffer(asked.get("page"), asked.get("buffer"), asked.get("prefer_token")) if sub.endswith("/import")
+                                      else bridge.copy(asked.get("file"), asked.get("target", "blender"), asked.get("destination"), asked.get("buffer")))
+                        else:
+                            self._send_raw(405, b'{"detail":"Method not allowed"}')
+                            return
+                        status = 200
+                    except (ValueError, OSError) as exc:
+                        status, answer = 422, {"detail": str(exc)}
+                    self._send_raw(status, json.dumps(answer).encode("utf-8"))
+                    return
                 if sub == "/local/folder" and method == "POST":
                     status, answer = service.show_note_files(self._read_json().get("id"))
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
@@ -6270,7 +6378,9 @@ def make_handler(service: PineLinkService):
                     status, answer = service.copy_board_files(asked.get("id"), asked.get("file"), asked.get("files"), asked.get("whole") is True, asked.get("text"))
                     self._send_raw(status, json.dumps(answer).encode("utf-8"))
                     return
-                if (method == "POST" and sub == "/notebook/board") or (method == "GET" and re.fullmatch(r"/notebook/(?:files|videos/file)/[0-9a-f]{32}", sub)):
+                if ((method == "POST" and sub in ("/notebook/board", "/notebook/pages/import"))
+                        or (method == "GET" and (re.fullmatch(r"/notebook/(?:files|videos/file)/[0-9a-f]{32}", sub)
+                            or re.fullmatch(r"/notebook/(?:(?:pages/[^/]+|books/[0-9a-f]{32})/bundle|folders/[^/]+/files/.+)", sub)))):
                     self._pass_through(method, sub + ("?" + query if query else ""))
                     return
                 if sub == "/local/open" and method == "POST":  # clicking the title of Clipboard History
@@ -6532,6 +6642,9 @@ def make_handler(service: PineLinkService):
                     "pinebox_connected": service.pinebox_connected,
                     "native_history_overlay": service.native_overlay_active,
                     "spark_configured": service.spark.configured,
+                    "notebook_linked": service.spark.is_direct_pinespeak,
+                    "notebook_ready": service._notebook_ready,
+                    "notebook_active_pc": service._nabu_here and time.monotonic() - service._active_pc_checked_at < 10.0,
                     "live_link_state": "delegated_to_pinebox" if service.pinebox_connected else service.lease_state,
                     "rtc_active": bool(service.rtc_lease_id) or bool(service.local_ble and service.local_ble.streaming),
                     "rtc_state": "streaming_local_ble" if (service.local_ble and service.local_ble.streaming) else service.rtc_state,

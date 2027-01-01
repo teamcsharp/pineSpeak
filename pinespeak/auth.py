@@ -30,6 +30,10 @@ class AuthMiddleware:
         if path in (PAIR_PATH,JOIN_PATH,*ASK_PATHS):
             # Checks its own credential: the Pine Box sign-in, not a PineSpeak token.
             return await self.app(scope,receive,send)
+        if scope["method"] == "GET" and path.startswith("/api/v1/pinespeak/notebook/static/models/"):
+            # Versioned viewer code is public, like notebook.html. User assets
+            # stay behind the scoped /notebook/files routes.
+            return await self.app(scope,receive,send)
         if path in ("/","/notebook","/notebook/icon.png","/notebook/report","/install","/install/mac.zip","/install/windows","/install/windows.zip","/install/mac.sha256","/install/version","/install/report","/healthz","/docs","/openapi.json","/docs/oauth2-redirect","/.well-known/pinespeak.json"):
             return await self.app(scope,receive,send)
         headers={k.decode().lower():v.decode() for k,v in scope["headers"]}

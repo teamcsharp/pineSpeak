@@ -97,6 +97,8 @@ def copy(db, page, to):
     made = {}
     for row in db.execute("SELECT * FROM prompt_files WHERE page=? ORDER BY rowid", (page,)).fetchall():
         made[row["id"]] = add(db, to, row["name"], row["blob"], row["size"], row["sha256"], row["folder"])
+    from . import models
+    models.copy_metadata(db, made)
     return made
 
 
@@ -110,10 +112,12 @@ def remove(db, rows):
     """Forget these files. Returns the stored ones that no other page uses, to delete once this is committed."""
     now, unused = time.time(), []
     for row in rows:
+        from . import models
+        models.remove_metadata(db, row["id"])
         db.execute("DELETE FROM prompt_files WHERE id=?", (row["id"],))
         db.execute("DELETE FROM file_looks WHERE file=?", (row["id"],))
         db.execute("INSERT INTO prompt_erased(id,file,erased_at) VALUES(?,NULL,?)", ("file:" + row["id"], now))
-        db.execute("UPDATE prompts SET updated_at=? WHERE id=?", (now, row["page"]))
+        db.execute("UPDATE prompts SET updated_at=?,thumbnail=CASE WHEN thumbnail=? THEN NULL ELSE thumbnail END WHERE id=?", (now, row["id"], row["page"]))
         if not db.execute("SELECT 1 FROM prompt_files WHERE blob=?", (row["blob"],)).fetchone():
             unused.append(row["blob"])
     return unused

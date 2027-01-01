@@ -4,6 +4,103 @@ All private endpoints require `Authorization: Bearer TOKEN`. New credentials def
 
 The authoritative schemas and parameter constraints are generated at `/openapi.json`. The common prefix below is `/api/v1/pinespeak`.
 
+Notebook workspace endpoints:
+
+- `GET /notebook/pages/{id}/edit-info` (read) returns `last_edited_at`,
+  `last_active_at`, `by`, `version`, `history_count`, and ordered `sections`.
+  Each section includes its `index`, `html`, `text`, `last_edited_at`, `by` and
+  `version`; repeated identical paragraphs remain separate occurrences.
+- `POST /notebook/pages/{id}/activity` (write) records explicit foreground use
+  with a server timestamp, throttled to 30 seconds. It returns `id`,
+  `last_active_at` and `changed`. Reading a page or its history does not mark it
+  active. Page search accepts `edited:"2027-01-01"`, `active:"last 24 hours"`
+  and `order=edited|active`.
+- `POST /notebook/pages/{id}/to-notebook` (write) accepts `name` and optional
+  `selection: {html, text}`. A selection is copied into a new page while keeping
+  the source; omitting it adds the clicked page/subtree to the named new notebook
+  while preserving existing memberships. Returns `book` and `page`.
+- MCP `pinespeak_page_edit_info(page_id)` reads the same edit metadata without
+  recording activity. `pinespeak_search_notebook` accepts the date queries and
+  `order=newest|oldest|edited|active`.
+- `GET /notebook/pages` and `/notebook/days` accept optional `workspace=requests|notebooks`.
+  Notebook membership determines the workspace. `book`, `view=ideas`, and `q` combine;
+  notebook ideas include pages containing an inline dictated idea. Inline speech is
+  excluded from both workspace lists, even when searching. Omitting `workspace`
+  retains the legacy archive behavior. Page responses include active `notebooks` IDs.
+- `POST /notebook/books` and `/notebook/books/{id}` (write) accept `parent`, a
+  notebook ID or null for the top level. Cycles and missing parents are rejected.
+  Notebook list entries include `parent`. Removing a notebook retains its pages
+  and reparents its direct child notebooks to the removed notebook's parent.
+- `POST /notebook/pages` accepts optional `book` and `parent`. Creation and membership
+  are atomic; a missing or deleted notebook returns 404. A subpage inherits its
+  parent's notebook membership. A notebook page may start empty.
+- `POST /notebook/pages/{id}` accepts `thumbnail`, an attached image file ID or null.
+  Page responses include this choice. An image from another page is rejected.
+- `GET /notebook/pages/{id}/below?ids=true` returns the root and active subpage IDs
+  for whole-tree actions. It returns at most 2,000 IDs and a `more` overflow flag;
+  clients must not submit a partial tree as a complete copy. Omitting `ids` keeps
+  the existing subpage-detail response. `depths` maps IDs to their depth below the
+  root; `max_depth` and `levels` let drag clients validate available nesting depth.
+- `POST /notebook/arrange` accepts `book` to move or copy pages into that notebook
+  (null removes notebook membership). Moving a parent also moves its subpages;
+  copying a tree requires its complete ID list. A target parent supplies membership.
+  With an explicit notebook, `anchor` and `side=earlier|later` place pages before or
+  after a sibling; `parent` makes them subpages. Notebook placement without `day`
+  retains the original dates. `GET /notebook/pages?book=…&order=notebook` returns
+  the saved notebook order, independent of the chronological request lists.
+- `GET /notebook/books/{id}/bundle` (read) downloads a complete notebook ZIP,
+  including child notebooks, page/subpage folders, relative Markdown indexes,
+  thumbnails, media and model assets. The stable single-page export remains available.
+- `POST /notebook/focus` (write) accepts `{ "window": "unique-window-id", "page": "note:...", "sequence": 1, "claim": true }`.
+  A visible, focused notebook window renews every two seconds; the lease lasts eight
+  seconds. Send `page: null` on blur, minimize, mode change or close. Each new foreground
+  window retires the previous lease. Give each window load a unique ID, increment
+  `sequence` on every update, and send `claim: false` for passive heartbeats; only
+  explicit focus or user interaction claims the destination from another window.
+  Stale updates return `superseded: true`. Send updates sequentially so a heartbeat
+  cannot overtake its initial claim. Historical intervals pin delayed transcripts to
+  the page open at recording start. A server restart expires current leases but keeps
+  their history and delivery receipts. Original transcripts remain in the library;
+  append, inline association and the duplicate-delivery receipt share one transaction.
+
+3D assets and portable page folders:
+
+- `POST /notebook/board?name=&page=&folder=&asset=true` streams an original file;
+  `asset=true` preserves texture bytes and places it under `assets/`. The response
+  includes `uploaded_file` with its ID, page, name, folder, kind, size and SHA-256.
+- `POST /notebook/models/register` (write) accepts `file`, optional separate GLB
+  `preview`, `resources` (up to 512 attachment IDs), and `source=file|blender`.
+  Every resource must belong to the primary file's page, with unique relative paths.
+- `GET /notebook/pages/{id}/models` and `GET /notebook/files/{id}/model` (read)
+  describe originals, previews, resources and the saved view.
+- `POST /notebook/files/{id}/model/view` (write) stores `position`, `target`, `up`,
+  `rotation` (radians), `fov` and `zoom`; JSON null resets it. Vectors must be finite,
+  the camera cannot equal its target, and up cannot be zero.
+- `GET /notebook/pages/{id}/folder`, `/notebook/folders/shared` and
+  `/notebook/folders/{id}/files/{relative}` (read) expose the tracked page-folder
+  manifest and files. The shared manifest supports PineLink's existing backup.
+  Clients opt into the portable `history.json` sidecar with
+  `/notebook/folders/shared?history=true`; the default stays compatible with
+  older backup clients. Page and notebook ZIPs include the full edit history.
+- `GET /notebook/pages/{id}/bundle` (read) streams a ZIP with Markdown, metadata,
+  media and assets. `POST /notebook/pages/import?book=` (write) streams a PineNote
+  ZIP and restores it as a new page; optional `book` selects a destination notebook.
+  Imports check paths, sizes and attachment hashes; maximum expanded size is 8 GiB
+  and maximum file count is 2,000. Mutations may return `folder_pending: true` when
+  the database save succeeded but the filesystem mirror needs a background retry.
+- `GET /notebook/static/models/{path}` serves public, vendored viewer code only.
+  Attachment bytes, page manifests and exports always require read permission.
+- PineLink's local `/notebook/api/local/models` status and POST `/import`, `/copy`
+  use its existing local bearer token and origin protection. Copy targets are
+  `blender`, `files`, `folder` (absolute `destination`) or `pineshare`. Optional
+  `buffer` is an absolute `copybuffer.blend` path on that PC. These are local
+  operations; the server never accesses a PC clipboard directly.
+- MCP `pinenote_list_models(page_id)`, `pinenote_import_blender_clipboard(page_id,
+  buffer?)` and `pinenote_copy_model(file_id, target, destination?, buffer?)` expose
+  discovery and native actions. Native actions enqueue a `pinenote-models` command
+  on the active PC; poll `pinespeak_list_command_runs` for completion. No automatic
+  paste keystrokes are sent.
+
 | Method | Path | Permission | Behavior |
 |---|---|---|---|
 | GET | /health, /services | read | Provider health, scheduler ownership, queue counts and cached device state |

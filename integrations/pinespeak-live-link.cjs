@@ -112,6 +112,24 @@ function installerProblem(error) {
   const text=String(error?.stderr||'').split(/\r?\n\s*(?:At |\+ )/)[0].replace(/\s+/g,' ').trim();
   return text.replace(/^.*?\.ps1\s*:\s*/i,'').slice(0,240)||(/timed out/.test(error?.message||'')?'The installation took longer than 10 minutes.':'The PineLink installer did not finish.');
 }
+async function finishPineLinkInstall(status,service,request) {
+  let notebook=null,notebookError='';
+  if(status.running){
+    try{notebook=await request('POST','/notebook/api/local/session',{open:true},45000);
+      if(!notebook?.ok||!notebook.linked||!notebook.ready||!notebook.active_pc)throw Error(notebook?.detail||'This PC has not confirmed its PineNote session.');}
+    catch(error){notebookError=error.message||'PineNote could not connect';}
+  }
+  const linked=!notebookError&&notebook?.linked===true;
+  return {
+    ...status,ok:status.running,notebook_linked:linked,
+    notebook_active:linked&&notebook?.active_pc===true,notebook_error:notebookError||undefined,
+    message:(linked
+      ?'PineLink is installed and this PC is linked to PineNote. Use the tray icon or pendant button to open it.'
+      :status.running
+        ?'PineLink is installed. PineNote could not connect yet: '+(notebookError||'use Link this PC to PineNote from the tray to retry')
+        :'PineLink installer ran, but service did not respond yet.')+service
+  };
+}
 function child(command,args,input,timeout=5000,signal) {
   return new Promise((resolve,reject)=>{
     if(signal?.aborted)return reject(Error('Native request cancelled.'));
@@ -1289,7 +1307,8 @@ function createWidget(options){
     windowShown=true;queueWarm(400);
     try{win.setIgnoreMouseEvents?.(false);}catch{}
     try{win.setOpacity?.(1);}catch{}
-    try{win.setAlwaysOnTop(true,'pop-up-menu');}catch{try{win.setAlwaysOnTop(true,'floating');}catch{}}
+    // Float over normal app windows, while newer capture/annotation tools can cover us.
+    try{win.setAlwaysOnTop(true,'floating');}catch{}
     win.showInactive();
     try{win.moveTop?.();}catch{}
   }
@@ -1717,9 +1736,15 @@ function createWidget(options){
 // PineLink runs from its own folder, so Pine Box carries new versions to it.
 // Paths are relative to Pine Box's desktop folder; the installed copy is flat.
 const PINELINK_FILES=Object.freeze(['pinelink/pinelink_service.py','pinelink/pinelink_cli.py','pinelink/pinelink.cmd','pinelink/local_ble.py',
-  'pinelink/library_backup.py','pinelink/profiler.html','pinelink/PineLinkTray.cs','pinelink/install-pinelink.ps1','pinelink/pinespeak-window.cjs','pinelink/pinespeak-window-preload.cjs','pinelink/pinespeak-widget-preload.cjs','pinelink/pinespeak-widget.html','pinelink/pinespeak-voice.html','pinelink/pinespeak-menu.html',
+  'pinelink/library_backup.py','pinelink/blender_assets.py','pinelink/profiler.html','pinelink/PineLinkTray.cs','pinelink/install-pinelink.ps1','pinelink/pinespeak-window.cjs','pinelink/pinespeak-window-preload.cjs','pinelink/pinespeak-clipboard.cjs','pinelink/pinespeak-widget-preload.cjs','pinelink/pinespeak-widget.html','pinelink/pinespeak-voice.html','pinelink/pinespeak-menu.html',
   'pinespeak-local-asr.py','pinespeak-live-input.cs']);
-const PINELINK_NEEDED=Object.freeze(['pinelink/pinelink_service.py','pinelink/install-pinelink.ps1','pinespeak-local-asr.py','pinespeak-live-input.cs']);
+const PINELINK_NEEDED=Object.freeze(['pinelink/pinelink_service.py','pinelink/pinelink_cli.py','pinelink/PineLinkTray.cs',
+  'pinelink/install-pinelink.ps1','pinelink/pinespeak-window.cjs','pinelink/pinespeak-window-preload.cjs','pinelink/pinespeak-clipboard.cjs',
+  'pinelink/pinespeak-widget-preload.cjs','pinelink/pinespeak-widget.html','pinespeak-local-asr.py','pinespeak-live-input.cs']);
+// The previous install carries its own installer. A working older bundle must
+// remain recoverable even when this update introduces new required files.
+const PINELINK_RESTORE_NEEDED=Object.freeze(['pinelink/pinelink_service.py','pinelink/pinelink_cli.py',
+  'pinelink/install-pinelink.ps1','pinespeak-local-asr.py','pinespeak-live-input.cs']);
 class PineLinkUpdater{
   // sources: where Spark's newest parts are: a folder, or a function that brings them. Never this program's own
   // folder: it may be older than what is installed. runInstaller(ps1) replaces the copy and
@@ -1773,7 +1798,7 @@ class PineLinkUpdater{
       const failures=state.version===version?Number(state.failures)||0:0;
       if(failures>=2)return 'rejected';
       if(this.closed||await this.isBusy())return 'waiting';
-      const restore=PINELINK_NEEDED.every(name=>current.has(name))?await this.stage('previous',current):null;
+      const restore=PINELINK_RESTORE_NEEDED.every(name=>current.get(name)?.length)?await this.stage('previous',current):null;
       const installer=await this.stage('next',next);
       if(this.closed||await this.isBusy())return 'waiting';
       let ok=false;
@@ -2076,6 +2101,7 @@ function install(options){
     const parakeetFound=findHandyParakeet();
     const health=await probePineLinkHttp(url.replace(/\/+$/,'')+'/health',900);
     const running=Boolean(health&&health.ok===true&&health.service==='pineLink');
+    const notebook=running?await probePineLinkHttp(url.replace(/\/+$/,'')+'/notebook/api/local/session',900):null;
     return {
       supported:process.platform==='win32',
       installed,
@@ -2086,6 +2112,8 @@ function install(options){
       provider:running&&health.provider?String(health.provider):null,
       parakeet_found:parakeetFound,
       pinebox_connected:running&&health.pinebox_connected===true,
+      notebook_linked:running&&notebook?.linked===true,
+      notebook_active:running&&notebook?.active_pc===true,
       url
     };
   }
@@ -2116,15 +2144,7 @@ function install(options){
         try{await localAsr.checkNow();}catch{}
       }
       const st=await getPineLinkStatus();
-      return {
-        ok:st.running,
-        ...st,
-        message:(st.ready
-          ?('PineLink service installed & running ('+(st.model||'local Parakeet')+').')
-          :st.running
-            ?(st.parakeet_found?'PineLink service installed; warming local Parakeet V3\u2026':'PineLink service installed (using Spark fallback; Handy Parakeet V3 not found).')
-            :'PineLink installer ran, but service did not respond yet.')+service
-      };
+      return await finishPineLinkInstall(st,service,pineLinkRequest);
     }finally{pineLinkInstallBusy=false;}
   }
   const handlers={
@@ -2210,4 +2230,4 @@ function install(options){
   }
   return controller;
 }
-module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,setOwnProjects,projectsIn,entryProjects,install,installerProblem,serviceNote,iconNote,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};
+module.exports={PineLinkUpdater,PINELINK_FILES,PROJECTS,setOwnProjects,projectsIn,entryProjects,install,installerProblem,serviceNote,iconNote,finishPineLinkInstall,listenToPineLink,NABU_STEPS,LiveLink,makeNative,plainText,formatDialogue,createWidget,silenceValue,focusFailure,diagnosticWriter,desktopIdentity};

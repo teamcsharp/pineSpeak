@@ -458,17 +458,17 @@
       const canInstall = !!(bridge && typeof bridge.pinespeakPineLinkInstall === 'function');
       liveUi.installPineLink.hidden = !canInstall;
       liveUi.installPineLink.disabled = !canInstall || pineLinkInstallBusy;
-      const ready = !!(pineLinkStatus && pineLinkStatus.running && pineLinkStatus.ready);
+      const ready = !!(pineLinkStatus && pineLinkStatus.running && pineLinkStatus.notebook_linked);
       const running = !!(pineLinkStatus && pineLinkStatus.running);
       liveUi.installPineLink.dataset.state = pineLinkInstallBusy ? 'installing' : ready ? 'ready' : running ? 'loading' : 'idle';
       liveUi.installPineLink.innerHTML = INSTALL_ICON;
       liveUi.installPineLink.title = pineLinkInstallBusy
-        ? 'Installing PineLink service & initializing local Parakeet V3\u2026'
+        ? 'Installing PineLink and linking this PC to PineNote\u2026'
         : ready
-          ? ('PineLink service active (' + (pineLinkStatus.model || 'local Parakeet V3') + '). Click to reinstall or update.')
+          ? 'This PC is linked to PineNote. Click to update PineLink and open PineNote.'
           : running
-            ? 'PineLink service running (initializing local Parakeet V3\u2026). Click to reinstall.'
-            : 'Install PineLink Windows service on this computer and initialize local Parakeet V3 transcription';
+            ? 'PineLink is running. Click to update it and link this PC to PineNote.'
+            : 'Install PineLink and its tray icon, link this PC, and open PineNote';
       liveUi.installPineLink.setAttribute('aria-label', liveUi.installPineLink.title);
     }
     liveUi.quick.disabled = nativeBusy || liveLinkEnabled() || !bridge || typeof bridge.pinespeakQuickCapture !== 'function' || !!(nativeStatus && nativeStatus.quick_supported === false);
@@ -522,12 +522,12 @@
       renderNativeState(); return;
     }
     pineLinkInstallBusy = true;
-    nativeMessage = 'Installing PineLink service & initializing local Parakeet V3\u2026';
+    nativeMessage = 'Installing PineLink and linking this PC to PineNote\u2026';
     renderNativeState();
     try {
       const res = await bridge.pinespeakPineLinkInstall();
       if (res && typeof res === 'object') pineLinkStatus = res;
-      nativeMessage = (res && res.message) || (res && res.ready ? 'PineLink installed and Parakeet V3 is ready.' : 'PineLink service installed.');
+      nativeMessage = (res && res.message) || (res && res.notebook_linked ? 'PineLink installed. This PC is linked to PineNote.' : 'PineLink installed. Use its tray icon to link this PC to PineNote.');
     } catch (error) {
       nativeMessage = 'PineLink install failed: ' + readableError(error);
     } finally {
@@ -843,7 +843,7 @@
     liveUi.installPineLink = button('', installPineLinkService, 'pinespeak-pinelink-install');
     liveUi.installPineLink.innerHTML = INSTALL_ICON;
     liveUi.installPineLink.setAttribute('role', 'menuitem');
-    liveUi.installPineLink.title = 'Install PineLink Windows service on this computer and initialize local Parakeet V3 transcription';
+    liveUi.installPineLink.title = 'Install PineLink and its tray icon, link this PC, and open PineNote';
     liveUi.installPineLink.setAttribute('aria-label', liveUi.installPineLink.title);
     liveRow.append(liveUi.toggle, liveUi.installPineLink);
     const latestRow = node('div', 'pinespeak-latest-row');

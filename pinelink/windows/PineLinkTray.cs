@@ -312,9 +312,9 @@ namespace PineLinkTrayApp
             return Request("GET", path, null, timeoutMs);
         }
 
-        public static Dictionary<string, object> Post(string path, object body = null, int timeoutMs = 5000)
+        public static Dictionary<string, object> Post(string path, object body = null, int timeoutMs = 5000, bool includeFailure = false)
         {
-            return Request("POST", path, body ?? new Dictionary<string, object>(), timeoutMs);
+            return Request("POST", path, body ?? new Dictionary<string, object>(), timeoutMs, includeFailure);
         }
 
         public static Dictionary<string, object> ParseJson(string raw)
@@ -324,7 +324,7 @@ namespace PineLinkTrayApp
             catch { return null; }
         }
 
-        private static Dictionary<string, object> Request(string method, string path, object body, int timeoutMs)
+        private static Dictionary<string, object> Request(string method, string path, object body, int timeoutMs, bool includeFailure = false)
         {
             try
             {
@@ -350,6 +350,12 @@ namespace PineLinkTrayApp
                         : Json.Deserialize<Dictionary<string, object>>(raw);
                 }
             }
+            catch (WebException exc)
+            {
+                if (includeFailure && exc.Response != null)
+                    try { using (var resp = exc.Response) using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) return ParseJson(sr.ReadToEnd()); } catch { }
+                return null;
+            }
             catch
             {
                 return null;
@@ -374,18 +380,40 @@ namespace PineLinkTrayApp
             try { return Convert.ToDouble(d[key]); } catch { return fallback; }
         }
 
+        public static List<object> Items(Dictionary<string, object> d, string key)
+        {
+            var result = new List<object>();
+            if (d == null || !d.ContainsKey(key)) return result;
+            // Deserialize<Dictionary<string, object>> yields ArrayList for nested
+            // JSON arrays. Also accept arrays used by callers and test fixtures.
+            var values = d[key] as System.Collections.IList;
+            if (values != null) foreach (var value in values) result.Add(value);
+            return result;
+        }
+
+        public static bool TryCopyHistoryText(Dictionary<string, object> item)
+        {
+            string text = Str(item, "text");
+            if (!Bool(item, "transcript_ready") || string.IsNullOrWhiteSpace(text)) return false;
+            try
+            {
+                // Run on the tray's STA UI thread. Use the complete cached text,
+                // not its preview, and never overwrite it with a late API reply.
+                var data = new DataObject();
+                data.SetText(text, TextDataFormat.UnicodeText);
+                Clipboard.SetDataObject(data, true, 10, 20);
+                return true;
+            }
+            catch { return false; }
+        }
+
         public static List<string> StrList(Dictionary<string, object> d, string key)
         {
             var outList = new List<string>();
-            if (d == null || !d.ContainsKey(key) || d[key] == null) return outList;
-            var arr = d[key] as object[];
-            if (arr != null)
+            foreach (var o in Items(d, key))
             {
-                foreach (var o in arr)
-                {
-                    string s = Convert.ToString(o);
-                    if (!string.IsNullOrWhiteSpace(s)) outList.Add(s.Trim());
-                }
+                string s = Convert.ToString(o);
+                if (!string.IsNullOrWhiteSpace(s)) outList.Add(s.Trim());
             }
             return outList;
         }
@@ -898,6 +926,7 @@ namespace PineLinkTrayApp
         private string _activeTag = "";
         private int _totalCount;
         private bool _cacheLoaded;
+        private int _refreshGeneration;
         private bool _rtcActive;
         private bool _wifiUp;
         private string _wifiSsid = "";
@@ -1023,7 +1052,7 @@ namespace PineLinkTrayApp
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = Color.FromArgb(154, 204, 178),
                 Font = new Font("Segoe UI", 8.3f),
-                Text = "Click any card to insert immediately · Esc or \u2715 to close"
+                Text = "Click a card to copy · Esc or \u2715 to close"
             };
             _statusLabel.MouseDown += DragWindowMouseDown;
 
@@ -1364,6 +1393,7 @@ namespace PineLinkTrayApp
         public void RefreshFromApiAsync(bool silent)
         {
             string q = (_searchBox.Text ?? "").Trim();
+            int generation = ++_refreshGeneration;
             if (!silent && !_cacheLoaded)
             {
                 _statusLabel.Text = "Loading latest transcripts...";
@@ -1378,14 +1408,10 @@ namespace PineLinkTrayApp
                 {
                     if (res.ContainsKey("total") && res["total"] != null)
                         try { total = Convert.ToInt32(res["total"]); } catch { }
-                    var raw = res["items"] as object[];
-                    if (raw != null)
+                    foreach (var obj in PineApi.Items(res, "items"))
                     {
-                        foreach (var obj in raw)
-                        {
-                            var d = obj as Dictionary<string, object>;
-                            if (d != null) list.Add(d);
-                        }
+                        var d = obj as Dictionary<string, object>;
+                        if (d != null) list.Add(d);
                     }
                 }
                 var tags = PineApi.StrList(tagsRes, "tags");
@@ -1395,6 +1421,7 @@ namespace PineLinkTrayApp
                     {
                         BeginInvoke((Action)(() =>
                         {
+                            if (generation != _refreshGeneration || q != (_searchBox.Text ?? "").Trim()) return;
                             if (tagsRes != null)
                             {
                                 _savedTags = tags;
@@ -1459,12 +1486,17 @@ namespace PineLinkTrayApp
 
         private void RenderItems(List<Dictionary<string, object>> list, int total, bool ok)
         {
+            if (!ok && _cacheLoaded)
+            {
+                _statusLabel.Text = "Offline - showing saved captures; Sync to retry.";
+                return;
+            }
             _cachedItems = list;
             _totalCount = total;
             _cacheLoaded = ok;
 
             _listPanel.SuspendLayout();
-            _listPanel.Controls.Clear();
+            while (_listPanel.Controls.Count > 0) _listPanel.Controls[0].Dispose();
             if (!ok)
             {
                 _statusLabel.Text = "PineLink service unreachable — start PineLink from tray menu.";
@@ -1472,6 +1504,22 @@ namespace PineLinkTrayApp
                 return;
             }
             UpdateStatusLine();
+
+            if (list.Count == 0)
+            {
+                _listPanel.Controls.Add(new Label
+                {
+                    Name = "historyEmpty",
+                    Text = string.IsNullOrWhiteSpace(_searchBox.Text)
+                        ? "No saved captures yet. Record a clip or use Live Link to start."
+                        : "No captures match this filter. Clear the search to see recent captures.",
+                    AutoSize = false,
+                    Width = Math.Max(300, _listPanel.ClientSize.Width - 22),
+                    Height = 58,
+                    Padding = new Padding(9),
+                    ForeColor = Color.FromArgb(154, 204, 178)
+                });
+            }
 
             int cardWidth = Math.Max(300, _listPanel.ClientSize.Width - 22);
             foreach (var item in list)
@@ -1488,6 +1536,8 @@ namespace PineLinkTrayApp
 
                 var card = new Panel
                 {
+                    Name = "historyCard",
+                    Tag = id,
                     Width = cardWidth,
                     BackColor = Color.FromArgb(18, 36, 28),
                     Margin = new Padding(0, 0, 0, 7),
@@ -1511,6 +1561,7 @@ namespace PineLinkTrayApp
                 btnDelete.Click += (s, e) => DeleteEntry(id);
 
                 var btnCopy = MakeIconBtn("\u2398", Color.FromArgb(24, 52, 39), Color.FromArgb(206, 240, 222), Color.FromArgb(56, 102, 80));
+                btnCopy.AccessibleName = "Copy complete transcript";
                 btnCopy.Location = new Point(btnDelete.Left - btnSize - 4, btnY);
                 btnCopy.Enabled = ready;
                 btnCopy.Click += (s, e) => CopyEntry(id);
@@ -1533,6 +1584,7 @@ namespace PineLinkTrayApp
 
                 var lblTitle = new Label
                 {
+                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                     Text = title,
                     ForeColor = Color.FromArgb(236, 250, 242),
                     Font = new Font("Segoe UI", 9.0f, FontStyle.Bold),
@@ -1557,6 +1609,7 @@ namespace PineLinkTrayApp
 
                 var lblBody = new Label
                 {
+                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                     Text = preview,
                     ForeColor = ready ? Color.FromArgb(204, 230, 216) : Color.FromArgb(228, 202, 128),
                     Font = bodyFont,
@@ -1572,18 +1625,21 @@ namespace PineLinkTrayApp
                 int footY = lblBody.Bottom + 5;
                 var lblInsert = new Label
                 {
-                    Text = ready ? "\u21B5 Insert into text field" : "\u23F3 Waiting for transcription",
+                    Name = "historyInsert",
+                    AccessibleName = "Insert into active text field",
+                    Text = ready ? "\u21B5 Insert" : "\u23F3 Waiting for transcription",
                     ForeColor = ready ? Color.FromArgb(132, 224, 178) : Color.FromArgb(172, 186, 176),
                     Font = new Font("Segoe UI", 8.1f, FontStyle.Bold),
                     AutoSize = false,
-                    Location = new Point(10, footY),
-                    Size = new Size(155, 18),
+                    Location = new Point(ready ? 82 : 10, footY),
+                    Size = new Size(ready ? 78 : 155, 18),
                     BackColor = Color.Transparent,
                     Cursor = ready ? Cursors.Hand : Cursors.Default
                 };
 
                 var lblMeta = new Label
                 {
+                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                     Text = metaRight,
                     ForeColor = Color.FromArgb(132, 174, 152),
                     Font = new Font("Segoe UI", 7.8f),
@@ -1606,14 +1662,28 @@ namespace PineLinkTrayApp
                 if (ready)
                 {
                     string capturedId = id;
-                    EventHandler clickInsert = (s, e) => InsertEntry(capturedId);
+                    EventHandler clickCopy = (s, e) => CopyEntry(capturedId);
+                    var lblCopy = new Label
+                    {
+                        Name = "historyCopy",
+                        AccessibleName = "Copy complete transcript",
+                        Text = "\u2398 Copy",
+                        ForeColor = Color.FromArgb(132, 224, 178),
+                        Font = new Font("Segoe UI", 8.1f, FontStyle.Bold),
+                        Location = new Point(10, footY),
+                        Size = new Size(66, 18),
+                        BackColor = Color.Transparent,
+                        Cursor = Cursors.Hand
+                    };
+                    lblCopy.Click += clickCopy;
+                    card.Controls.Add(lblCopy);
                     EventHandler enterHover = (s, e) => { card.BackColor = cardBgHover; };
                     EventHandler leaveHover = (s, e) => { card.BackColor = cardBgNormal; };
-                    card.Click += clickInsert;
-                    lblTitle.Click += clickInsert;
-                    lblBody.Click += clickInsert;
-                    lblInsert.Click += clickInsert;
-                    lblMeta.Click += clickInsert;
+                    card.Click += clickCopy;
+                    lblTitle.Click += clickCopy;
+                    lblBody.Click += clickCopy;
+                    lblInsert.Click += (s, e) => InsertEntry(capturedId);
+                    lblMeta.Click += clickCopy;
                     card.MouseEnter += enterHover;
                     lblBody.MouseEnter += enterHover;
                     lblInsert.MouseEnter += enterHover;
@@ -1630,6 +1700,7 @@ namespace PineLinkTrayApp
             var b = new Button
             {
                 Text = glyph,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 Size = new Size(24, 24),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = bg,
@@ -1646,20 +1717,10 @@ namespace PineLinkTrayApp
 
         private void CopyEntry(string id)
         {
-            _statusLabel.Text = "Copying formatted transcript...";
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                var res = PineApi.Post("/history/" + Uri.EscapeDataString(id) + "/copy", null, 5000);
-                bool ok = PineApi.Bool(res, "ok");
-                if (!IsDisposed)
-                {
-                    BeginInvoke((Action)(() =>
-                    {
-                        _statusLabel.Text = ok ? "Copied transcript to clipboard." : "Could not copy transcript.";
-                        if (ok && _onNotify != null) _onNotify("Copied transcript to clipboard.");
-                    }));
-                }
-            });
+            Dictionary<string, object> item = _cachedItems.Find(entry => PineApi.Str(entry, "id") == id);
+            bool ok = PineApi.TryCopyHistoryText(item);
+            _statusLabel.Text = ok ? "Copied complete transcript to clipboard." : "Could not copy. Try again when the clipboard is available.";
+            if (ok && _onNotify != null) _onNotify("Copied complete transcript to clipboard.");
         }
 
         private void DeleteEntry(string id)
@@ -1904,18 +1965,14 @@ namespace PineLinkTrayApp
                 var nets = new List<string>();
                 if (res != null && res.ContainsKey("networks"))
                 {
-                    var arr = res["networks"] as object[];
-                    if (arr != null)
+                    foreach (var o in PineApi.Items(res, "networks"))
                     {
-                        foreach (var o in arr)
-                        {
-                            var d = o as Dictionary<string, object>;
-                            if (d == null) continue;
-                            string ssid = PineApi.Str(d, "ssid");
-                            if (string.IsNullOrEmpty(ssid)) continue;
-                            if (!PineApi.Bool(d, "joinable")) continue;
-                            if (!nets.Contains(ssid)) nets.Add(ssid);
-                        }
+                        var d = o as Dictionary<string, object>;
+                        if (d == null) continue;
+                        string ssid = PineApi.Str(d, "ssid");
+                        if (string.IsNullOrEmpty(ssid)) continue;
+                        if (!PineApi.Bool(d, "joinable")) continue;
+                        if (!nets.Contains(ssid)) nets.Add(ssid);
                     }
                 }
                 if (!IsDisposed)
@@ -1997,6 +2054,58 @@ namespace PineLinkTrayApp
         }
     }
 
+    // Per-user tray choices survive service updates and do not share the service's config file.
+    internal sealed class PineLinkTrayPreferences
+    {
+        private readonly string _path;
+        private Dictionary<string, object> _values = new Dictionary<string, object>();
+        internal string LeftClick { get; private set; }
+
+        internal PineLinkTrayPreferences(string path)
+        {
+            _path = path;
+            LeftClick = "notebook";
+            try
+            {
+                if (!File.Exists(path)) return;
+                var values = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+                if (values == null) return;
+                _values = values;
+                object action;
+                if (values.TryGetValue("left_click", out action) && (action as string == "history" || action as string == "notebook"))
+                    LeftClick = (string)action;
+            }
+            catch { } // An absent or unreadable old preference uses the new PineNote default.
+        }
+
+        internal void SetLeftClick(string action)
+        {
+            if (action != "notebook" && action != "history") throw new ArgumentException("Unknown tray action", "action");
+            var values = new Dictionary<string, object>(_values);
+            values["left_click"] = action;
+            Directory.CreateDirectory(Path.GetDirectoryName(_path));
+            string temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(values), new UTF8Encoding(false));
+                if (File.Exists(_path)) File.Replace(temporary, _path, null);
+                else File.Move(temporary, _path);
+                _values = values;
+                LeftClick = action;
+            }
+            finally
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
+        }
+
+        internal void OpenLeftClick(Action notebook, Action history)
+        {
+            if (LeftClick == "history") history();
+            else notebook();
+        }
+    }
+
     internal class PineLinkTrayContext : ApplicationContext
     {
         private readonly NotifyIcon _tray;
@@ -2007,6 +2116,10 @@ namespace PineLinkTrayApp
         private readonly ToolStripMenuItem _walkupItem;
         private readonly ToolStripMenuItem _liveLinkItem;
         private readonly ToolStripMenuItem _historyMenu;
+        private readonly ToolStripMenuItem _notebookLinkItem;
+        private readonly ToolStripMenuItem _clickNotebookItem;
+        private readonly ToolStripMenuItem _clickHistoryItem;
+        private readonly PineLinkTrayPreferences _preferences;
         private readonly ToolStripMenuItem _syncItem;
         private readonly ToolStripMenuItem _reinitItem;
         private readonly ToolStripMenuItem _startItem;
@@ -2037,6 +2150,7 @@ namespace PineLinkTrayApp
 
         public PineLinkTrayContext()
         {
+            _preferences = new PineLinkTrayPreferences(Path.Combine(DataDir(), "tray-settings.json"));
             _iconReady = PineTreeIconFactory.Create(
                 Color.FromArgb(124, 242, 174),
                 Color.FromArgb(40, 174, 108),
@@ -2060,8 +2174,8 @@ namespace PineLinkTrayApp
             _walkupItem = new ToolStripMenuItem("Walk-Up Auto-Dictation: OFF", null, (s, e) => ToggleAutoWalkup());
             _liveLinkItem = new ToolStripMenuItem("Live Link: Checking...", null, (s, e) => ToggleLiveLink());
 
-            _historyMenu = new ToolStripMenuItem("Transcript History");
-            _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Open History Overlay...", null, (s, e) => OpenHistoryWindow()));
+            _historyMenu = new ToolStripMenuItem("Clipboard history");
+            _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Open clipboard history...", null, (s, e) => OpenHistoryWindow()));
             _historyMenu.DropDownItems.Add(new ToolStripSeparator());
             _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Loading recent transcripts...") { Enabled = false });
             _historyMenu.DropDownOpening += (s, e) => RefreshHistorySubmenuAsync();
@@ -2072,7 +2186,16 @@ namespace PineLinkTrayApp
                 ToolTipText = "Stops the music, gives up a stuck transcription and connects the pendant again. Recordings are kept."
             };
             var notebookItem = new ToolStripMenuItem("PineNote...", null, (s, e) => OpenNotebook()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            _notebookLinkItem = new ToolStripMenuItem("Link this PC to PineNote", null, (s, e) => LinkNotebook());
             var profilerItem = new ToolStripMenuItem("3D Latency Profiler...", null, (s, e) => OpenUrl(PineApi.BaseUrl + "/profiler"));
+
+            var clickMenu = new ToolStripMenuItem("Left-click opens");
+            _clickNotebookItem = new ToolStripMenuItem("PineNote", null, (s, e) => SetTrayClickAction("notebook"))
+                { Checked = _preferences.LeftClick == "notebook" };
+            _clickHistoryItem = new ToolStripMenuItem("Clipboard history", null, (s, e) => SetTrayClickAction("history"))
+                { Checked = _preferences.LeftClick == "history" };
+            clickMenu.DropDownItems.Add(_clickNotebookItem);
+            clickMenu.DropDownItems.Add(_clickHistoryItem);
 
             var manageMenu = new ToolStripMenuItem("Manage PineLink Service");
             _startItem = new ToolStripMenuItem("Start Service", null, (s, e) => StartService());
@@ -2092,13 +2215,15 @@ namespace PineLinkTrayApp
             var stopAndExit = new ToolStripMenuItem("Stop Service && Exit", null, (s, e) => ExitTray(true));
 
             _menu.Items.Add(_statusHeader);
+            _menu.Items.Add(notebookItem);
+            _menu.Items.Add(_notebookLinkItem);
+            _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_wifiItem);
             _menu.Items.Add(_rtcItem);
             _menu.Items.Add(_walkupItem);
             _menu.Items.Add(_liveLinkItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_historyMenu);
-            _menu.Items.Add(notebookItem);
             _menu.Items.Add(new ToolStripMenuItem("Desktop Widget On or Off", null, (s, e) =>
             {
                 if (!NotebookWindow.Own("--widget=toggle")) ShowTip("The desktop widget comes with Pine Box Desktop, which is not on this PC.");
@@ -2109,6 +2234,7 @@ namespace PineLinkTrayApp
             _menu.Items.Add(_syncItem);
             _menu.Items.Add(_reinitItem);
             _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(clickMenu);
             _menu.Items.Add(manageMenu);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(exitTray);
@@ -2124,7 +2250,7 @@ namespace PineLinkTrayApp
             };
             _tray.MouseClick += (s, e) =>
             {
-                if (e.Button == MouseButtons.Left) OpenHistoryWindow();
+                if (e.Button == MouseButtons.Left) _preferences.OpenLeftClick(LinkNotebook, OpenHistoryWindow);
             };
 
             // Pre-create & pre-warm the 0ms native Clipboard History overlay
@@ -2158,7 +2284,7 @@ namespace PineLinkTrayApp
             {
                 try
                 {
-                    var req = (HttpWebRequest)WebRequest.Create(PineApi.BaseUrl + "/events");
+                    var req = (HttpWebRequest)WebRequest.Create(PineApi.BaseUrl + "/events?client=tray-overlay");
                     req.Method = "GET";
                     req.Timeout = 10000;
                     req.ReadWriteTimeout = 30000;
@@ -2287,6 +2413,20 @@ namespace PineLinkTrayApp
             _historyForm.ShowNearClock();
         }
 
+        private void SetTrayClickAction(string action)
+        {
+            try
+            {
+                _preferences.SetLeftClick(action);
+                _clickNotebookItem.Checked = action == "notebook";
+                _clickHistoryItem.Checked = action == "history";
+            }
+            catch
+            {
+                ShowTip("Could not save the tray preference. Your previous click action is still selected.");
+            }
+        }
+
         private void OpenWifiSetupDialog()
         {
             using (var dlg = new WifiSetupForm(_iconReady, ShowTip))
@@ -2368,6 +2508,9 @@ namespace PineLinkTrayApp
             _liveLinkState = _running ? PineApi.Str(health, "live_link_state", "idle") : "stopped";
             _rtcActive = _running && PineApi.Bool(health, "rtc_active");
             _autoWalkup = _running && health.ContainsKey("auto_walkup_rtc") && PineApi.Bool(health, "auto_walkup_rtc");
+            _notebookLinkItem.Text = !_running ? "Start PineLink and open PineNote"
+                : PineApi.Bool(health, "notebook_active_pc") ? "PineNote linked here - open session"
+                : PineApi.Bool(health, "notebook_linked") ? "Use PineNote and pendant on this PC" : "Link this PC to PineNote";
             string rtcState = _running ? PineApi.Str(health, "rtc_state", "idle") : "stopped";
 
             _wifiConfigured = wifi != null && PineApi.Bool(wifi, "router_configured");
@@ -2443,13 +2586,8 @@ namespace PineLinkTrayApp
             {
                 var res = PineApi.Get("/history?limit=12&offset=0&q=", 3500);
                 var items = new List<Dictionary<string, object>>();
-                if (res != null && res.ContainsKey("items"))
-                {
-                    var raw = res["items"] as object[];
-                    if (raw != null)
-                        foreach (var o in raw)
-                            if (o is Dictionary<string, object>) items.Add((Dictionary<string, object>)o);
-                }
+                foreach (var o in PineApi.Items(res, "items"))
+                    if (o is Dictionary<string, object>) items.Add((Dictionary<string, object>)o);
                 if (_menu.IsHandleCreated)
                     _menu.BeginInvoke((Action)(() => PopulateHistorySubmenu(items, res != null)));
             });
@@ -2458,7 +2596,7 @@ namespace PineLinkTrayApp
         private void PopulateHistorySubmenu(List<Dictionary<string, object>> items, bool ok)
         {
             _historyMenu.DropDownItems.Clear();
-            _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Open Clipboard History Overlay...", null, (s, e) => OpenHistoryWindow())
+            _historyMenu.DropDownItems.Add(new ToolStripMenuItem("Open clipboard history...", null, (s, e) => OpenHistoryWindow())
             {
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold)
             });
@@ -2476,7 +2614,6 @@ namespace PineLinkTrayApp
             }
             foreach (var entry in items)
             {
-                string id = PineApi.Str(entry, "id");
                 string text = PineApi.Str(entry, "text").Replace("\r", " ").Replace("\n", " ").Trim();
                 bool ready = PineApi.Bool(entry, "transcript_ready") && !string.IsNullOrEmpty(text);
                 string label = ready
@@ -2484,15 +2621,10 @@ namespace PineLinkTrayApp
                     : "(Transcript pending) " + PineApi.Str(entry, "title");
                 var mi = new ToolStripMenuItem(label.Replace("&", "&&")) { Enabled = ready };
                 mi.ToolTipText = "Click to copy full transcript to clipboard";
-                string capturedId = id;
                 mi.Click += (s, e) =>
                 {
-                    ThreadPool.QueueUserWorkItem(_ =>
-                    {
-                        var res = PineApi.Post("/history/" + Uri.EscapeDataString(capturedId) + "/copy", null, 4000);
-                        if (PineApi.Bool(res, "ok") && _menu.IsHandleCreated)
-                            _menu.BeginInvoke((Action)(() => ShowTip("Copied transcript to clipboard.")));
-                    });
+                    ShowTip(PineApi.TryCopyHistoryText(entry) ? "Copied transcript to clipboard."
+                        : "Could not copy the transcript. Try again.");
                 };
                 _historyMenu.DropDownItems.Add(mi);
             }
@@ -2706,6 +2838,12 @@ namespace PineLinkTrayApp
         // Its own window, without tabs or an address bar, when Edge is there.
         private static int _notebookOpening;
 
+        private void LinkNotebook()
+        {
+            if (!_running) StartService();
+            OpenNotebook();
+        }
+
         // One notebook window: bring back the open one, or start it and put it in front.
         internal static void OpenNotebook()
         {
@@ -2714,6 +2852,22 @@ namespace PineLinkTrayApp
             {
                 try
                 {
+                    // Pair with Pine Box's saved sign-in, then make this PC the
+                    // destination before a pendant tap or a dictation arrives.
+                    Dictionary<string, object> session = null;
+                    for (int i = 0; i < 12; i++)
+                    {
+                        session = PineApi.Post("/notebook/api/local/session", new Dictionary<string, object> { { "open", false } }, 35000, true);
+                        if (session != null) break;
+                        if (PineApi.Get("/health", 1000) != null) break;
+                        Thread.Sleep(350);
+                    }
+                    if (session == null || !PineApi.Bool(session, "ok"))
+                    {
+                        MessageBox.Show(PineApi.Str(session, "detail", "PineLink could not open a PineNote session. Start PineLink and sign in to Pine Box on this computer, then try again."),
+                            "PineNote", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
                     IntPtr window = NotebookWindow.Find();
                     if (window == IntPtr.Zero)
                     {

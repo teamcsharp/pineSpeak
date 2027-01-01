@@ -151,7 +151,8 @@ def test_from_one_computer_to_another_and_into_the_shared_folder(pinelink, confi
     found = {p.parent.name: p for p in (share / "Quick Board").rglob("*") if p.is_file()}
     assert set(found) == {"Videos", "Links", "Notes"} and found["Videos"].read_bytes() == film and found["Videos"].name.endswith("_Fly through \u00e9.mp4")
     assert b"URL=https://a.example/x" in found["Links"].read_bytes() and found["Notes"].read_bytes() == b"remember this\n"
-    assert ask(pinelink, "POST", "/local/folder", json.dumps({"id": page["id"]}))[0] == 200 and pinelink.shown[-1] == found["Videos"]
+    assert ask(pinelink, "POST", "/local/folder", json.dumps({"id": page["id"]}))[0] == 200
+    assert pinelink.shown[-1] == share / "Pages" / page["id"].replace(":", "_") / "page.md"
     # Nothing is fetched twice; a rewritten note replaces its copy, and what is deleted leaves the folder.
     fetched, real = [], pinelink.spark.download
     pinelink.spark.download = lambda route, path: fetched.append(route) or real(route, path)
@@ -252,7 +253,8 @@ def test_a_folder_travels_whole(pinelink, config, tmp_path):
     assert pinelink.library_backup.run_once()["state"] == "ok"
     kept_in = next((tmp_path / "share/PineSpeak/Quick Board/Folders").iterdir())
     assert kept_in.name.endswith("_robot") and (kept_in / "textures/skin.png").read_bytes() == b"skin"
-    assert ask(pinelink, "POST", "/local/folder", json.dumps({"id": pid}))[0] == 200 and pinelink.shown[-1] == kept_in
+    assert ask(pinelink, "POST", "/local/folder", json.dumps({"id": pid}))[0] == 200
+    assert pinelink.shown[-1] == tmp_path / "share/PineSpeak/Pages" / pid.replace(":", "_") / "page.md"
     # The same name twice is kept twice, and the folder goes as one, leaving nothing behind.
     again = json.loads(ask(pinelink, "POST", "/notebook/board?name=arm.blend&folder=robot&page=" + pid, b"other arm")[1])
     assert again["files"][0]["count"] == 5

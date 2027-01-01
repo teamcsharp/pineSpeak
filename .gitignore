@@ -6,3 +6,4 @@ data/
 runtime/
 *.sqlite*
 *.env
+Microsoft/Windows/PowerShell/ModuleAnalysisCache

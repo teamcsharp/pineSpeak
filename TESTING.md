@@ -2,6 +2,67 @@
 
 Run .venv/bin/pytest -q for isolated tests. Tests use temporary databases/files, mock device HTTP and an actual temporary MCP server. They do not activate the physical microphone.
 
+Edit history checks: `python -m pytest -q tests/test_edit_history.py
+tests/test_page_history_folders.py tests/test_edit_history_clients.py` covers
+paragraph attribution (including duplicates), unchanged saves, explicit activity,
+date search, selection copying with assets, MCP queries, and portable version
+graphs/media through page moves, exports, imports and PineLink backup.
+`python scripts/notebook_edit_history_smoke.py` exercises context menus, timestamp
+links, selected rich text/media, clicked-page actions, date filters, the single
+toolbar row and expandable Notebooks/Requests headings in an isolated browser.
+Its synthetic screenshot and results are saved under `runtime/notebook-edit-history-*`.
+
+Notebook workspace checks: `python -m pytest -q tests/test_notebook_workspace.py`
+covers workspace membership, atomic page creation, idea filtering, focus expiry,
+reloads, delayed speech, duplicate delivery and native-paste suppression. Run
+`python scripts/notebook_workspace_smoke.py` for the real browser flow, including
+notebook/page creation, search, mode and page restoration, and simultaneous typing
+and dictated paragraphs. It uses a temporary library and synthetic speech, and saves
+its screenshot to `runtime/notebook-workspace.png`. The test environment must respect
+the project's `mcp>=1.20,<2` requirement.
+
+Notebook hierarchy checks: `python -m pytest -q tests/test_notebook_hierarchy.py
+tests/test_notebook_folders.py` covers notebook migration, nesting and cycle
+validation, subpage memberships, thumbnails, portable notebook ZIPs and relative
+links, rename/move/delete, and recovery after interrupted folder writes.
+`python scripts/notebook_hierarchy_smoke.py` exercises the notebook/page tree,
+thumbnails, whole-tree moves/copies, export, and folder-retry feedback in a temporary
+library, saving screenshots and results under `runtime/notebook-hierarchy-*`.
+
+Sidebar checks: `python scripts/notebook_sidebar_smoke.py` uses an isolated library
+and an actual browser to drag sections, move them by keyboard, reload saved order,
+switch workspaces, and verify global Ideas/Removed and request counts. It also
+checks that section drags cannot create PineShare entries, ordinary file drops
+still work, and trash remains visible while the sections scroll. Screenshots and
+results are saved under `runtime/notebook-sidebar-*`.
+
+Notebook move checks: `python -m pytest -q tests/test_notebook_moves.py` covers
+durable per-notebook ordering, preserved dates and subtree membership, migration,
+gap renumbering, and atomic rejection of invalid destinations.
+
+Notebook drag checks: `python scripts/notebook_drag_smoke.py` uses real browser
+mouse drags and a temporary library. It covers request-to-notebook hover navigation,
+subpage suggestions, before/after order across dates and reload, whole-subtree
+transfers, invalid descendant targets, the open-page drag handle, and cancellation.
+It verifies the resulting Markdown/media/3D files, preserved capture provenance,
+old-folder cleanup and ZIP export. Results and screenshots are saved under
+`runtime/notebook-drag-*`.
+
+3D asset checks: `python -m pytest -q tests/test_notebook_models.py
+tests/test_page_folders.py tests/test_blender_assets.py tests/test_library_backup.py
+tests/test_board.py` covers resource ownership, default views, original-byte
+preservation, Blender preview identity, native copy/export, page-folder round trips,
+audio/ink, shared companions during page moves, backup compatibility and scoped
+access. Native tests use synthetic clipboards and temporary directories.
+`python scripts/notebook_models_smoke.py` runs actual WebGL loaders in a temporary
+library with synthetic OBJ/MTL/texture, GLB and FBX assets, checks orbit/zoom and
+saved-view restoration, rejects remote model resources, and verifies that canvas
+controls never enter the saved editor HTML. It saves `runtime/notebook-models.png`.
+Viewer dependencies are pinned locally by `scripts/vendor_notebook_models.cjs`;
+their version and license are in `pinespeak/static/models/vendor/`.
+`node tests/notebook_model_resources.mjs` checks resource resolution against the
+attachment manifest, including traversal, ambiguous names and external URLs.
+
 Coverage includes:
 - Concurrent deduplication/claiming and restart recovery.
 - State-transition races, cancellation constraints and edit preservation.
@@ -48,6 +109,43 @@ capability/configuration/service data through both transports. It does not start
 capture, fetch transcript text or change recordings. `pinespeak_status --json`
 provides a read-only deployed diagnostic. Real up/down/restart acceptance is run
 only while the controller's busy guard confirms that it can proceed.
+
+## PineLink installation, desktop copying and capture visibility
+
+`tests/test_pinelink_notebook_session.py` checks explicit pairing, active-PC
+selection, session initialization, failed pairing, local-origin restrictions and
+passive status behavior using a temporary configuration and fake Spark responses.
+`node --test tests/test_pinelink_install.cjs tests/test_pinelink_tray_install.cjs`
+exercises the install bootstrap and Windows PowerShell helpers, including preserving
+existing configuration and requiring a confirmed session before opening PineNote.
+These checks do not reinstall the user's running service or exercise a physical
+pendant button.
+
+`node --test tests/test_pinelink_tray_preferences.cjs tests/test_pinelink_tray_history.cjs`
+compiles the native Windows tray code. The preference check exercises default and
+persisted click destinations, invalid settings and failed saves. The history
+check covers JSON array parsing, rendered recent captures, full-text click-to-copy,
+search races and offline behavior. Its clipboard and HTTP calls use isolated test
+sinks; it does not replace the user's clipboard or operate their live tray icon.
+
+`node --test scripts/clipboard_check.cjs` covers delayed image decoding, preserving
+browser user activation, native failure reporting, rich HTML, invalid image
+rejection and dispatch to the clicked embedded panel. Run
+`scripts/clipboard_electron_check.cjs` with the installed Electron executable and
+an output-report path to test the production sandboxed preload, IPC and native PNG
+decoder. Clear `ELECTRON_RUN_AS_NODE` for that child process. With the staged
+PineBox renderer present, it also sends an actual Chromium right-click through both
+PiP context-menu handlers and verifies **Copy image** reaches the native menu.
+All clipboard writes go to a private sink: the user's Windows clipboard is neither
+read nor replaced. This does not claim a manual paste into another application.
+
+`node --test tests/test_capture_visibility.cjs` checks the staged vidBox/PineBox
+window changes: capture protection stays disabled after show, entrance graphics
+remain click-through, and periodic health/status updates do not raise overlays over
+capture tools. It requires the staging files and vidBox's TypeScript dependency;
+without those, the tests report skips. These adapter checks do not replace a live
+Discord display-share or ShareX annotation acceptance check. No running camera,
+microphone, PineBox, PineLink or vidBox session is restarted by these tests.
 
 ## Pine dropdown history
 

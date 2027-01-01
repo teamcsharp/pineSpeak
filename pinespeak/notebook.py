@@ -20,7 +20,7 @@ from fastapi import HTTPException, Path as RoutePath, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import archive, board, camera, clips, commands, devices, learning, names, news, pictures, product_icons, references, relay, rewrite, stagefright, versions
+from . import archive, board, camera, clips, commands, devices, learning, models, names, news, pictures, product_icons, references, relay, rewrite, stagefright, versions
 from . import ink as drawn
 from . import words as spoken
 from . import videos as web_videos
@@ -36,9 +36,9 @@ _BOOK_ID = r"^[0-9a-f]{32}$"
 _PAGE_LIMIT = 3_000_000  # pictures are kept inside the page; PineLink passes on up to 4 MB
 # What the computers install, by the name it has there, and where it lies here.
 PARTS = {f"pinelink/{name}": f"pinelink/{place}{name}" for place, names in {
-    "": ("pinelink_service.py", "pinelink_cli.py", "pinelink.cmd", "local_ble.py", "library_backup.py", "profiler.html"),
+    "": ("pinelink_service.py", "pinelink_cli.py", "pinelink.cmd", "local_ble.py", "library_backup.py", "blender_assets.py", "profiler.html"),
     "windows/": ("PineLinkTray.cs", "install-pinelink.ps1"),
-    "window/": ("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html",
+    "window/": ("pinespeak-window.cjs", "pinespeak-window-preload.cjs", "pinespeak-clipboard.cjs", "pinespeak-widget-preload.cjs", "pinespeak-widget.html",
                 "pinespeak-voice.html", "pinespeak-menu.html")}.items() for name in names}
 PARTS |= {name: f"integrations/{name}" for name in ("pinespeak-local-asr.py", "pinespeak-live-input.cs")}
 View = Literal["all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated", "stagefright", "short"]
@@ -103,6 +103,16 @@ class NewPage(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=60)
     idea: bool = False
     board: bool = False
+    book: str | None = Field(default=None, pattern=_BOOK_ID)
+    parent: str | None = Field(default=None, pattern=archive.ID)
+
+
+class PageFocus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    window: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,40}$")
+    page: str | None = Field(default=None, pattern=archive.ID)
+    sequence: int | None = Field(default=None, ge=1, le=9_007_199_254_740_991)
+    claim: bool = True
 
 
 class Reference(BaseModel):
@@ -244,6 +254,7 @@ class PageChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: str | None = Field(default=None, max_length=_PAGE_LIMIT)
     title: str | None = Field(default=None, max_length=200)
+    thumbnail: str | None = Field(default=None, pattern=board.ID)
     tags: list[str] = Field(default_factory=list, max_length=60)
     projects: list[str] | None = Field(default=None, max_length=30)
     idea: bool = False
@@ -261,6 +272,18 @@ class TakeOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: str = Field(min_length=1, max_length=_PAGE_LIMIT)
     keep: bool = False  # also leave them where they are
+
+
+class NotebookSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    html: str = Field(default="", max_length=_PAGE_LIMIT)
+    text: str = Field(default="", max_length=_PAGE_LIMIT)
+
+
+class ToNotebook(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=200)
+    selection: NotebookSelection | None = None
 
 
 class ShareSwitch(BaseModel):
@@ -310,6 +333,7 @@ class Arrange(BaseModel):
     copy_pages: bool = Field(default=False, alias="copy")
     day: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     parent: str | None = Field(default=None, pattern=archive.ID)
+    book: str | None = Field(default=None, pattern=_BOOK_ID)
     anchor: str | None = Field(default=None, pattern=archive.ID)
     side: Literal["earlier", "later"] = "later"
 
@@ -331,12 +355,14 @@ class Packed(BaseModel):
 class NewBook(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=120)
+    parent: str | None = Field(default=None, pattern=_BOOK_ID)
     add: PageIds = Field(default_factory=list)
 
 
 class BookChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=120)
+    parent: str | None = Field(default=None, pattern=_BOOK_ID)
     add: PageIds = Field(default_factory=list)
     drop: PageIds = Field(default_factory=list)
     removed: bool | None = None
@@ -536,6 +562,9 @@ class Words(BaseModel):
 
 
 def install(app, base, store, center, read, write, transcribe, fonts, audio, library_folder, products_dir, delete_entry, gadgets, device, buttons, screen, watch, dictate_to_page, board_dir, handwriting=None, plans=None, pinecam=("http://127.0.0.1:8100", ""), rewriter=None, parts=None, firmware=None, share=None, ownwords=None):
+    from .page_folders import PageFolders
+    folders = app.state.page_folders = PageFolders(store, board_dir.parent)
+    models.install(app, base, store, read, write, folders)
     # Read once at start: open windows reload when Spark has restarted onto a different page.
     app.state.notebook_version = hashlib.sha1((Path(__file__).parent / "static/notebook.html").read_bytes()).hexdigest()[:12]
 
@@ -681,9 +710,9 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.get(base + "/notebook/days")
     def days(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
-             book: str | None = Query(None, pattern=_BOOK_ID), client=read):
+             book: str | None = Query(None, pattern=_BOOK_ID), workspace: Literal["requests", "notebooks"] | None = None, client=read):
         with store.connection() as db:
-            return {**archive.days(db, view=view, q=q, project=project, book=book), "page": app.state.notebook_version}
+            return {**archive.days(db, view=view, q=q, project=project, book=book, workspace=workspace), "page": app.state.notebook_version}
 
     @app.get(base + "/notebook/kinds")
     def kinds(client=read):
@@ -693,11 +722,11 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
 
     @app.get(base + "/notebook/pages")
     def pages(view: View = "all", q: str = Query("", max_length=1000), project: str | None = None,
-              day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), order: Literal["newest", "oldest"] = "newest",
+              day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"), order: Literal["newest", "oldest", "notebook", "edited", "active"] = "newest",
               limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0),
-              book: str | None = Query(None, pattern=_BOOK_ID), inline: bool = False, client=read):
+              book: str | None = Query(None, pattern=_BOOK_ID), inline: bool = False, workspace: Literal["requests", "notebooks"] | None = None, client=read):
         with store.connection() as db:
-            found = archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day, book=book, inline=inline)
+            found = archive.listing(db, limit, offset, order, view=view, q=q, project=project, day=day, book=book, inline=inline, workspace=workspace)
         # Hundreds of entries: FastAPI would look at every value one by one first.
         return Response(json.dumps(found, ensure_ascii=False, separators=(",", ":")), media_type="application/json")
 
@@ -733,9 +762,17 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     @app.post(base + "/notebook/pages")
     def create(req: NewPage, win: str = Query("", max_length=40), pc: str = Query("", max_length=80), client=write):
         with store.connection() as db:
-            made = archive.create(db, req.page, req.title, req.tags, req.idea, req.board)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                made = archive.create(db, req.page, req.title, req.tags, req.idea, req.board, empty=bool(req.book or req.parent), parent=req.parent, book=req.book)
+            except KeyError as exc:
+                raise HTTPException(404, "Notebook or parent page not found") from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             news.touch(db, made["id"], named(client, pc), win)
         fonts.pack(made["page"])
+        if not folders.sync_saved(made["id"]):
+            made["folder_pending"] = True
         return made
 
     @app.post(base + "/notebook/pages/{pid}/take-out")
@@ -750,11 +787,31 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         fonts.pack(made["page"] or "")
+        if not folders.sync_saved(made["id"]):
+            made["folder_pending"] = True
+        folders.sync_saved(pid)
         return made
+
+    @app.post(base + "/notebook/pages/{pid}/to-notebook")
+    def add_to_new_notebook(req: ToNotebook, pid: str = RoutePath(pattern=archive.ID), client=write):
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                result = archive.to_notebook(db, pid, req.name, req.selection.model_dump() if req.selection is not None else None)
+            except KeyError as exc:
+                raise HTTPException(404, "Page not found") from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        fonts.pack(result["page"]["page"] or "")
+        page_saved = folders.sync_saved(result["page"]["id"])
+        books_saved = folders.sync_notebooks_saved()
+        if not page_saved or not books_saved:
+            result["folder_pending"] = True
+        return result
 
     @app.post(base + "/notebook/board")
     async def board_add(request: Request, name: str = Query(min_length=1, max_length=400), page: str | None = Query(None, pattern=archive.ID),
-                        folder: str = Query("", max_length=2000), fit: bool = False, win: str = Query("", max_length=40), pc: str = Query("", max_length=80), client=write):
+                        folder: str = Query("", max_length=2000), fit: bool = False, asset: bool = False, win: str = Query("", max_length=40), pc: str = Query("", max_length=80), client=write):
         """Put a file on the Quick Board, or add it to a page. The body is the file; `folder` is its place in a dropped folder.
 
         Pictures of a document (`fit`, or any page that is not on the board) are kept at 5 MB at most; the board hands files on as they are."""
@@ -779,7 +836,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             draft.replace(path)
 
             def fitting():
-                if not page or folder or board.kind(name) != "Pictures":
+                if asset or not page or folder or board.kind(name) != "Pictures":
                     return name, size, digest.hexdigest()
                 with store.connection() as db:
                     row = db.execute("SELECT board FROM prompts WHERE id=?", (page,)).fetchone()
@@ -795,11 +852,15 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                     db.execute("BEGIN IMMEDIATE")
                     pid = page or archive.create(db, "", (board.clean_folder(folder).split("/")[0] if folder else "") or board.clean_name(name), board=True, empty=True)["id"]
                     fid = board.add(db, pid, name, blob, size, sha, folder)
+                    if asset or board.kind(name) == "3D":
+                        db.execute("INSERT OR IGNORE INTO notebook_asset_files VALUES(?)", (fid,))
                     if win or not page:  # by hand in a window: the picture of a prompt comes without one
                         news.touch(db, pid, named(client, pc), win, fid if page else None)
-                    return archive.get(db, pid)
+                    return {**archive.get(db, pid), "uploaded_file": models.file_info(board.get(db, fid))}
             made = await asyncio.to_thread(keep)
             kept = True
+            if not await asyncio.to_thread(folders.sync_saved, made["id"]):
+                made["folder_pending"] = True
             return made
         except KeyError:
             raise HTTPException(404, "Page not found")
@@ -992,6 +1053,67 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         with store.connection() as db:
             return {"items": board.shared(db)}
 
+    @app.get(base + "/notebook/folders/shared")
+    def page_folders_shared(history: bool = False, client=read):
+        result = folders.shared()
+        if not history:
+            # Older PineLink backups reject unknown root names; upgraded clients opt in.
+            result["items"] = [file for file in result["items"] if file["relative"] != "history.json"]
+        return result
+
+    @app.get(base + "/notebook/pages/{pid}/folder")
+    def page_folder(pid: str = RoutePath(pattern=archive.ID), client=read):
+        try:
+            return folders.manifest(pid)
+        except KeyError as exc:
+            raise HTTPException(404, "Page not found") from exc
+
+    @app.get(base + "/notebook/folders/{pid}/files/{relative:path}")
+    def page_folder_file(relative: str, pid: str = RoutePath(pattern=archive.ID), client=read):
+        try:
+            path = folders.file(pid, relative)
+        except (KeyError, ValueError, FileNotFoundError) as exc:
+            raise HTTPException(404, "Page file not found") from exc
+        return FileResponse(path, media_type="application/octet-stream", filename=path.name,
+                            headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
+
+    @app.get(base + "/notebook/pages/{pid}/bundle")
+    def page_bundle(pid: str = RoutePath(pattern=archive.ID), client=read):
+        try:
+            packed = folders.bundle(pid)
+        except KeyError as exc:
+            raise HTTPException(404, "Page not found") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        def chunks():
+            try:
+                while chunk := packed.read(1024 * 1024):
+                    yield chunk
+            finally:
+                packed.close()
+        return StreamingResponse(chunks(), media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="' + pid.replace(":", "_") + '.zip"'})
+
+    @app.post(base + "/notebook/pages/import")
+    async def import_page_bundle(request: Request, book: str | None = Query(None, pattern=_BOOK_ID), client=write):
+        from .page_folders import MAX_IMPORT_BYTES
+        size = 0
+        with tempfile.SpooledTemporaryFile(max_size=8 << 20, mode="w+b") as packed:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_IMPORT_BYTES:
+                    raise HTTPException(413, "That page bundle is too large")
+                await asyncio.to_thread(packed.write, chunk)
+            packed.seek(0)
+            try:
+                return await asyncio.to_thread(folders.import_bundle, packed, book)
+            except KeyError as exc:
+                raise HTTPException(404, "Destination notebook not found") from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except OSError as exc:
+                raise HTTPException(507, "The page bundle could not be stored: " + str(exc)) from exc
+
     @app.get(base + "/notebook/board/words/{pid}")
     def board_words(pid: str = RoutePath(pattern=archive.ID), client=read):
         with store.connection() as db:
@@ -1063,13 +1185,21 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             unused = board.remove(db, board.of_page(db, row["page"], row["top"]) if row["top"] else [row])
             page = archive.get(db, row["page"])
         board.discard(board_dir, unused)
+        if not folders.sync_saved(row["page"]):
+            page["folder_pending"] = True
         return page
 
     @app.get(base + "/notebook/pages/{pid}/contents")
     def board_contents(pid: str = RoutePath(pattern=archive.ID), client=read):
         """Every file on a page, with its place in its folder."""
         with store.connection() as db:
-            return {"items": [{k: r[k] for k in ("id", "name", "top", "folder", "kind", "size")} for r in board.of_page(db, pid)]}
+            owners = {}
+            for m in db.execute("SELECT file,resources FROM notebook_models WHERE file IN (SELECT id FROM prompt_files WHERE page=?)", (pid,)):
+                for fid in json.loads(m["resources"]):
+                    if fid != m["file"]:
+                        owners.setdefault(fid, m["file"])
+            return {"items": [{**{k: r[k] for k in ("id", "name", "top", "folder", "kind", "size")},
+                               "model_resource": r["id"] in owners, "source_id": owners.get(r["id"])} for r in board.of_page(db, pid)]}
 
     @app.get(base + "/notebook/pages/{pid}/references")
     def page_references(pid: str = RoutePath(pattern=archive.ID), client=read):
@@ -1271,11 +1401,38 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
         with store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                return archive.save_book(db, bid, **changes)
+                saved = archive.save_book(db, bid, **changes)
             except KeyError:
                 raise HTTPException(404, "Notebook or page not found")
             except ValueError as exc:
                 raise HTTPException(422, str(exc))
+        if not folders.sync_notebooks_saved():
+            saved["folder_pending"] = True
+        return saved
+
+    @app.get(base + "/notebook/books")
+    def book_list(client=read):
+        with store.connection() as db:
+            return {"items": archive.books(db)}
+
+    @app.get(base + "/notebook/books/{bid}/bundle")
+    def book_bundle(bid: str = RoutePath(pattern=_BOOK_ID), client=read):
+        try:
+            packed = folders.notebook_bundle(bid)
+        except KeyError as exc:
+            raise HTTPException(404, "Notebook not found") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(507, "The notebook folder could not be stored: " + str(exc)) from exc
+        def chunks():
+            try:
+                while chunk := packed.read(1024 * 1024):
+                    yield chunk
+            finally:
+                packed.close()
+        return StreamingResponse(chunks(), media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="notebook_' + bid + '.zip"'})
 
     @app.post(base + "/notebook/books")
     def book_create(req: NewBook, client=write):
@@ -1284,7 +1441,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
     @app.post(base + "/notebook/books/{bid}")
     def book_change(req: BookChange, bid: str = RoutePath(pattern=_BOOK_ID), client=write):
         """Rename a notebook, add or take out pages, or remove it. Its pages always stay under their days."""
-        return keep_book(req.model_dump(), bid)
+        return keep_book(req.model_dump(exclude_unset=True), bid)
 
     @app.get(base + "/notebook/tags")
     def tags(client=read):
@@ -1747,6 +1904,14 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             buttons.casual.dictating(req.on)
         return {"on": req.on}
 
+    @app.post(base + "/notebook/focus")
+    def focus_page(req: PageFocus, client=write):
+        """Renew or release this window's foreground notebook page."""
+        try:
+            return store.page_dictation.focus(client["name"] + ":" + req.window, req.page, req.sequence, req.claim)
+        except KeyError as exc:
+            raise HTTPException(404, "Notebook page not found") from exc
+
     @app.get(base + "/notebook/pages/{pid}/said")
     def said_in(pid: str = RoutePath(pattern=archive.ID), client=read):
         with store.connection() as db:
@@ -1803,11 +1968,17 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                 date.fromisoformat(req.day)
             with store.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
-                return {"items": archive.arrange(db, req.ids, req.day, req.parent, req.anchor, req.side, req.copy_pages)}
+                options = {"book": req.book} if "book" in req.model_fields_set else {}
+                result = {"items": archive.arrange(db, req.ids, req.day, req.parent, req.anchor, req.side, req.copy_pages, **options)}
         except KeyError:
             raise HTTPException(404, "Page not found")
         except ValueError as exc:
             raise HTTPException(422, str(exc))
+        try:
+            folders.sync_changed()
+        except (OSError, ValueError, KeyError):
+            result["folder_pending"] = True
+        return result
 
     @app.get(base + "/notebook/pages/{pid}")
     def page(pid: str = RoutePath(pattern=archive.ID), client=read):
@@ -1817,10 +1988,37 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             raise HTTPException(404, "Page not found")
         return row
 
+    @app.get(base + "/notebook/pages/{pid}/edit-info")
+    def page_edit_info(pid: str = RoutePath(pattern=archive.ID), client=read):
+        with store.connection() as db:
+            try:
+                return versions.edit_info(db, pid)
+            except KeyError as exc:
+                raise HTTPException(404, "Page not found") from exc
+
+    @app.post(base + "/notebook/pages/{pid}/activity")
+    def page_activity(pid: str = RoutePath(pattern=archive.ID), client=write):
+        with store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                result = archive.active(db, pid)
+            except KeyError as exc:
+                raise HTTPException(404, "Page not found") from exc
+        if result["changed"] and not folders.sync_saved(pid):
+            result["folder_pending"] = True
+        return result
+
     @app.get(base + "/notebook/pages/{pid}/below")
-    def pages_below(pid: str = RoutePath(pattern=archive.ID), client=read):
+    def pages_below(pid: str = RoutePath(pattern=archive.ID), ids: bool = False, client=read):
         """The sub pages, for the media shown beside the page above them."""
         with store.connection() as db:
+            if ids:
+                try:
+                    return archive.tree_ids(db, pid)
+                except KeyError as exc:
+                    raise HTTPException(404, "Page not found") from exc
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
             return {"items": archive.below(db, pid)}
 
     @app.get(base + "/notebook/news")
@@ -1860,6 +2058,8 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
                 raise HTTPException(404, "Page not found")
         if req.page:
             fonts.pack(changed["page"])
+        if not folders.sync_saved(pid):
+            changed["folder_pending"] = True
         return changed
 
     @app.post(base + "/notebook/handwriting")
@@ -1897,7 +2097,7 @@ def install(app, base, store, center, read, write, transcribe, fonts, audio, lib
             item = archive.get(db, pid)
             if item is None:
                 raise HTTPException(404, "Page not found")
-            return {"folder": library_folder, "file": archive.library_file(db, pid),
+            return {"folder": library_folder, "page_folder": "Pages/" + pid.replace(":", "_"), "file": archive.library_file(db, pid),
                     "board": [i["path"] for i in board.shared(db) if i["id"] in {pid, *("file:" + f["id"] for f in board.of_page(db, pid))}], "title": item["title"], "day": item["day"], "audio": item["audio"]}
 
     @app.get(base + "/notebook/pages/{pid}/revisions")

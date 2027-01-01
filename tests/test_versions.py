@@ -215,6 +215,10 @@ def test_every_way_of_changing_a_page_is_a_version_and_deleting_it_deletes_them(
 def test_a_page_from_before_keeps_its_earlier_wording(web):
     book, store = Book(web), web.app.state.store
     with store.connection() as db:
+        # Model an actual legacy page without the version graph now created by
+        # automatic portable-history sync on a new page's first save.
+        db.execute("DELETE FROM page_versions WHERE prompt_id=?", (book.pid,))
+        db.execute("DELETE FROM page_blocks WHERE prompt_id=?", (book.pid,))
         db.execute("INSERT INTO prompt_revisions(prompt_id,title,page,text,created_at) VALUES(?,NULL,?,'old',?)", (book.pid, P("old"), book.first - 50))
     items = book.get("/history")["items"]
     assert [i["kind"] for i in items][:2] == ["earlier", "earlier"] and book.get("/compare", one=items[1]["id"])["rows"][0]["a"] == P("old")

@@ -422,7 +422,10 @@ class LiveLink:
                     text=store.apply_saved_vocabulary(text)
                 if text:
                     await self.retain_history(s,phrase,text)
-                self.emit(s,"segment.final",{**phrase,"text":text,"model":used_model})
+                router=getattr(store,"page_dictation",None)
+                document=router.delivered("capture:"+seg_id) if router and s["mode"]!="clipboard" else None
+                self.emit(s,"segment.final",{**phrase,"text":"" if document else text,"model":used_model,
+                    **({"document":document,"command":{"name":"Notebook page","target":"document"}} if document else {})})
                 if store is not None and hasattr(store,"trace_upsert"):
                     store.trace_upsert(
                         seg_id,

@@ -8,12 +8,31 @@
   $Step = "start"; $Ok = 0
   $Work = Join-Path ([IO.Path]::GetTempPath()) ("pinelink-" + [guid]::NewGuid().ToString("N"))
   function Say($Text) { Write-Host $Text; $Log.Add((Get-Date -Format "HH:mm:ss") + " " + $Text) }
+  function Start-PineNoteSession([string]$Url) {
+    try {
+      $Session = Invoke-RestMethod -Uri "$Url/notebook/api/local/session" -Method Post -ContentType "application/json" -Body '{"open":true}' -TimeoutSec 40
+    } catch {
+      $Problem = $_
+      $Detail = ""
+      try { $Detail = ($Problem.ErrorDetails.Message | ConvertFrom-Json).detail } catch { }
+      if (-not $Detail) { $Detail = $Problem.Exception.Message }
+      throw "PineLink is installed, but the PineNote session could not be initialized: $Detail"
+    }
+    if (-not $Session.ok -or -not $Session.linked -or -not $Session.ready -or -not $Session.active_pc) {
+      $Detail = if ($Session.detail) { $Session.detail } else { "Choose Link this PC to PineNote from the pine tree by the clock." }
+      throw "PineLink is installed, but this computer was not linked to PineNote: $Detail"
+    }
+    return $Session
+  }
   try {
     $Step = "check"
     Say "Installing PineLink from $Spark"
     $Log.Add([Environment]::OSVersion.VersionString + ", PowerShell " + $PSVersionTable.PSVersion)
     $Known = $false
-    try { $Known = [bool](Get-Content -Raw (Join-Path $env:APPDATA "PineLink\config.json") | ConvertFrom-Json).api_key } catch { }
+    try {
+      $Saved = Get-Content -Raw (Join-Path $env:APPDATA "PineLink\config.json") | ConvertFrom-Json
+      $Known = [bool]($Saved.api_key -or $Saved.pinespeak_token)
+    } catch { }
     if (-not $Known) {
       $Box = $null
       try { $Box = Get-Content -Raw (Join-Path $env:APPDATA "pinebox-desktop\pinebox-desktop.json") | ConvertFrom-Json } catch { }
@@ -34,17 +53,16 @@
     $Step = "run"
     $Health = $null
     for ($n = 0; $n -lt 45 -and -not $Health; $n++) {
-      try { $Health = Invoke-RestMethod -TimeoutSec 2 "$Here/health" } catch { Start-Sleep -Seconds 1 }
+      try {
+        $Got = Invoke-RestMethod -TimeoutSec 2 "$Here/health"
+        if ($Got.ok -eq $true -and $Got.service -eq "pineLink") { $Health = $Got } else { Start-Sleep -Seconds 1 }
+      } catch { Start-Sleep -Seconds 1 }
     }
     if (-not $Health) { throw "It was installed, but does not answer" }
-    $Step = "spark"
-    $Notes = $null
-    for ($n = 0; $n -lt 10 -and -not $Notes; $n++) {
-      try { $Notes = Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 "$Here/notebook" } catch { $Why = "$_"; Start-Sleep -Seconds 1 }
-    }
-    if (-not $Notes) { throw "It runs, but PineNote does not open: $Why" }
+    $Step = "session"
+    $Session = Start-PineNoteSession $Here
     $Step = "done"; $Ok = 1
-    Say "PineLink runs on this computer. The pine tree by the clock opens PineNote. To type here with the pendant, choose this computer in Pine Box."
+    Say "PineLink is linked to PineNote on this computer and has requested its window. Click the pine tree by the clock to reopen PineNote and use the pendant here."
   } catch {
     Say "PROBLEM: $_"
     $Own = Join-Path $env:APPDATA "PineLink\pinelink.log"

@@ -373,7 +373,10 @@ class ExternalDictationRouter:
             self.dictation_count += 1
             self._activity_done_turn = self._activity_turn
             self.last_dictation_at = now
-            if command:  # Spark carries it out; the bubble says so instead of "inserted"
+            if self.store.page_dictation.delivered(history_id):
+                inject = False
+                self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": "inserted", "at": now}
+            elif command:  # Spark carries it out; the bubble says so instead of "inserted"
                 inject = False
                 self.activity = {"seq": max(self.activity["seq"] + 1, int(now * 1000)), "phase": "command", "at": now}
             elif inject and not self.page_listens and self.casual and self.casual.take(f"capture:{capture_id}", cleaned):

@@ -43,6 +43,17 @@ def safe_board_path(path: str) -> bool:
     return len(parts) > 2 and parts[0] == "Quick Board" and all(re.fullmatch(r'[^<>:"\\|?*\x00-\x1f]+', p) and p.strip(". ") for p in parts)
 
 
+def safe_page_path(path: str, entry_id: str) -> bool:
+    """A portable page, never a path chosen outside the backup's Pages folder."""
+    if not re.fullmatch(r"(?:note|recording|capture):[A-Za-z0-9_-]{1,80}", entry_id):
+        return False
+    parts = path.split("/")
+    return (len(parts) >= 3 and parts[:2] == ["Pages", entry_id.replace(":", "_")]
+            and (len(parts) == 3 and parts[2] in ("page.md", "page.json", "history.json") or len(parts) >= 4 and parts[2] in ("media", "assets"))
+            and all(re.fullmatch(r'[^<>:"\\|?*\x00-\x1f\x7f]+', part) and part == part.strip(". ")
+                    and part not in (".", "..") and not re.match(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", part, re.I) for part in parts))
+
+
 def long_path(path: Path) -> Path:
     """Dropped folders can be deeper than the 260 characters Windows allows in a plain path."""
     text = str(path)
@@ -103,6 +114,7 @@ class LibraryBackup:
                     complete = self._save(db, row) and complete
                     db.commit()
                 self._board(db)
+                self._page_folders(db)
                 if full and complete:
                     self._next_full = time.monotonic() + self.FULL_SECONDS
             except (RuntimeError, OSError) as exc:
@@ -215,6 +227,55 @@ class LibraryBackup:
     def _sha256(path: Path) -> str:
         with path.open("rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else LibraryBackup._digest(file)
+
+    def _page_folders(self, db: sqlite3.Connection) -> None:
+        """Mirror each Markdown page and its media/assets, including saved model views."""
+        st, got = self.spark.get("/notebook/folders/shared?history=true", timeout=60.0)
+        if st == 404:  # safe to keep running against a Spark that predates page folders
+            return
+        if st != 200 or not isinstance(got.get("items"), list) or not isinstance(got.get("pages"), list):
+            raise RuntimeError(f"Spark's page folders are unavailable (HTTP {st})")
+        wanted = {}
+        for item in got["items"]:
+            entry_id, path, digest = str(item.get("id", "")), str(item.get("path", "")), str(item.get("sha256", ""))
+            if not safe_page_path(path, entry_id) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise RuntimeError("Spark returned an invalid page folder manifest")
+            if entry_id not in got["pages"] or path in wanted:
+                raise RuntimeError("Spark returned an inconsistent page folder manifest")
+            wanted[path] = item
+        old = {r["path"]: r for r in db.execute("SELECT * FROM files WHERE path LIKE 'Pages/%'")}
+        complete = True
+        for path, item in wanted.items():
+            prior = old.get(path)
+            staged = long_path(self.local / path)
+            if prior and prior["sha256"] == item["sha256"] and (prior["on_share"] or staged.is_file()):
+                continue
+            relative = "/".join(path.split("/")[2:])
+            route = "/notebook/folders/" + urllib.parse.quote(item["id"], safe="") + "/files/" + urllib.parse.quote(relative, safe="/")
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            partial = staged.with_name(staged.name + ".partial")
+            try:
+                status = self.spark.download(route, partial)
+                if status != 200 or self._sha256(partial) != item["sha256"]:
+                    complete = False
+                    self.log.warning("Library backup: a page file did not arrive whole; will retry (HTTP %s)", status)
+                    continue
+                os.replace(partial, staged)
+            finally:
+                partial.unlink(missing_ok=True)
+            db.execute("INSERT OR REPLACE INTO files(path,entry_id,sha256,on_share) VALUES(?,?,?,0)", (path, item["id"], item["sha256"]))
+            db.execute("DELETE FROM erase_files WHERE path=?", (path,))
+            db.execute("INSERT OR REPLACE INTO state VALUES('dirty','1')")
+            db.commit()
+        if not complete:
+            raise RuntimeError("Some page files are incomplete; the existing backup is kept and will retry")
+        for path in set(old) - set(wanted):
+            # Only files tracked by this backup can be removed; extra user files stay.
+            long_path(self.local / path).unlink(missing_ok=True)
+            db.execute("DELETE FROM files WHERE path=?", (path,))
+            db.execute("INSERT OR IGNORE INTO erase_files VALUES(?)", (path,))
+            db.execute("INSERT OR REPLACE INTO state VALUES('dirty','1')")
+        db.commit()
 
     @staticmethod
     def _digest(file: Any) -> str:

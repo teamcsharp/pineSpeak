@@ -114,6 +114,7 @@ function openNotebook() {
     // Over a player of another site the page itself hears nothing of the click.
     if (p.frame && p.frame !== page.mainFrame) return void page.executeJavaScript(`window.filmMenuAt?.(${Math.round(p.x)},${Math.round(p.y)})`).catch(() => {});
     const items = p.dictionarySuggestions.map(word => ({label: word, click: () => page.replaceMisspelling(word)}));
+    if (p.mediaType === 'image' || p.mediaType === 'canvas') items.push({label: 'Copy image', enabled: p.hasImageContents !== false, click: () => page.copyImageAt(p.x, p.y)});
     if (p.misspelledWord) items.push(...(items.length ? [] : [{label: 'No suggestions', enabled: false}]), {label: 'Add to dictionary', click: () => page.session.addWordToSpellCheckerDictionary(p.misspelledWord)}, {type: 'separator'});
     if (p.isEditable) items.push({role: 'cut', label: 'Cut', enabled: p.editFlags.canCut}, {role: 'copy', label: 'Copy', enabled: p.editFlags.canCopy}, {role: 'paste', label: 'Paste', enabled: p.editFlags.canPaste});
     else if (p.selectionText) items.push({role: 'copy', label: 'Copy'});
@@ -448,7 +449,7 @@ function makePanel() {
   const w = panel = new BrowserWindow({...box, show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
     title: 'PineNote entries', icon: icon(), backgroundColor: '#00000000', webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
   w.on('page-title-updated', e => e.preventDefault());  // never PineNote's title: it is found by that
-  w.setAlwaysOnTop(true, 'pop-up-menu');
+  w.setAlwaysOnTop(true, 'floating');
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
   w.webContents.on('did-finish-load', () => { loaded = w; send(); });
@@ -477,7 +478,7 @@ function makeCard() {
     title: 'PineNote entry', icon: icon(), backgroundColor: '#00000000', webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false}});
   cardReady = false; cardAt = null; cardSince = Date.now();
   w.on('page-title-updated', e => e.preventDefault());  // never PineNote's title: it is found by that
-  w.setAlwaysOnTop(true, 'pop-up-menu');
+  w.setAlwaysOnTop(true, 'floating');
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
   const failed = () => { if (card === w) { hideCard(); card = null; if (!w.isDestroyed()) w.destroy(); } };  // the next time the mouse comes it is tried again
@@ -667,6 +668,10 @@ function settle(b) {
 }
 
 const from = (e, w) => w && !w.isDestroyed() && e.sender === w.webContents && e.senderFrame === e.sender.mainFrame;
+ipcMain.handle('window:clipboard', (e, value) => {
+  if (!from(e, notebook) || !ours(e.senderFrame.url)) throw Error('This window cannot write to the clipboard');
+  return require('./pinespeak-clipboard.cjs').write(clipboard, nativeImage, value);
+});
 // The names of your projects, tags and corrected words are never misspelled.
 ipcMain.on('window:words', async (e, words) => {
   if (!from(e, notebook) || !Array.isArray(words)) return;
@@ -766,7 +771,7 @@ function openLevel(level) {
   const w = dial = new BrowserWindow({...size, x: Math.round(Math.max(a.x, Math.min(p.x - 40, a.x + a.width - size.width))), y: Math.round(Math.max(a.y, Math.min(p.y - 30, a.y + a.height - size.height))),
     show: false, frame: false, transparent: true, hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, title: 'PineSpeak volume', icon: icon(), backgroundColor: '#00000000',
     webPreferences: {preload: path.join(__dirname, 'pinespeak-widget-preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false}});
-  w.setAlwaysOnTop(true, 'pop-up-menu');
+  w.setAlwaysOnTop(true, 'floating');
   w.on('page-title-updated', e => e.preventDefault());
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({action: 'deny'}));

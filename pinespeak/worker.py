@@ -813,10 +813,11 @@ class Worker:
                     raise ValueError("Saved result belongs to another audio revision")
                 # Claimed before the words are released, so a command is never typed into a text box.
                 noise=result.get("noise") is True
-                command=await self.commands.consider("recording:"+row["id"],result["text"],self.recording_ended(row))
+                into_page=self.store.page_dictation.recording_target(row)
+                command=None if into_page else await self.commands.consider("recording:"+row["id"],result["text"],self.recording_ended(row))
                 self.store.finish_transcript(job,result["text"],result["model"],result["language"],noise)
                 self.commands.start(command)
-                if getattr(self,"parts",None) and not noise:
+                if getattr(self,"parts",None) and not noise and not into_page:
                     self.parts.begin(row,command)
                 self.last_transcribed=time.time()
                 txt_clean=str(result.get("text") or "").strip()

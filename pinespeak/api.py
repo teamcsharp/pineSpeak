@@ -1,11 +1,12 @@
 """Versioned service interface; all private resources require scoped authentication."""
 import asyncio
 import json
+import logging
 import httpx
 import re
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -239,6 +240,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     @asynccontextmanager
     async def lifespan(app):
         nonlocal lock_handle
+        folder_task = None
         if start_worker:
             import fcntl
             lock_handle=(config.data_dir/"service.lock").open("a")
@@ -256,6 +258,14 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             titles.start()
             ownwords.start()
             await share.start()
+            async def keep_page_folders():
+                while True:
+                    try:
+                        await asyncio.to_thread(app.state.page_folders.sync_changed)
+                    except Exception:
+                        logging.getLogger(__name__).exception("Page folders could not be synchronized; retrying")
+                    await asyncio.sleep(5)
+            folder_task = asyncio.create_task(keep_page_folders())
         try:
             if mcp:
                 async with mcp.session_manager.run():
@@ -263,6 +273,10 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
             else:
                 yield
         finally:
+            if folder_task:
+                folder_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await folder_task
             await share.close()
             await titles.close()
             await ownwords.close()
@@ -937,7 +951,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
     @app.get(BASE+"/nabu/page")
     def nabu_page(client=passive_device):
         """Is the Notebook taking dictation? Then the speakers do not answer what they hear."""
-        return {"listening":nabu.page_listens}
+        return {"listening":nabu.page_listens or bool(store.page_dictation.target_at(time.time()))}
 
     @app.post(BASE+"/dictations/ingest")
     async def dictations_ingest(req:ExternalDictationIngest,client=device):
@@ -946,7 +960,7 @@ def create_app(config=None,start_worker=True,mount_mcp=True):
         dictation_id=req.dictation_id or uuid.uuid4().hex[:12]
         command=None
         # Assistant mode (inject=false) already answered these words itself.
-        if req.source=="nabu" and req.inject:
+        if req.source=="nabu" and req.inject and not store.page_dictation.target_at(req.started_at):
             words=store.apply_saved_vocabulary(req.text.strip())
             command=await worker.commands.consider("capture:nabu_"+dictation_id,words,time.time())
         result=await asyncio.to_thread(

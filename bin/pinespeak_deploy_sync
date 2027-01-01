@@ -51,6 +51,7 @@ deploy_changed() {
   # 1. Mirror PineSpeak desktop integration files into PineStack & spark-agent desktop trees
   local sync_desktop=0
   local desktop_files=(
+    "integrations/pine-clipboard.cjs"
     "integrations/pinespeak-live-link.cjs"
     "integrations/pinespeak-activity.html"
     "integrations/pinespeak-activity-preload.cjs"
@@ -81,10 +82,10 @@ deploy_changed() {
     for target_dir in "/home/ehm_eckx/PineStack/desktop/pinelink" "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop/pinelink"; do
       if [[ -d "$target_dir" ]]; then
         # Pine Box installs exactly these on every PC (PINELINK_FILES in pinespeak-live-link.cjs).
-        for pf in pinelink_service.py pinelink_cli.py pinelink.cmd local_ble.py library_backup.py profiler.html; do
+        for pf in pinelink_service.py pinelink_cli.py pinelink.cmd local_ble.py library_backup.py blender_assets.py profiler.html; do
           cp -f "$REPO/pinelink/$pf" "$target_dir/" 2>/dev/null || true
         done
-        for pf in pinespeak-window.cjs pinespeak-window-preload.cjs pinespeak-widget-preload.cjs pinespeak-widget.html pinespeak-voice.html pinespeak-menu.html; do
+        for pf in pinespeak-window.cjs pinespeak-window-preload.cjs pinespeak-clipboard.cjs pinespeak-widget-preload.cjs pinespeak-widget.html pinespeak-voice.html pinespeak-menu.html; do
           cp -f "$REPO/pinelink/window/$pf" "$target_dir/" 2>/dev/null || true
         done
         cp -f "$REPO/pinelink/windows/PineLinkTray.cs" "$target_dir/" 2>/dev/null || true
@@ -173,8 +174,8 @@ rebuild_requested() {
   # Every part for the computers again, also when nothing changed.
   for target_dir in "/home/ehm_eckx/PineStack/desktop" "/home/ehm_eckx/pinevoice-stack/spark-agent/desktop"; do
     [[ -d "$target_dir/pinelink" ]] || continue
-    cp -f pinelink/{pinelink_service.py,pinelink_cli.py,pinelink.cmd,local_ble.py,library_backup.py,profiler.html} pinelink/window/pinespeak-*.{cjs,html} pinelink/windows/{PineLinkTray.cs,install-pinelink.ps1} "$target_dir/pinelink/"
-    cp -f integrations/pinespeak-{live-link.cjs,activity.html,local-asr.py,live-input.cs} "$target_dir/"
+    cp -f pinelink/{pinelink_service.py,pinelink_cli.py,pinelink.cmd,local_ble.py,library_backup.py,blender_assets.py,profiler.html} pinelink/window/pinespeak-*.{cjs,html} pinelink/windows/{PineLinkTray.cs,install-pinelink.ps1} "$target_dir/pinelink/"
+    cp -f integrations/pine-clipboard.cjs integrations/pinespeak-{live-link.cjs,pip.js,activity.html,local-asr.py,live-input.cs} "$target_dir/"
   done
   tell files "" "Spark handed out the parts for the computers"
   for _ in $(seq 1 30); do

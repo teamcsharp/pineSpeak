@@ -240,7 +240,7 @@ def head(db, pid):
 
 
 def _row(db, pid):
-    row = db.execute("SELECT id,page,text,original,title,updated_at FROM prompts WHERE id=?", (pid,)).fetchone()
+    row = db.execute("SELECT id,page,text,original,title,updated_at,last_edited_at,last_active_at FROM prompts WHERE id=?", (pid,)).fetchone()
     if row is None:
         raise KeyError(pid)
     return row
@@ -263,9 +263,9 @@ def ensure(db, pid):
             parent = _insert(db, pid, True, parent, None, old["title"], written(old), "", "earlier", "", old["created_at"] - .001)
         if parent and page_of(db, get(db, pid, parent)) == page and get(db, pid, parent)["title"] == row["title"]:
             return get(db, pid, parent)
-        return get(db, pid, _insert(db, pid, True, parent, None, row["title"], page, "", "first" if parent is None else "earlier", "", row["updated_at"]))
+        return get(db, pid, _insert(db, pid, True, parent, None, row["title"], page, "", "first" if parent is None else "earlier", "", row["last_edited_at"] or row["updated_at"]))
     if (last["title"], page_of(db, last)) != (row["title"], page):
-        return get(db, pid, _insert(db, pid, True, last["id"], None, row["title"], page, "PineSpeak", "auto", "", row["updated_at"]))
+        return get(db, pid, _insert(db, pid, True, last["id"], None, row["title"], page, "PineSpeak", "auto", "", row["last_edited_at"] or row["updated_at"]))
     return last
 
 
@@ -379,6 +379,62 @@ def blame(db, pid):
             now[k] = known.get(k) or ((side["by"], side["at"]) if k in theirs else (v["by"], v["at"]))
         known = now
     return known
+
+
+def edit_info(db, pid):
+    """Ordered paragraph attribution, retaining separate occurrences of identical paragraphs.
+
+    Reuse the existing version graph. Only equal occurrences carry their attribution forward;
+    copying an existing paragraph introduces a fresh occurrence. Moving a paragraph retains its
+    edit time. Pure title changes affect the document date but not its unchanged paragraphs.
+    """
+    latest = ensure(db, pid)
+    row = _row(db, pid)
+    kept = dict(db.execute("SELECT sha,html FROM page_blocks WHERE prompt_id=?", (pid,)).fetchall())
+    past = db.execute("SELECT * FROM page_versions WHERE prompt_id=? AND main=1 ORDER BY id", (pid,)).fetchall()
+    previous, attributed = [], []
+    for version in past:
+        shas = json.loads(version["blocks"])
+        current = [key(kept[sha]) for sha in shas]
+        slots = [None] * len(current)
+        used = set()
+        # When a single repeated paragraph is edited, its equal sibling at the same
+        # position is the unchanged one; an unconstrained longest subsequence picks
+        # the first identical occurrence and would give that sibling the wrong date.
+        if len(previous) == len(current):
+            for index, text in enumerate(current):
+                if previous[index] == text:
+                    slots[index] = attributed[index]
+                    used.add(index)
+        old_indices = [index for index in range(len(previous)) if index not in used]
+        new_indices = [index for index in range(len(current)) if slots[index] is None]
+        for match in SequenceMatcher(None, [previous[index] for index in old_indices],
+                                     [current[index] for index in new_indices], autojunk=False).get_matching_blocks():
+            for offset in range(match.size):
+                old_index, new_index = old_indices[match.a + offset], new_indices[match.b + offset]
+                slots[new_index] = attributed[old_index]
+                used.add(old_index)
+        # A moved paragraph need not lie on the longest matching subsequence.
+        remaining = {}
+        for index, text in enumerate(previous):
+            if index not in used:
+                remaining.setdefault(text, []).append(attributed[index])
+        side = get(db, pid, version["other"]) if version["other"] else None
+        side_keys = {key(kept[sha]) for sha in json.loads(side["blocks"])} if side else set()
+        for index, text in enumerate(current):
+            if slots[index] is not None:
+                continue
+            if remaining.get(text):
+                slots[index] = remaining[text].pop(0)
+            else:
+                origin = side if side and text in side_keys else version
+                slots[index] = {"last_edited_at": origin["at"], "by": origin["by"], "version": origin["id"]}
+        previous, attributed = current, slots
+    # Expanded HTML for the current page keeps editor indices identical to versions.units().
+    sections = [{"index": index, "html": light(unit), "text": words(unit), **attributed[index]}
+                for index, unit in enumerate(units(page_of(db, latest)))]
+    return {"id": pid, "last_edited_at": row["last_edited_at"] or latest["at"], "last_active_at": row["last_active_at"],
+            "by": latest["by"], "version": latest["id"], "history_count": len(past), "sections": sections}
 
 
 def _hidden(diffs):

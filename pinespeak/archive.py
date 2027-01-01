@@ -15,7 +15,7 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import board, clips, failed, ink, news, references, reminders, versions
+from . import board, clips, failed, ink, models, news, references, reminders, versions
 from .commands import ON_AIR, initialize as initialize_commands, filed, own_words
 from .product_icons import product_id, words
 
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS prompt_revisions (
  text TEXT NOT NULL, created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS prompt_revisions_prompt ON prompt_revisions(prompt_id,id DESC);
 CREATE TABLE IF NOT EXISTS prompt_books (
- id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, removed_at REAL);
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL, removed_at REAL, parent TEXT);
 CREATE TABLE IF NOT EXISTS prompt_products (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, icon BLOB NOT NULL, source TEXT NOT NULL, crop TEXT NOT NULL,
  updated_at REAL NOT NULL, removed_at REAL);
@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS prompt_erased (
  seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, file TEXT, erased_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS prompt_book_pages (
  book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, added_at REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
+CREATE TABLE IF NOT EXISTS prompt_book_order (
+ book_id TEXT NOT NULL, prompt_id TEXT NOT NULL, place REAL NOT NULL, PRIMARY KEY(book_id,prompt_id));
+CREATE INDEX IF NOT EXISTS prompt_book_order_page ON prompt_book_order(prompt_id);
 """
 ID = r"^(?:recording|capture|note):[A-Za-z0-9_-]{1,80}$"
 VIEWS = ("all", "reminders", "ideas", "projects", "requests", "commands", "removed", "board", "failed", "updated", "stagefright", "short")
@@ -51,11 +54,14 @@ REVISION_SECONDS = 600
 DAY = "coalesce(filed_day,date(spoken_at,'unixepoch','localtime'))"
 PLACE = "coalesce(place,spoken_at)"
 LEVELS = 2  # subpages, and subpages of those
+BOOK_LEVELS = 16  # including the root notebook
+_UNSET = object()
 _ADDED = {"reminder": "INTEGER NOT NULL DEFAULT 0", "reminder_set": "INTEGER NOT NULL DEFAULT 0", "due_at": "REAL", "due_set": "INTEGER NOT NULL DEFAULT 0",
+          "last_edited_at": "REAL", "last_active_at": "REAL",
           "reminded_at": "REAL", "done_at": "REAL",  # see reminders.py
           "learned_for": "TEXT",  # the wording whose corrections were already learned from, see learning.py
           "ink": "TEXT",  # what is drawn on the page, see ink.py
-          "filed_day": "TEXT", "place": "REAL", "parent": "TEXT",
+          "filed_day": "TEXT", "place": "REAL", "parent": "TEXT", "thumbnail": "TEXT",
           "origin": "TEXT",  # the spoken entry these words were taken out of: program, computer and device are those of it
           "inline_in": "TEXT",  # the page these words were spoken into: they stand there, not in the lists
           "unread": "INTEGER NOT NULL DEFAULT 0",
@@ -193,7 +199,7 @@ def clip_time(session_id):
 
 
 def initialize(db, history_query):
-    db.executescript(SCHEMA + board.SCHEMA + references.SCHEMA)
+    db.executescript(SCHEMA + board.SCHEMA + models.SCHEMA + references.SCHEMA)
     from . import rewrite
     db.executescript(rewrite.SCHEMA)
     from . import ownwords
@@ -202,6 +208,9 @@ def initialize(db, history_query):
     for name, kind in _ADDED.items():
         if name not in have:
             db.execute(f"ALTER TABLE prompts ADD COLUMN {name} {kind}")
+    if "parent" not in {r["name"] for r in db.execute("PRAGMA table_info(prompt_books)")}:
+        db.execute("ALTER TABLE prompt_books ADD COLUMN parent TEXT")
+    db.execute("CREATE INDEX IF NOT EXISTS prompt_books_parent ON prompt_books(parent)")
     if "inline_in" not in have:  # casual speak used to keep them as subpages
         row = db.execute("SELECT value FROM library_metadata WHERE key='casual_speak'").fetchone()
         for a in json.loads(row["value"]).get("added", []) if row else []:
@@ -211,6 +220,20 @@ def initialize(db, history_query):
     from . import stagefright
     stagefright.setup(db)
     db.executescript(versions.SCHEMA)
+    if "last_edited_at" not in have:
+        db.execute("UPDATE prompts SET last_edited_at=coalesce((SELECT max(at) FROM page_versions v WHERE v.prompt_id=prompts.id AND v.main=1),updated_at)")
+    # Content dates are independent of filing, tags, sync and explicitly reported viewing activity.
+    # Triggers also cover content written by the capture pipeline, rather than only editor saves.
+    db.executescript("""
+        CREATE TRIGGER IF NOT EXISTS prompt_content_created AFTER INSERT ON prompts
+        WHEN NEW.last_edited_at IS NULL BEGIN
+          UPDATE prompts SET last_edited_at=NEW.updated_at WHERE id=NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS prompt_content_edited AFTER UPDATE OF page,text,title ON prompts
+        WHEN OLD.page IS NOT NEW.page OR OLD.text IS NOT NEW.text OR OLD.title IS NOT NEW.title BEGIN
+          UPDATE prompts SET last_edited_at=NEW.updated_at WHERE id=NEW.id;
+        END;
+    """)
     db.executescript(clips.SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS prompts_due ON prompts(due_at) WHERE reminder=1 AND done_at IS NULL")
     initialize_commands(db)
@@ -285,6 +308,7 @@ _WENT = re.compile(r'(?<!\S)(program|project|tab|pc|person):"((?:[^"\\]|\\.)*)"'
 
 # When and into what it was said: device:"Pendant" date:"Wednesday" date:"2026-12" time:"2026-12-30 15" time:"last 12 hours"
 _WHEN = re.compile(r'(?<!\S)(device|date|time):"([^"\\]*)"', re.I)
+_EDITED = re.compile(r'(?<!\S)(edited|active):(?:"([^"\\]*)"|([^\s"]+))', re.I)
 _HEARD = {"pendant": ("clip", "watch"), "watch mode": ("watch",), "nabu": ("nabu",), "live link": ("live_link",), "quick clipboard": ("quick_clipboard",),
           "pinevoice": ("pinevoice",), "pine box": ("pinebox",)}
 _WEEK = ("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
@@ -303,6 +327,20 @@ def _when(part, said):
         return f"{DAY}||strftime(' %H',spoken_at,'unixepoch','localtime')=?", [said]
     if part == "time" and (hours := re.fullmatch(r"last (\d{1,4}) hours?", said)):
         return "spoken_at>=?", [time.time() - int(hours[1]) * 3600]
+    return "0", []
+
+
+def _edit_when(part, value):
+    """Date prefixes and relative windows for document edits or explicit foreground activity."""
+    column = "prompts.last_edited_at" if part == "edited" else "prompts.last_active_at"
+    value = " ".join(value.casefold().split())
+    if re.fullmatch(r"\d{4}(-\d\d){0,2}", value):
+        return f"substr(date({column},'unixepoch','localtime'),1,?)=?", [len(value), value]
+    if re.fullmatch(r"\d{4}-\d\d-\d\d \d\d", value):
+        return f"strftime('%Y-%m-%d %H',{column},'unixepoch','localtime')=?", [value]
+    if hours := re.fullmatch(r"last (\d{1,4}) (hours?|days?)", value):
+        seconds = int(hours[1]) * (86400 if hours[2].startswith("day") else 3600)
+        return f"{column}>=?", [time.time() - seconds]
     return "0", []
 
 
@@ -340,13 +378,22 @@ AWAY = "*away"  # in place of a product: what the pendant heard while no compute
 _TAGGED = re.compile(r"\*(program|project|pc|source|person):(.+)", re.S)
 
 
-def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False, parts=False):
+def _where(view="all", q="", project=None, day=None, book=None, failures=False, inline=False, parts=False, workspace=None):
     went = lambda part: f"went('{part}',{_APP},{_PC},prompts.source,prompts.logged_at,prompts.board,{_HOW},(SELECT video FROM stagefright s WHERE s.prompt=prompts.id))"
-    whole, q = q, _WHEN.sub(" ", q)  # a day or a device is a list like any other, only words are a search
+    whole, q = q, _EDITED.sub(" ", _WHEN.sub(" ", q))  # dates/devices are filters; remaining words are a search
     in_project = f"(projects!='[]' OR {went('project')} IS NOT NULL)"
     clauses, args = ["removed_at IS NOT NULL" if view == "removed" else "removed_at IS NULL"], []
     clauses += {"ideas": ["idea=1"], "reminders": ["reminder=1"], "projects": [in_project], "commands": ["run.id IS NOT NULL"],
                 "requests": ["idea=0", "reminder=0", "NOT " + in_project, "run.id IS NULL", "board=0"], "board": ["board=1"], "updated": ["prompts.id IN (SELECT page FROM prompt_touched)"], "failed": failed.WHERE, "stagefright": ["prompts.source='stagefright'"], "short": ["prompts.source='stagefright'", failed.SHORT]}.get(view, [])
+    if workspace:
+        member = ("EXISTS(SELECT 1 FROM prompt_book_pages bp JOIN prompt_books b ON b.id=bp.book_id "
+                  "WHERE bp.prompt_id=prompts.id AND b.removed_at IS NULL)")
+        clauses.append(member if workspace == "notebooks" else "NOT " + member)
+        if not inline:
+            clauses.append("NOT EXISTS(SELECT 1 FROM prompts host WHERE host.id=prompts.inline_in AND host.removed_at IS NULL)")
+        if workspace == "notebooks" and view == "ideas":
+            clauses.remove("idea=1")
+            clauses.append("(idea=1 OR EXISTS(SELECT 1 FROM prompts child WHERE child.inline_in=prompts.id AND child.idea=1 AND child.removed_at IS NULL))")
     if view != "removed" and not parts:
         from .stagefright import WHOLE
         clauses.append(WHOLE)
@@ -367,6 +414,10 @@ def _where(view="all", q="", project=None, day=None, book=None, failures=False, 
         clauses.append("(run.id IS NULL OR run.state='late' OR run.target NOT IN (" + ",".join(f"'{t}'" for t in ON_AIR) + "))")
     for m in _WHEN.finditer(whole):
         clause, more = _when(m[1].lower(), m[2])
+        clauses.append(clause)
+        args += more
+    for m in _EDITED.finditer(whole):
+        clause, more = _edit_when(m[1].lower(), m[2] if m[2] is not None else m[3])
         clauses.append(clause)
         args += more
     for m in _WENT.finditer(q):
@@ -417,7 +468,7 @@ _SESSION = ("CASE WHEN prompts.source='note' THEN NULL WHEN @ LIKE 'recording:%'
 _TRACE = "(SELECT t.@ FROM dictation_traces t WHERE t.session_id=" + _SESSION + ")"
 _PC, _APP, _HOW = (_TRACE.replace("@", name) for name in ("client_name", "target_app", "delivery_mode"))
 _PC = "coalesce((SELECT pc FROM stagefright s WHERE s.prompt=prompts.id)," + _PC + ")"
-_COLUMNS = ("SELECT prompts.*," + DAY + " AS day," + PLACE + " AS sort_place,"
+_COLUMNS = ("SELECT prompts.*,coalesce((SELECT json_group_array(bp.book_id) FROM prompt_book_pages bp JOIN prompt_books b ON b.id=bp.book_id WHERE bp.prompt_id=prompts.id AND b.removed_at IS NULL),'[]') AS notebooks," + DAY + " AS day," + PLACE + " AS sort_place,"
             "(SELECT json_group_array(json_object('id',id,'name',name,'kind',kind,'size',size,'count',n,'look',(SELECT chosen_at FROM file_looks l WHERE l.file=id))) FROM (SELECT min(id) AS id,CASE top WHEN '' THEN name ELSE top END AS name,"
             "CASE top WHEN '' THEN kind ELSE 'Folders' END AS kind,sum(size) AS size,count(*) AS n,top='' AS loose "
             "FROM prompt_files f WHERE f.page=prompts.id GROUP BY top,CASE top WHEN '' THEN id END ORDER BY loose,2 COLLATE NOCASE)) AS files,"
@@ -532,10 +583,11 @@ def _view(row):
         names = list(dict.fromkeys([*spoken_for(went), *names]))
     return {"id": item["id"], "source": item["source"], "title": item["title"] or begin(reminders.titled(item["auto_title"] or title) if item["reminder"] else item["auto_title"] or title), "steps": steps, "own_title": item["title"],
             "text": item["text"], "page": item["page"], "ink": json.loads(item["ink"]) if item["ink"] else None, "original": item["original"], "spoken_at": item["spoken_at"],
-            "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names,
+            "day": item["day"], "updated_at": item["updated_at"], "tags": json.loads(item["tags"]), "projects": names, "notebooks": json.loads(item["notebooks"]),
+            "last_edited_at": item["last_edited_at"], "last_active_at": item["last_active_at"],
             "people": [n for n in people_in(item["text"]) if n.casefold() != ((went or {}).get("person") or "").casefold()],
             "idea": bool(item["idea"]), "reminder": bool(item["reminder"]), "due": item["due_at"], "done": item["done_at"] is not None, "removed": item["removed_at"] is not None, "edited": item["page"] is not None,
-            "place": item["sort_place"], "parent": item["parent"], "unread": bool(item["unread"]), "versions": item["versions"],
+            "place": item["sort_place"], "parent": item["parent"], "thumbnail": item["thumbnail"], "unread": bool(item["unread"]), "versions": item["versions"],
             "whole": bool(item["whole"]), "failed": "noise" if item["noise"] else failed.kind(item["text"]), "short": failed.words(item["text"]), "board": bool(item["board"]), "files": json.loads(item["files"]), "added": json.loads(item["added"]), "touched": item["touched_at"], "conflicts": item["conflicts"], "proposals": item["proposals"],
             "audio": bool(item["has_audio"]), "seconds": item["audio_seconds"] if item["source"] != "stagefright" else item["video_seconds"], "video": item["video"], "pc": (item["pc"] or "").rsplit("@", 1)[-1].strip() or None, "app": app_name(item["app"]) or (went or {}).get("app"), "where": went,
             "command": None if not item["command_name"] else {"run": item["command_run"], "name": item["command_name"], "target": item["command_target"],
@@ -547,8 +599,16 @@ def listing(db, limit=500, offset=0, order="newest", **where):
     sql, args = _where(**where)
     way = "ASC" if order == "oldest" else "DESC"
     total = db.execute("SELECT count(*)" + sql, args).fetchone()[0]
-    order_by = f"touched_at {way},seq {way}" if where.get("view") == "updated" else f"{DAY} {way},{PLACE} {way},seq {way}"
-    rows = db.execute(_COLUMNS + sql + f" ORDER BY {order_by} LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
+    columns = _COLUMNS
+    if order in ("edited", "active"):
+        order_by = ("last_edited_at" if order == "edited" else "last_active_at") + " DESC,seq DESC"
+    elif order == "notebook":
+        position = notebook_place_sql(where.get("book"))
+        columns = columns.replace(PLACE + " AS sort_place", position + " AS sort_place")
+        order_by = "sort_place ASC,seq ASC"
+    else:
+        order_by = f"touched_at {way},seq {way}" if where.get("view") == "updated" else f"{DAY} {way},{PLACE} {way},seq {way}"
+    rows = db.execute(columns + sql + f" ORDER BY {order_by} LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
     return {"items": [_view(r) for r in rows], "total": total, "limit": limit, "offset": offset}
 
 
@@ -557,8 +617,8 @@ def days(db, **where):
     sql, args = _where(**where)
     rows = db.execute("SELECT " + DAY + " AS day,count(*) AS count,sum(idea) AS ideas" + sql + " GROUP BY day ORDER BY day DESC", args)
     items = [dict(r) for r in rows]
-    counts = {view: db.execute("SELECT count(*)" + _where(view)[0]).fetchone()[0] for view in VIEWS}
-    counts["reminders"] = db.execute("SELECT count(*)" + _where("reminders")[0] + " AND done_at IS NULL").fetchone()[0]
+    counts = {view: db.execute("SELECT count(*)" + _where(view, workspace=where.get("workspace"))[0]).fetchone()[0] for view in VIEWS}
+    counts["reminders"] = db.execute("SELECT count(*)" + _where("reminders", workspace=where.get("workspace"))[0] + " AND done_at IS NULL").fetchone()[0]
     changed = news.latest(db)
     newest = db.execute("SELECT max(logged_at)" + _where("reminders")[0] + " AND done_at IS NULL").fetchone()[0]
     return {"items": items, "counts": counts, "reminded": newest or 0, "changed": changed, "books": books(db), "products": products_changed(db)}
@@ -594,29 +654,111 @@ def kinds(db):
 def books(db):
     """Notebooks made by hand. A page can be in several, and stays under its day as well."""
     return [dict(r) for r in db.execute(
-        "SELECT b.id,b.name,(SELECT count(*) FROM prompt_book_pages bp JOIN prompts p ON p.id=bp.prompt_id "
+        "SELECT b.id,b.name,b.parent,(SELECT count(*) FROM prompt_book_pages bp JOIN prompts p ON p.id=bp.prompt_id "
         "WHERE bp.book_id=b.id AND p.removed_at IS NULL) AS count FROM prompt_books b WHERE b.removed_at IS NULL ORDER BY b.name COLLATE NOCASE")]
 
 
-def save_book(db, bid=None, name=None, add=(), drop=(), removed=None):
+def _book_parent(db, bid, parent):
+    """Validate the complete moved subtree before changing any rows."""
+    parents = {r["id"]: r["parent"] for r in db.execute("SELECT id,parent FROM prompt_books WHERE removed_at IS NULL")}
+    if parent is not None and parent not in parents:
+        raise KeyError(parent)
+    parents[bid] = parent
+    for start in parents:
+        seen, at = set(), start
+        while at is not None:
+            if at in seen:
+                raise ValueError("A notebook cannot go inside itself or its descendants")
+            seen.add(at)
+            if len(seen) > BOOK_LEVELS:
+                raise ValueError(f"Notebooks can go {BOOK_LEVELS} levels deep")
+            at = parents.get(at)
+
+
+def _memberships(db, pid):
+    return [r[0] for r in db.execute("SELECT bp.book_id FROM prompt_book_pages bp JOIN prompt_books b ON b.id=bp.book_id "
+                                   "WHERE bp.prompt_id=? AND b.removed_at IS NULL ORDER BY bp.book_id", (pid,))]
+
+
+def notebook_place_sql(book_id=None, alias="prompts"):
+    """An effective notebook position, also used by the portable folder index."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", alias):
+        raise ValueError("Invalid page table alias")
+    if book_id is not None and not re.fullmatch(r"[0-9a-f]{32}", book_id):
+        raise ValueError("Invalid notebook id")
+    if book_id is not None:
+        position = f"SELECT o.place FROM prompt_book_order o WHERE o.book_id='{book_id}' AND o.prompt_id={alias}.id"
+    else:
+        position = ("SELECT min(o.place) FROM prompt_book_order o JOIN prompt_book_pages bp "
+                    "ON bp.book_id=o.book_id AND bp.prompt_id=o.prompt_id JOIN prompt_books b ON b.id=o.book_id "
+                    f"WHERE o.prompt_id={alias}.id AND b.removed_at IS NULL")
+    return f"coalesce(({position}),{alias}.place,{alias}.spoken_at)"
+
+
+def notebook_order(db, book_id):
+    """All active page IDs in the same stable order as the notebook page list."""
+    return [row[0] for row in db.execute(
+        "SELECT p.id FROM prompts p JOIN prompt_book_pages bp ON bp.prompt_id=p.id "
+        "JOIN prompt_books b ON b.id=bp.book_id WHERE bp.book_id=? AND b.removed_at IS NULL "
+        "AND p.removed_at IS NULL AND p.inline_in IS NULL ORDER BY " + notebook_place_sql(book_id, "p") + ",p.seq", (book_id,))]
+
+
+def _set_memberships(db, ids, books, now):
+    for pid in ids:
+        old = [row[0] for row in db.execute("SELECT book_id FROM prompt_book_order WHERE prompt_id=?", (pid,))]
+        for bid in set(old) - set(books):
+            db.execute("DELETE FROM prompt_book_order WHERE book_id=? AND prompt_id=?", (bid, pid))
+        db.execute("DELETE FROM prompt_book_pages WHERE prompt_id=?", (pid,))
+        db.executemany("INSERT INTO prompt_book_pages VALUES(?,?,?)", [(bid, pid, now) for bid in books])
+        db.execute("UPDATE prompts SET updated_at=? WHERE id=?", (now, pid))
+
+
+def save_book(db, bid=None, name=None, add=(), drop=(), removed=None, parent=_UNSET):
     now = time.time()
     if name is not None:
         name = re.sub(r"\s+", " ", name).strip()
         if not name:
             raise ValueError("Give the notebook a name")
-    if bid is None:
-        bid = uuid.uuid4().hex
-        db.execute("INSERT INTO prompt_books(id,name,created_at,updated_at) VALUES(?,?,?,?)", (bid, name, now, now))
-    elif not db.execute("UPDATE prompt_books SET name=coalesce(?,name),updated_at=? WHERE id=?", (name, now, bid)).rowcount:
+    old = db.execute("SELECT * FROM prompt_books WHERE id=?", (bid,)).fetchone() if bid else None
+    if bid and old is None:
         raise KeyError(bid)
+    if old is None and name is None:
+        raise ValueError("Give the notebook a name")
+    if old is not None and old["removed_at"] is not None and removed is not False:
+        raise KeyError(bid)
+    bid = bid or uuid.uuid4().hex
+    home = (old["parent"] if old else None) if parent is _UNSET else parent
+    _book_parent(db, bid, home)
+    adding, dropping = set(), set()
+    for pid in add:
+        row = db.execute("SELECT parent FROM prompts WHERE id=? AND removed_at IS NULL", (pid,)).fetchone()
+        if row is None:
+            raise KeyError(pid)
+        adding.update([pid, *(r["id"] for r in _below(db, pid))])
+        # A child must remain reachable when filtering the notebook to its pages.
+        up, seen = row["parent"], set()
+        while up and up not in seen:
+            seen.add(up)
+            adding.add(up)
+            row = db.execute("SELECT parent FROM prompts WHERE id=?", (up,)).fetchone()
+            up = row and row["parent"]
+    for pid in drop:
+        dropping.update([pid, *(r["id"] for r in _below(db, pid))])
+    if old is None:
+        db.execute("INSERT INTO prompt_books(id,name,created_at,updated_at,parent) VALUES(?,?,?,?,?)", (bid, name, now, now, home))
+    else:
+        db.execute("UPDATE prompt_books SET name=coalesce(?,name),updated_at=?,parent=? WHERE id=?", (name, now, home, bid))
     if removed is not None:
         db.execute("UPDATE prompt_books SET removed_at=? WHERE id=?", (now if removed else None, bid))
-    for pid in add:
-        if not db.execute("SELECT 1 FROM prompts WHERE id=?", (pid,)).fetchone():
-            raise KeyError(pid)
+        if removed:
+            db.execute("UPDATE prompt_books SET parent=?,updated_at=? WHERE parent=?", (home, now, bid))
+    for pid in adding:
         db.execute("INSERT OR IGNORE INTO prompt_book_pages VALUES(?,?,?)", (bid, pid, now))
-    for pid in drop:
+    for pid in dropping:
         db.execute("DELETE FROM prompt_book_pages WHERE book_id=? AND prompt_id=?", (bid, pid))
+        db.execute("DELETE FROM prompt_book_order WHERE book_id=? AND prompt_id=?", (bid, pid))
+    for pid in adding | dropping:
+        db.execute("UPDATE prompts SET updated_at=? WHERE id=?", (now, pid))
     return next((b for b in books(db) if b["id"] == bid), {"id": bid})
 
 
@@ -632,19 +774,36 @@ def marked_lines(db):
     return found
 
 
-def get(db, pid):
-    return _view(db.execute(_COLUMNS + _where("all", failures=True, parts=True)[0].replace("removed_at IS NULL", "prompts.id=?"), (pid,)).fetchone())
+def get(db, pid, book=None):
+    columns = _COLUMNS.replace(PLACE + " AS sort_place", notebook_place_sql(book) + " AS sort_place") if book else _COLUMNS
+    return _view(db.execute(columns + _where("all", failures=True, parts=True)[0].replace("removed_at IS NULL", "prompts.id=?"), (pid,)).fetchone())
 
 
-def create(db, page, title=None, tags=(), idea=False, board=False, empty=False):
+def create(db, page, title=None, tags=(), idea=False, board=False, empty=False, parent=None, book=None):
     page = clean(page)
     text = plain(page)
     if not text and not empty:
         raise ValueError("The page is empty")
+    if book and not db.execute("SELECT 1 FROM prompt_books WHERE id=? AND removed_at IS NULL", (book,)).fetchone():
+        raise KeyError(book)
+    home = None
+    books = [book] if book else []
+    if parent:
+        home = db.execute("SELECT " + DAY + " AS day FROM prompts WHERE id=? AND removed_at IS NULL", (parent,)).fetchone()
+        if home is None:
+            raise KeyError(parent)
+        if _depth(db, parent) > LEVELS:
+            raise ValueError("Subpages can go two levels deep")
+        books = _memberships(db, parent)
+        if book and book not in books:
+            raise ValueError("The parent page is not in this notebook")
     now, pid = time.time(), "note:" + uuid.uuid4().hex
     db.execute("INSERT INTO prompts(id,source,original,text,page,title,spoken_at,logged_at,updated_at,tags,projects,idea,idea_set,board)"
                " VALUES(?,'note',?,?,?,?,?,?,?,?,?,?,?,?)", (pid, text, text, page, title or None, now, now, now, json.dumps(list(tags)),
                                                        json.dumps(projects_in(text, tags)), int(idea or says_idea(text, tags)), int(idea), int(board)))
+    if home:
+        db.execute("UPDATE prompts SET parent=?,filed_day=? WHERE id=?", (parent, home["day"], pid))
+    _set_memberships(db, [pid], books, now)
     return get(db, pid)
 
 
@@ -673,9 +832,134 @@ def take_out(db, pid, page, keep=False):
                                                             json.dumps(projects_in(text, [])), int(says_idea(text, []))))
         if not keep:
             db.executemany("UPDATE prompts SET inline_in=? WHERE id=?", [(new, r["id"]) for r in said])
-    if not keep:
-        db.executemany("UPDATE prompt_files SET page=? WHERE id=? AND page=?", [(new, f, pid) for f in files])
+    _set_memberships(db, [new], _memberships(db, pid), now)
+    if files:
+        attachments = {r["id"]: r for r in board.of_page(db, pid)}
+        selected = set(files) & attachments.keys()
+        moving = set(selected)
+        registered = {r["file"]: dict(r) for r in db.execute("SELECT m.* FROM notebook_models m JOIN prompt_files f ON f.id=m.file WHERE f.page=?", (pid,))}
+        protected = set()
+        for fid, model in registered.items():
+            resources = set(json.loads(model["resources"])) | {model["preview"]}
+            if fid in selected:
+                moving.update(resources & attachments.keys())
+            else:
+                protected.update(resources)
+        for fid in selected:
+            if models.is_model(attachments[fid]["name"]) and fid not in registered:
+                # An older OBJ/FBX may have been pasted before resources were
+                # explicitly grouped. Keep its possible textures/materials.
+                moving.update(f for f, r in attachments.items() if not models.is_model(r["name"]))
+        expanded = set()
+        while pending := (moving & registered.keys()) - expanded:
+            for fid in pending:
+                saved = registered[fid]
+                moving.update((set(json.loads(saved["resources"])) | {saved["preview"]}) & attachments.keys())
+            expanded.update(pending)
+        # A repeated inline picture on the source page remains usable too.
+        original_refs = re.findall(r'data-file="([0-9a-f]{32})"', old["page"] or "")
+        protected.update(fid for fid in selected if original_refs.count(fid) > files.count(fid))
+        mapping = {}
+        for fid in sorted(moving):
+            row = attachments[fid]
+            if keep or fid not in selected or fid in protected:
+                mapping[fid] = board.add(db, new, row["name"], row["blob"], row["size"], row["sha256"], row["folder"])
+            else:
+                mapping[fid] = fid
+                db.execute("UPDATE prompt_files SET page=? WHERE id=?", (new, fid))
+                db.execute("UPDATE prompts SET thumbnail=NULL WHERE id=? AND thumbnail=?", (pid, fid))
+        for fid, mapped in mapping.items():
+            if db.execute("SELECT 1 FROM notebook_asset_files WHERE file=?", (fid,)).fetchone():
+                db.execute("INSERT OR IGNORE INTO notebook_asset_files VALUES(?)", (mapped,))
+            saved = registered.get(fid)
+            if saved:
+                preview = mapping.get(saved["preview"])
+                resources = json.dumps([mapping[i] for i in json.loads(saved["resources"]) if i in mapping])
+                db.execute("INSERT INTO notebook_models(file,preview,resources,source,view,updated_at) VALUES(?,?,?,?,?,?) "
+                           "ON CONFLICT(file) DO UPDATE SET preview=excluded.preview,resources=excluded.resources,source=excluded.source,view=excluded.view,updated_at=excluded.updated_at",
+                           (mapped, preview, resources, saved["source"], saved["view"], now))
+        if mapping:
+            remapped = re.sub(r'data-file="([0-9a-f]{32})"', lambda match: 'data-file="' + mapping.get(match[1], match[1]) + '"', page)
+            db.execute("UPDATE prompts SET page=?,updated_at=? WHERE id=?", (remapped, now, new))
+            if not keep:
+                db.execute("UPDATE prompts SET updated_at=? WHERE id=?", (now, pid))
     return get(db, new)
+
+
+def to_notebook(db, pid, name, selection=None):
+    """Add a page, or a copied selection and its resources, to a new notebook in one transaction."""
+    source = db.execute("SELECT id,page FROM prompts WHERE id=? AND removed_at IS NULL", (pid,)).fetchone()
+    if source is None:
+        raise KeyError(pid)
+    # Validate before making the notebook, so even callers without a transaction cannot leave an empty one.
+    page = None
+    if selection is not None:
+        owned = {row["id"] for row in board.of_page(db, pid)}
+        supplied = selection.get("html") or "<p>" + html.escape(selection.get("text") or "").replace("\n", "<br>") + "</p>"
+        # Rendered attachments may use blob URLs, deliberately stripped by the editor
+        # before sending. Restore their persisted picture or a neutral preview before
+        # the regular sanitizer; the data-file identity is what retains the real asset.
+        original_images = {}
+        class Images(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                fid = attrs.get("data-file")
+                if tag == "img" and fid in owned:
+                    original_images[fid] = self.get_starttag_text()
+        Images().feed(source["page"] or "")
+        class SelectionImages(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=False)
+                self.parts = []
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                raw, fid = self.get_starttag_text(), attrs.get("data-file")
+                if fid and fid not in owned:
+                    raise ValueError("The selection contains an attachment from another page")
+                if tag == "img" and fid and not _PICTURE.fullmatch(attrs.get("src") or ""):
+                    raw = original_images.get(fid) or '<img data-file="' + fid + '" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=">'
+                self.parts.append(raw)
+            def handle_startendtag(self, tag, attrs):
+                self.handle_starttag(tag, attrs)
+            def handle_endtag(self, tag):
+                self.parts.append("</" + tag + ">")
+            def handle_data(self, data):
+                self.parts.append(data)
+            def handle_entityref(self, name):
+                self.parts.append("&" + name + ";")
+            def handle_charref(self, name):
+                self.parts.append("&#" + name + ";")
+        prepared = SelectionImages()
+        prepared.feed(supplied)
+        page = clean("".join(prepared.parts))
+        refs = set(re.findall(r'data-file="([0-9a-f]{32})"', page))
+        if refs - owned:
+            raise ValueError("The selection contains an attachment from another page")
+        if not plain(page).strip() and not refs:
+            raise ValueError("Select some text or an attached asset first")
+    book = save_book(db, name=name)
+    if page is None:
+        book = save_book(db, book["id"], add=[pid])
+        made = get(db, pid)
+    else:
+        made = take_out(db, pid, page, keep=True)
+        _set_memberships(db, [made["id"]], [book["id"]], time.time())
+        versions.ensure(db, made["id"])
+        made = get(db, made["id"])
+        book = next(b for b in books(db) if b["id"] == book["id"])
+    return {"book": book, "page": made}
+
+
+def active(db, pid, now=None):
+    """Explicit visible foreground activity; polling/read/export does not count as activity."""
+    row = db.execute("SELECT last_active_at FROM prompts WHERE id=? AND removed_at IS NULL", (pid,)).fetchone()
+    if row is None:
+        raise KeyError(pid)
+    now = time.time() if now is None else now
+    changed = row[0] is None or now - row[0] >= 30
+    if changed:
+        db.execute("UPDATE prompts SET last_active_at=? WHERE id=?", (now, pid))
+    return {"id": pid, "last_active_at": now if changed else row[0], "changed": changed}
 
 
 def put_inline(db, pid, page):
@@ -685,6 +969,7 @@ def put_inline(db, pid, page):
     if not db.execute("UPDATE prompts SET inline_in=?,updated_at=? WHERE id=? AND source!='note'", (page, time.time(), pid)).rowcount:
         raise KeyError(pid)
     db.execute("UPDATE prompt_files SET page=? WHERE page=?", (page, pid))  # its screenshot is shown where the words are
+    db.execute("UPDATE prompts SET thumbnail=NULL WHERE id=?", (pid,))
 
 
 def said_in(db, page):
@@ -706,6 +991,11 @@ def update(db, pid, changes, actor, by=None, other=None, kind=None, note=""):
     kind, raw = pid.split(":", 1)
     if "title" in changes:
         sets["title"] = re.sub(r"\s+", " ", changes["title"] or "").strip()[:200] or None
+    if "thumbnail" in changes:
+        thumbnail = changes["thumbnail"]
+        if thumbnail is not None and not db.execute("SELECT 1 FROM prompt_files WHERE id=? AND page=? AND kind='Pictures'", (thumbnail, pid)).fetchone():
+            raise ValueError("Choose an image attached to this page for its thumbnail")
+        sets["thumbnail"] = thumbnail
     if "page" in changes:
         if changes["page"] is None:  # back to the words as first heard
             sets["page"], text = None, own_words(db, row["original"])
@@ -783,7 +1073,7 @@ def delete(db, pid):
         return False
     now = time.time()
     db.execute("UPDATE prompts SET parent=?,updated_at=? WHERE parent=?", (row["parent"], now, pid))
-    for table in ("prompt_revisions", "prompt_variants", "prompt_book_pages", "command_runs", *versions.TABLES):
+    for table in ("prompt_revisions", "prompt_variants", "prompt_book_pages", "prompt_book_order", "command_runs", *versions.TABLES):
         db.execute(f"DELETE FROM {table} WHERE prompt_id=?", (pid,))
     db.execute("DELETE FROM mostly_noise WHERE id=?", (pid,))
     references.forget_page(db, pid)
@@ -800,16 +1090,42 @@ def below(db, pid):
     return out
 
 
+def tree_ids(db, pid, limit=2000):
+    """Active root and descendants for a whole-tree action, with explicit overflow."""
+    if not db.execute("SELECT 1 FROM prompts WHERE id=? AND removed_at IS NULL", (pid,)).fetchone():
+        raise KeyError(pid)
+    rows = _page_tree(db, pid, active=True, limit=limit + 1)
+    return {"ids": [r["id"] for r in rows[:limit]], "more": len(rows) > limit,
+            "depths": {r["id"]: r["depth"] for r in rows[:limit]}, "max_depth": max(r["depth"] for r in rows), "levels": LEVELS}
+
+
+def _page_tree(db, pid, active=False, limit=50001):
+    rows = db.execute("WITH RECURSIVE tree(id,depth,path,cycle) AS (SELECT id,0,','||id||',',0 FROM prompts WHERE id=? UNION ALL "
+                      "SELECT p.id,t.depth+1,t.path||p.id||',',instr(t.path,','||p.id||',')>0 FROM prompts p JOIN tree t ON p.parent=t.id "
+                      "WHERE t.cycle=0 AND t.depth<10" + (" AND p.removed_at IS NULL" if active else "") + ") "
+                      "SELECT id,depth,cycle FROM tree LIMIT ?", (pid, limit)).fetchall()
+    if any(row["cycle"] or row["depth"] >= 10 for row in rows):
+        raise ValueError("The page hierarchy is cyclic or too deep")
+    return rows
+
+
 def _below(db, pid):
     """Every page under this one, with how deep it is."""
-    return db.execute("WITH RECURSIVE below(id,depth) AS (SELECT id,1 FROM prompts WHERE parent=? UNION "
-                      "SELECT p.id,depth+1 FROM prompts p JOIN below ON p.parent=below.id WHERE depth<10) SELECT id,depth FROM below", (pid,)).fetchall()
+    rows = _page_tree(db, pid)
+    if len(rows) > 50000:
+        raise ValueError("This page has too many subpages to move at once")
+    return rows[1:]
 
 
 def _depth(db, pid):
-    depth = 0
-    while pid and depth < 10:
+    depth, seen = 0, set()
+    while pid:
+        if pid in seen or depth >= 10:
+            raise ValueError("The page hierarchy is cyclic or too deep")
+        seen.add(pid)
         row = db.execute("SELECT parent FROM prompts WHERE id=?", (pid,)).fetchone()
+        if row is None:
+            raise KeyError(pid)
         pid, depth = row and row["parent"], depth + 1
     return depth
 
@@ -838,43 +1154,133 @@ def _room(db, day, parent, anchor, side, moving, count):
     raise ValueError("These pages could not be put in order")
 
 
-def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=False):
+def _book_room(db, book, parent, anchor, side, moving, count, now):
+    """Free positions between active siblings, without changing their recorded days."""
+    position = notebook_place_sql(book, "p")
+    for _ in range(2):
+        near = [(row["id"], row["position"]) for row in db.execute(
+            "SELECT p.id," + position + " AS position FROM prompts p JOIN prompt_book_pages bp ON bp.prompt_id=p.id "
+            "WHERE bp.book_id=? AND p.parent IS ? AND p.removed_at IS NULL AND p.inline_in IS NULL ORDER BY position,p.seq",
+            (book, parent)) if row["id"] not in moving]
+        ids = [pid for pid, _ in near]
+        at = len(near) if anchor is None else ids.index(anchor) + (side == "later")
+        low = near[at - 1][1] if at else None
+        high = near[at][1] if at < len(near) else None
+        if low is None and high is None:
+            return list(range(count))
+        if low is None:
+            return [high - count + n for n in range(count)]
+        if high is None:
+            return [low + n + 1 for n in range(count)]
+        step = (high - low) / (count + 1)
+        if step > 1e-4:
+            return [low + step * (n + 1) for n in range(count)]
+        for n, (pid, _) in enumerate(near):
+            db.execute("INSERT OR REPLACE INTO prompt_book_order VALUES(?,?,?)", (book, pid, n))
+            db.execute("UPDATE prompts SET updated_at=? WHERE id=?", (now, pid))
+    raise ValueError("These notebook pages could not be put in order")
+
+
+def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=False, book=_UNSET):
     """Move or copy pages to a day, under a page, or next to one. `ids` are in reading order.
 
     Subpages travel with a page that moves. A copy is a new page: the record of what was said stays put."""
     ids = list(dict.fromkeys(ids))
+    if not ids:
+        raise ValueError("Choose at least one page")
+    if side not in ("earlier", "later"):
+        raise ValueError("Choose before or after the target page")
     rows = {i: db.execute("SELECT *," + DAY + " AS day FROM prompts WHERE id=?", (i,)).fetchone() for i in ids}
     if None in rows.values():
         raise KeyError(ids)
+    if any(row["removed_at"] is not None for row in rows.values()):
+        raise ValueError("Restore removed pages before moving them")
+    if any(row["inline_in"] is not None for row in rows.values()):
+        raise ValueError("Words inside a page must be taken out before moving them")
+    books = None
+    if book is not _UNSET:
+        if book is not None and not db.execute("SELECT 1 FROM prompt_books WHERE id=? AND removed_at IS NULL", (book,)).fetchone():
+            raise KeyError(book)
+        books = [book] if book else []
+    home = None
     if parent:
-        home = db.execute("SELECT " + DAY + " AS day FROM prompts WHERE id=?", (parent,)).fetchone()
+        home = db.execute("SELECT *," + DAY + " AS day FROM prompts WHERE id=? AND removed_at IS NULL AND inline_in IS NULL", (parent,)).fetchone()
         if home is None:
             raise KeyError(parent)
-        day = home["day"]
-    day = day or rows[ids[0]]["day"]
+        parent_books = _memberships(db, parent)
+        if book is not _UNSET and book is not None and book not in parent_books:
+            raise ValueError("The parent page is not in this notebook")
+        if book is None and parent_books:
+            raise ValueError("A notebook subpage must stay in its parent's notebook")
+        if book is _UNSET:
+            books = parent_books
+    order_books = books or []
+    keep_days = bool(order_books) and day is None
+    day = (home["day"] if home else day) or rows[ids[0]]["day"]
     top = []  # pages whose own parent is not travelling with them
     for i in ids:
-        up, seen = rows[i]["parent"], 0
-        while up and up not in rows and seen < 10:
+        up, seen = rows[i]["parent"], {i}
+        while up and up not in rows:
+            if up in seen or len(seen) >= 10:
+                raise ValueError("The page hierarchy is cyclic or too deep")
+            seen.add(up)
             row = db.execute("SELECT parent FROM prompts WHERE id=?", (up,)).fetchone()
-            up, seen = row and row["parent"], seen + 1
+            up = row and row["parent"]
         if not up:
             top.append(i)
+    if not top:
+        raise ValueError("The page hierarchy is cyclic")
     below = {i: _below(db, i) for i in ids}
-    if parent and not copy and any(parent == i or parent in {r["id"] for r in below[i]} for i in ids):
+    travelling = {i for i in ids} | {r["id"] for i in top for r in below[i]}
+    if parent and not copy and parent in travelling:
         raise ValueError("A page cannot go under itself")
+    target = None
+    if anchor:
+        target = db.execute("SELECT *," + DAY + " AS day FROM prompts WHERE id=? AND removed_at IS NULL AND inline_in IS NULL", (anchor,)).fetchone()
+        if target is None:
+            raise KeyError(anchor)
+        if not copy and anchor in travelling:
+            raise ValueError("A page cannot be positioned relative to itself or its subpages")
+        if target["parent"] != parent:
+            raise ValueError("The target page is not at this parent level")
+        if order_books:
+            if any(bid not in _memberships(db, anchor) for bid in order_books):
+                raise ValueError("The target page is not in this notebook")
+        elif target["day"] != day:
+            raise ValueError("The target page is not on this day")
     tall = max((r["depth"] for i in top for r in below[i] if not copy or r["id"] in rows), default=0)
     if (_depth(db, parent) if parent else 0) + tall > LEVELS:
         raise ValueError("Subpages can go two levels deep")
     now = time.time()
-    places = _room(db, day, parent, anchor, side, set() if copy else set(top), len(top)) or [rows[i]["place"] or rows[i]["spoken_at"] for i in top]
+    moving = set() if copy else set(top)
+    # Remember sibling order before replacing a moved subtree's memberships.
+    carried_order = {}
+    if order_books:
+        for pid in (ids if copy else travelling):
+            memberships = _memberships(db, pid)
+            source_book = book if book in memberships else (memberships[0] if memberships else None)
+            carried_order[pid] = db.execute("SELECT " + notebook_place_sql(source_book) + " FROM prompts WHERE id=?", (pid,)).fetchone()[0]
+        book_spots = {bid: dict(zip(top, _book_room(db, bid, parent, anchor, side, moving, len(top), now))) for bid in order_books}
+        places = [rows[i]["place"] if rows[i]["place"] is not None else rows[i]["spoken_at"] for i in top]
+    else:
+        book_spots = {}
+        places = _room(db, day, parent, anchor, side, moving, len(top)) or [rows[i]["place"] if rows[i]["place"] is not None else rows[i]["spoken_at"] for i in top]
     spot, made = dict(zip(top, places)), {}
     if not copy:
         for i in top:
-            db.execute("UPDATE prompts SET filed_day=?,place=?,parent=?,updated_at=? WHERE id=?", (day, spot[i], parent, now, i))
+            db.execute("UPDATE prompts SET filed_day=?,place=?,parent=?,updated_at=? WHERE id=?",
+                       (rows[i]["filed_day"] if keep_days else day, spot[i], parent, now, i))
             for r in below[i]:
-                db.execute("UPDATE prompts SET filed_day=?,updated_at=? WHERE id=?", (day, now, r["id"]))
-        return [get(db, i) for i in ids]
+                if keep_days:
+                    db.execute("UPDATE prompts SET updated_at=? WHERE id=?", (now, r["id"]))
+                else:
+                    db.execute("UPDATE prompts SET filed_day=?,updated_at=? WHERE id=?", (day, now, r["id"]))
+            if books is not None:
+                _set_memberships(db, [i, *(r["id"] for r in below[i])], books, now)
+        for bid, positions in book_spots.items():
+            for pid in travelling:
+                db.execute("INSERT OR REPLACE INTO prompt_book_order VALUES(?,?,?)", (bid, pid, positions.get(pid, carried_order[pid])))
+        return [get(db, i, book=order_books[0] if order_books else None) for i in ids]
     for i in ids:
         made[i] = "note:" + uuid.uuid4().hex
     for i in ids:
@@ -882,12 +1288,17 @@ def arrange(db, ids, day=None, parent=None, anchor=None, side="later", copy=Fals
         db.execute("INSERT INTO prompts(id,source,original,text,page,title,spoken_at,logged_at,updated_at,tags,projects,projects_set,idea,idea_set,"
                    "filed_day,place,parent,board,ink) VALUES(?,'note',?,?,?,?,?,?,?,?,?,1,?,1,?,?,?,?,?)",
                    (made[i], row["text"], row["text"], row["page"], row["title"], row["spoken_at"], now, now, row["tags"], row["projects"], row["idea"],
-                    day, spot.get(i, row["place"] or row["spoken_at"]), parent if i in spot else made.get(row["parent"], parent), row["board"], row["ink"]))
+                    row["filed_day"] if keep_days else day, spot.get(i, row["place"] if row["place"] is not None else row["spoken_at"]),
+                    parent if i in spot else made.get(row["parent"], parent), row["board"], row["ink"]))
         page = row["page"]
-        for old, new in board.copy(db, i, made[i]).items():
+        files = board.copy(db, i, made[i])
+        for old, new in files.items():
             page = page and page.replace(f'data-file="{old}"', f'data-file="{new}"')
-        db.execute("UPDATE prompts SET page=? WHERE id=?", (page, made[i]))
-    return [get(db, i) for i in made.values()]
+        db.execute("UPDATE prompts SET page=?,thumbnail=? WHERE id=?", (page, files.get(row["thumbnail"]), made[i]))
+        _set_memberships(db, [made[i]], books if books is not None else _memberships(db, i), now)
+        for bid, positions in book_spots.items():
+            db.execute("INSERT OR REPLACE INTO prompt_book_order VALUES(?,?,?)", (bid, made[i], positions.get(i, carried_order[i])))
+    return [get(db, i, book=order_books[0] if order_books else None) for i in made.values()]
 
 
 def erased(db, after=0):

@@ -208,7 +208,10 @@ def test_real_transports_discovery_rtc_and_physical_button_lifecycle(isolated_se
         async with session_for(service, transport) as session:
             listing = await session.list_tools()
             by_name = {item.name: item for item in listing.tools}
-            assert len(by_name) == 62
+            assert len(by_name) == len(listing.tools), "MCP tool names must be unique"
+            assert by_name["pinenote_list_models"].annotations.readOnlyHint is True
+            assert by_name["pinenote_import_blender_clipboard"].annotations.readOnlyHint is False
+            assert by_name["pinenote_copy_model"].annotations.readOnlyHint is False
             assert by_name["pinespeak_list_command_targets"].annotations.readOnlyHint is True
             assert by_name["pinespeak_preview_voice_command"].annotations.readOnlyHint is True
             assert by_name["pinespeak_send_radio_command"].annotations.readOnlyHint is False

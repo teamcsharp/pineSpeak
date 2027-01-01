@@ -1,5 +1,26 @@
 const test=require('node:test'),assert=require('node:assert');
 const {installerProblem}=require('../integrations/pinespeak-live-link.cjs');
+
+test('explicit installation links and opens PineNote while local transcription is still loading',async()=>{
+  const {finishPineLinkInstall}=require('../integrations/pinespeak-live-link.cjs'),calls=[];
+  const result=await finishPineLinkInstall({running:true,ready:false,loading:true},' Its pine tree is by the clock.',async(...args)=>{
+    calls.push(args);return {ok:true,linked:true,ready:true,active_pc:true};
+  });
+  assert.deepEqual(calls,[['POST','/notebook/api/local/session',{open:true},45000]]);
+  assert.equal(result.notebook_linked,true);assert.equal(result.notebook_active,true);
+  assert.equal(result.ready,false);assert.match(result.message,/linked to PineNote/);assert.match(result.message,/by the clock/);
+});
+
+test('install reports a retryable PineNote connection failure without claiming this PC is linked',async()=>{
+  const {finishPineLinkInstall}=require('../integrations/pinespeak-live-link.cjs');
+  const failed=await finishPineLinkInstall({running:true,notebook_linked:true},'',async()=>{throw Error('Spark is offline');});
+  assert.equal(failed.ok,true);assert.equal(failed.notebook_linked,false);assert.equal(failed.notebook_active,false);
+  assert.match(failed.message,/Spark is offline/);
+  const unconfirmed=await finishPineLinkInstall({running:true},'',async()=>({ok:true,linked:true,ready:false,active_pc:false,detail:'Try linking again'}));
+  assert.equal(unconfirmed.notebook_linked,false);assert.match(unconfirmed.message,/Try linking again/);
+  const down=await finishPineLinkInstall({running:false},'',()=>assert.fail('No connection before PineLink starts'));
+  assert.equal(down.ok,false);assert.equal(down.notebook_linked,false);
+});
 test('a failed install says what is missing',()=>{
   const stderr='PineLink needs Python 3.10 or newer. Install it from python.org, then press the install \r\nbutton again.\r\nAt C:\\x\\install-pinelink.ps1:52 char:3\r\n+   throw "PineLink"\r\n';
   assert.equal(installerProblem({stderr}),'PineLink needs Python 3.10 or newer. Install it from python.org, then press the install button again.');

@@ -5,12 +5,134 @@ Press the pendant's button once, or triple-press Nabu, and it opens on the PC yo
 
 One press also shows the pendant's status, as always. Two presses open Clipboard History. Three presses start and end watch mode. **Pendant > Button presses** changes what one and three presses do: open PineNote, watch mode, a voice command, Nabu dictation, fetch recordings, or nothing. The pendant needs firmware 1.0.5, and reports presses only while idle (or in watch mode) and in Bluetooth range. History, which two presses open, closes again at the third. Double-pressing Nabu switches dictation mode on and off. The PineVoice speaker cannot do this: its firmware reports only the first press.
 
+## Installing and opening a session on this PC
+
+The PineLink install/update button in Pine Box installs the service, the tray icon
+and PineNote's desktop window, then explicitly links this computer and opens its
+PineNote session. Existing pairing, notebook and backup settings are retained.
+If pairing cannot finish, the message explains what is missing; sign in to Pine Box
+on that computer and retry **Link this PC to PineNote** from the PineLink tray icon.
+
+The tray action becomes **Use PineNote and pendant on this PC** when already linked,
+or **PineNote linked here - open session** while this is the active computer.
+Opening it selects this PC for the pendant and brings PineNote forward. With the
+pendant's idle single-press action set to **Open PineNote**, pressing the button
+opens/restores PineNote on the active PC. Existing custom button mappings stay in
+place. Background update/status checks do not select a different PC or open a window.
+
+Clicking the PineLink tree icon opens or restores PineNote by default. Right-click
+the icon and choose **Left-click opens** to switch between **PineNote** and
+**Clipboard history**; the choice is saved for future starts. Clipboard history
+also remains available from the right-click menu. Its recent entries show the
+captured text: click a card or its Copy button to put the full text on this PC's
+clipboard immediately. **Insert into text field** is a separate, explicit action.
+
+## Copying and sharing the visible desktop
+
+PineNote's **Copy Picture** uses the native clipboard in its desktop window and
+inside Pine Box. A picture already displayed can be copied without downloading it
+again. **Copy formatted** preserves rich text; **Copy as file** still uses the file
+clipboard for Explorer and compatible applications. Browser-only copying continues
+to use the browser's clipboard permissions, including its plain-HTTP limitations.
+
+Pine Box's native right-click menu offers **Copy image**, **Copy link address**,
+and the usual text editing commands in both its main window and embedded panels.
+Its floating view lets image and selected-text clicks reach that menu. The copying
+action operates on the clicked panel rather than whichever window later has focus.
+
+PineCam and StageFright's visible camera, status and entrance graphics are eligible
+for screen capture. Their normal topmost behavior no longer continually raises
+them over screenshot or annotation tools. To include these separate windows in
+Discord, share the display containing them; sharing a single application window
+does not necessarily include other windows. These desktop changes take effect when
+the updated applications are next opened.
+
 ## Using the window
+
+Right-click selected text and choose **Add to New Notebook** to copy it into a
+new page in a notebook you name. The selection keeps its formatting and attached
+media. With no selection, the same action adds the clicked page and its subpages;
+existing notebook memberships are retained.
+
+The bottom of the text context menu shows when the selected or clicked paragraph
+was last edited and by whom. Click that timestamp to open the corresponding page
+version. Page and entry menus also show the document's last edit and last activity.
+Opening or using a visible, focused page updates activity without changing its edit
+time. Background refreshes and searches do not count as activity.
+
+Search with `edited:"2027-01-01"` or `active:"last 24 hours"`, optionally alongside
+ordinary words. Sort by last edited or last active to find recently worked-on pages.
+Retained versions supply earlier edit information; PineNote does not invent exact
+activity times from before activity tracking was added.
+
+**Notebooks**, first in the left sidebar by default, opens maintained documents.
+Create a notebook and use the disclosure triangles to expand or collapse its
+subnotebooks. The notebook menu creates subnotebooks, renames or moves notebooks,
+and exports a notebook with its contents. Select a notebook to list its pages in
+the middle column, without time groups. Click the **Requests** heading to open
+dictated requests directly. Both headings expand or collapse their sections; the
+expanded state is remembered. There is no separate back button.
+
+The page list has one toolbar row. Its plus button adds a page; **Ideas only**
+and the notebook's three-dot menu sit beside the sort and filter controls.
+
+Drag a section's heading handle to change the sidebar order. The order is remembered
+when you reopen PineNote and when you switch between notebooks and requests. You can
+also focus a handle and press **Alt+Up** or **Alt+Down**, or open its move menu.
+The sections are **Notebooks**, **Requests**, **Ideas**, **External tools**, and
+**Days**. Requests groups All requests, Reminders, By project, Timeline, Recently
+updated, General requests, and Commands. Idea board is separate and includes ideas
+from notebooks and requests; StageFright belongs to External tools. **Removed** is
+a trash item fixed at the bottom, outside the draggable sections.
+
+The notebook tree remains available while browsing requests. Selecting a notebook
+opens its pages; choosing a Requests view or a day returns to requests.
+
+Drag a request or a page onto a notebook to move it there as a maintained page.
+Its subpages travel with it. Pause over a notebook while dragging to expand its
+subnotebooks and open its page list. A line above or below a page shows where the
+drop will place it; the middle of a page offers **Make subpage**. Hover over a
+collapsed page to reveal its subpages. Press **Escape** to cancel a drag.
+
+You can also drag an open page using the handle beside its title. Notebook page
+order is saved independently of dictation dates. Moving a page retains its ID,
+original recording information, edits, thumbnail and attachments. Its portable
+Markdown, `media/` and `assets/` are rebuilt together under the destination
+notebook; previous managed notebook copies are cleaned up after that succeeds.
+Stable internal page folders and original capture history remain available for
+links, backups and recovery. Files changed or added outside PineNote are preserved.
+
+Use **Add page** to write a document. Page menus create subpages, rename or remove
+pages, and choose a thumbnail to identify a page. Subpages expand and collapse in
+the page list. Writing and media use the same editor as other PineNote pages.
+Deleting a notebook keeps its pages and moves its child notebooks up a level.
+Pages can belong to more than one notebook; pages with no remaining notebook appear
+in Requests. Existing notebooks, the last notebook and the last page are retained.
+
+**Ideas only** filters the selected notebook (or **All notebook pages**) to pages
+marked with the light bulb or containing a dictated idea. Search combines with that
+filter and searches the unified page text, title and tags.
+
+With a notebook page open and PineNote in the foreground, pendant dictations append
+paragraphs to that page automatically. The editor does not need the text cursor.
+The green message above the page list confirms the destination. These paragraphs do
+not become separate request-list entries, including during searches. Their original
+recordings and provenance are retained. Spoken commands are treated as page text in
+this mode. Leaving Notebooks, minimizing PineNote or moving focus to another app
+releases the destination for new recordings. Speech already started stays assigned
+to its original page even if transcription finishes after a page switch. If that page
+has been removed, the words remain available as a request.
+
+This routing does not start the microphone: use the pendant normally or press
+**Dictate**. It is separate from the background **Casual speak** setting and the
+optional **Speak into the open document** paste behavior in Requests. Normal request
+and application delivery continues when no notebook page owns the recording.
 
 - **Left:** search, the special lists (Idea board, By project, General requests, Commands, Removed, StageFright) and the days. Open a day to see its requests.
 - **Middle:** the requests of the chosen day or list, with product icons. In a narrow window the ribbon scrolls with the mouse wheel or the arrows at its ends. The three icons beside its title add a page, sort by time or product, and show a single product: that one opens a grid of product icons, and then wears the icon you chose. **The car** at the front of that grid lists what you said to the pendant on the go, while no computer took your words, newest first.
 - **Right:** the page. Click and type to edit; it saves by itself. Who changed what, and every earlier state, is under the clock (**Versions**).
 - The button beside the search box collapses the sidebar to a column of icons, with small calendar sheets for the days, and opens it again. Dragging the sidebar's edge to the left does the same. The window remembers it.
+- Hover over the outer edge of the page's widget sidebar to reveal two monochrome arrows. The chevron collapses or expands the clock, word count, icons and media together; the other arrow moves them to the opposite side. The controls follow the sidebar and stay out of sight until hovered or reached with the keyboard. The chosen side and collapsed state are remembered.
 - **Shift-click** selects a run of requests and **Ctrl-click** adds one. They open together, oldest first. They show as one run of text without headings, each single-spaced with one blank line between them; **View > Titles** brings the headings, players and tags back. A selection can be dragged across all of them, and the copy button in the top left corner of the page copies everything as shown. Click in the text and press **Ctrl+A**, **Ctrl+C** to copy it all, or use **Copy text** or **Copy formatted** (**Copy Markdown** keeps the blank lines Markdown needs); **File > Save as page** makes one new page and leaves the originals alone.
 
 **Titles** are written for you, a few seconds after a request arrives, by a small model on Spark's own Ollama (`title_model` in `runtime/config.json`; empty turns it off). If Ollama does not answer within 25 seconds, because the graphics card is busy, another model takes over at once: first a vLLM in the house, if its address is in `vllm_url` in `runtime/config.json`, then a small model (Qwen3 1.7B) that runs on Spark's processor and is started only when it is needed. Ollama is tried again every three minutes. Nothing leaves the house. Type your own title and it stays; clear it to get the written one back. When you change a page's words, its title follows once you stop editing. Notes of under four words keep their own words as title.
@@ -19,7 +141,100 @@ A request is an idea when it contains the word "idea" or follows an "add to idea
 
 **The player** slides down over the page when a recording is played. It shows the icons of what the recording is about in turn, its type and title (click the title to open the page), and when it was said, on which device, at which PC and which computer transcribed it. The place is the PC that was in use; no room or map location is recorded. Previous and next go through the recordings in the list. The X, or Esc while the player has the focus, stops it.
 
-**Play and folder buttons** are on every entry in the list and under the title of an open page. **Play** plays the original pendant recording. **Folder** opens Explorer on the note and its recording in `\\10.89.1.125\QuickSwap\PineSpeak`, where PineLink's library backup puts them within about a minute. That folder holds the plain words; formatting stays in the notebook. A page that is not there, such as one made by hand, is saved to `Downloads\PineSpeak` first and opened there. Nabu and Live Link keep only words, so their Play button is greyed out. The folder button needs the notebook opened from PineLink.
+**Play and folder buttons** are on every entry in the list and under the title of an open page. **Play** plays the original pendant recording. **Folder** opens Explorer on `Pages/<page-id>/page.md` in `\\10.89.1.125\QuickSwap\PineSpeak`, once PineLink's library backup has mirrored the page. The folder includes its media and model assets. Until that copy is available, the existing plain-word/recording location or a copy in `Downloads\PineSpeak` is used. Nabu and Live Link keep only words, so their Play button is greyed out. The folder button needs the notebook opened from PineLink.
+
+## 3D models and portable page folders
+
+Paste or drop model files onto a page, or choose **Insert > 3D model**. OBJ, GLB,
+glTF, FBX, STL, PLY, DAE and 3DS have an interactive Three.js preview. Drag to orbit,
+right-drag to pan, and scroll or pinch to zoom. **Orientation** rotates the object;
+**Save default view** keeps its orientation and camera for the next visit. **Fit**
+frames the model and **Reset** returns to its saved view. Animated models also have
+a play/pause control.
+
+Add an OBJ's MTL and textures, or a glTF's buffers and textures, in the same paste or
+folder drop. Their relative paths and original bytes are preserved. Model documents
+cannot fetch external URLs or files from the PC. Unsupported formats remain saved
+and downloadable; format-specific materials may render differently from the source
+application. Inline previews allow 256 MB per file and 512 MB for a resource group.
+
+Each page is mirrored under the server's `data/pages/<page-id>/`:
+
+```text
+page.md
+page.json
+history.json
+media/       # pictures, videos, audio and other attachments, when present
+assets/      # models, their textures/buffers and Blender originals, when present
+```
+
+Markdown uses relative links. `page.json` preserves the rich editor content, ink,
+tags, notebook membership and model views for **File > Export page folder** and
+**Import page folder**. Export produces a ZIP; import creates a new page. The live
+editor remains database-backed: changing the mirrored Markdown on disk does not
+automatically change PineNote. Available original recordings, including dictations
+inside a page, are included; unavailable old audio is recorded as unavailable.
+PineLink mirrors these folders under `Pages/` alongside its existing library backup.
+
+`history.json` keeps every retained version, its author/time, section edit times,
+and deduplicated content. History travels with page/notebook exports and is restored
+on import. Referenced media already kept in the page folder stays available to old
+versions after removal from the current page. Historical attachments restored by
+an import are also listed among that page's files. Files deleted before a portable
+copy existed cannot be recovered from text history alone.
+
+Maintained notebooks also have a folder tree under `data/notebooks/`. Folder names
+combine a readable title and a stable ID, so duplicate titles do not collide:
+
+```text
+notebooks/
+  my notebook--<id>/
+    index.md
+    notebook.json
+    pages/
+      overview--<id>/
+        page.md
+        page.json
+        media/
+        assets/
+        subpages/
+    notebooks/
+      research--<id>/
+        index.md
+        pages/
+```
+
+**Export notebook** downloads this notebook, its subnotebooks and pages as one ZIP.
+The Markdown indexes link to the included pages using relative paths. Each page
+keeps its own media and model resources, so its folder can also be copied into a
+different documentation project. Page thumbnails travel with the page. These are
+materialized exports of the saved editor content; editing an exported Markdown
+file outside PineNote does not change the live page.
+
+In **Blender Object Mode**, select objects and press Ctrl+C. In PineNote opened
+through PineLink, use **Insert > Paste from Blender**. PineNote retains the original
+object buffer and generates a separate GLB preview using the installed Blender.
+The model's **Copy / export > Copy to Blender** restores the object buffer; return
+to Blender's 3D Viewport in Object Mode and press Ctrl+V. Imported ordinary model
+files can also be converted to a Blender object buffer. This does not inject a paste
+into another application's open document.
+
+Blender's object clipboard is a temporary `copybuffer.blend` file, rather than a
+mesh payload in the Windows clipboard. Plain Ctrl+V recognizes a newly observed
+Blender copy while no newer Windows copy has occurred; **Paste from Blender** is
+the explicit option when the source is ambiguous. The original buffer is kept
+byte-for-byte. A buffer that references missing external Blender libraries or
+textures cannot recreate those files; the GLB preview embeds what Blender resolves.
+See [Blender's copy/paste implementation](https://github.com/blender/blender/blob/main/source/blender/editors/space_view3d/view3d_ops.cc).
+
+**Copy as file** puts the original file, or the whole model resource folder, on the
+Windows file clipboard for Explorer and compatible applications. **Send to PineShare**
+queues those files through the existing share flow. MCP tools `pinenote_list_models`,
+`pinenote_import_blender_clipboard` and `pinenote_copy_model` expose the same actions;
+the latter also accepts an absolute destination folder. Native commands run on the
+active PC. A custom Blender instance can be targeted with its absolute
+`copybuffer.blend` path. PineLink's `blender_executable` and `blender_clipboard_dir`
+configuration override executable and clipboard-directory discovery.
 
 **Tags** go in the box under the title, separated by commas. To give a tag its own icon, type it and press **Ctrl+V** in that box with a picture, GIF or MP4 on the clipboard (or click the tag's button beside it). You can also drop a file on the box or button. A small window opens to move and zoom the square that becomes the icon. GIFs and videos stay animated: drag the ends of the bar to set the in and out points, up to 6 seconds apart, and choose **Loop** (start again) or **Bounce** (forwards, then backwards). Copying a GIF from a web page keeps only its first frame, so save it and copy the file instead.
 
@@ -37,7 +252,7 @@ A tag with an icon becomes a product: anything said that contains its name is ma
 
 - **Tags** mark a line: Ctrl+1 To Do, Ctrl+2 Important, up to Ctrl+6. Click a To Do box to tick it. **Find Tags** lists every tagged line.
 - **Send Page** opens your email program with the page in it; nothing is sent until you send it.
-- **Dictate** types what you say at the cursor. It takes what the pendant, Nabu and PineVoice hear, whichever is connected: press the pendant's button and speak, or talk to a speaker. The arrow beside it limits it to the pendant, to the speakers, or to this PC's microphone, which is also used when no device is connected. Everything said to a device is still kept as its own request. A voice command is carried out, not typed. While it is on, the speakers do not answer what they hear. PineVoice's words are listed as Nabu's: Home Assistant does not say which speaker heard them.
+- **Dictate** uses the pendant, Nabu and PineVoice, whichever is connected: press the pendant's button and speak, or talk to a speaker. In Notebooks, device speech appends to the open page. In Requests, the existing cursor-based dictation and command behavior applies. The arrow beside Dictate limits it to the pendant, the speakers, or this PC's microphone, which is also used when no device is connected. While page dictation is active, the speakers do not answer what they hear. PineVoice's words are listed as Nabu's: Home Assistant does not say which speaker heard them.
 - **Reminders:** start with "reminder", "remind me", "tell me later" or "for later". A time in the words ("at 5", "in 20 minutes", "tomorrow at noon") sets when it is due; the **Remind me** button on a page sets or changes it. When it is due, a note appears in the corner of the PC in use, with Done, 10 min, 1 hour, Tomorrow and Open. It waits while nobody is at a PC, and comes back after an hour if it was never answered. A reminder opens as a to-do list with a box for each thing that was said to do; the small model on Spark sorts it, and its list is only used when it holds the words that were said. The Reminders icon pulses from the moment one is added until Reminders is opened on that PC.
 - **"To the DJs, play ..."** puts the station on air, plays that song and pages the DJs about it from upstairs. "Next" or "queue up" lets the current song finish. "Skip", "pause" and the like go to the station; anything else becomes the DJs' next topic as a message from upstairs. **"Command, ..."** runs whichever command the rest starts, or else goes to Pine Box.
 - **The microphone in the middle of the top bar** starts the pendant recording and writes the words where the cursor is, also in a title, the tags or the search box. Right-click it to choose the device.

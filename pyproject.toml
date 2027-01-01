@@ -19,7 +19,7 @@ pinespeak = "pinespeak.cli:main"
 include = ["pinespeak*"]
 
 [tool.setuptools.package-data]
-pinespeak = ["static/*"]
+pinespeak = ["static/*", "static/models/**/*", "static/models/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

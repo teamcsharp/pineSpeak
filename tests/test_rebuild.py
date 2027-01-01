@@ -82,6 +82,15 @@ def test_a_failed_one_is_put_back(made):
     assert made.runs[1][0].read_text("utf-8").startswith("# old")
 
 
+def test_failed_upgrade_restores_a_bundle_from_before_clipboard_and_model_helpers(made):
+    for name in ("pinespeak-clipboard.cjs", "blender_assets.py"):
+        (made.installed / name).unlink()
+    ok, said = made.make(results=(1, 0))
+    assert not ok and said[-1] == "The one from before was put back"
+    assert len(made.runs) == 2 and made.runs[1][0].read_text("utf-8").startswith("# old")
+    assert not (made.runs[1][0].parent / "pinespeak-clipboard.cjs").exists()
+
+
 def test_parts_that_are_broken_or_missing_are_not_used(made):
     (made.share / "pinelink/pinelink_service.py").write_text("def broken(:\n", "utf-8")
     ok, said = made.make()

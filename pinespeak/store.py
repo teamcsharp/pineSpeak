@@ -118,10 +118,13 @@ class Store:
             if "tags" not in cap_columns:
                 db.execute("ALTER TABLE capture_history ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
             archive.initialize(db, self.history_query())
+        from .page_dictation import PageDictation
+        self.page_dictation = PageDictation(self)
 
     def archive(self, db, history_id=None):
         """Keep the permanent record in step, inside the caller's transaction."""
         archive.refresh(db, self.history_query(), history_id)
+        self.page_dictation.route(db, history_id)
 
     @contextmanager
     def connection(self):

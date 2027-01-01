@@ -4,6 +4,7 @@ const {contextBridge, ipcRenderer} = require('electron');
 const KEPT = ['notebook.rebuild', 'notebook.back'];
 try { for (const [k, v] of Object.entries(ipcRenderer.sendSync('window:back') || {})) if (KEPT.includes(k) && typeof v === 'string') sessionStorage.setItem(k, v); } catch {}
 contextBridge.exposeInMainWorld('pineWindow', {
+  writeClipboard: value => ipcRenderer.invoke('window:clipboard', value),
   screens: () => ipcRenderer.invoke('film:screens'),
   chooseScreen: (id, sound) => ipcRenderer.invoke('film:choose', id, sound),
   snip: () => ipcRenderer.invoke('window:snip'),

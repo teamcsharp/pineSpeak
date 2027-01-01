@@ -40,10 +40,16 @@ def call(method: str, path: str, body: dict | None = None, timeout: float = 15.0
 # -- F5: everything is fetched and made again ---------------------------------
 # The parts as Spark hands them out. The installed copy has them all in one folder.
 PARTS = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/pinelink.cmd", "pinelink/local_ble.py", "pinelink/library_backup.py",
-         "pinelink/profiler.html", "pinelink/PineLinkTray.cs", "pinelink/install-pinelink.ps1", "pinelink/pinespeak-window.cjs", "pinelink/pinespeak-window-preload.cjs",
+         "pinelink/blender_assets.py", "pinelink/profiler.html", "pinelink/PineLinkTray.cs", "pinelink/install-pinelink.ps1", "pinelink/pinespeak-window.cjs", "pinelink/pinespeak-window-preload.cjs", "pinelink/pinespeak-clipboard.cjs",
          "pinelink/pinespeak-widget-preload.cjs", "pinelink/pinespeak-widget.html", "pinelink/pinespeak-voice.html", "pinelink/pinespeak-menu.html",
          "pinespeak-local-asr.py", "pinespeak-live-input.cs")
-NEEDED = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/install-pinelink.ps1", "pinelink/pinespeak-window.cjs", "pinespeak-local-asr.py", "pinespeak-live-input.cs")
+NEEDED = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/install-pinelink.ps1", "pinelink/PineLinkTray.cs",
+          "pinelink/pinespeak-window.cjs", "pinelink/pinespeak-window-preload.cjs", "pinelink/pinespeak-clipboard.cjs",
+          "pinelink/pinespeak-widget-preload.cjs", "pinelink/pinespeak-widget.html", "pinespeak-local-asr.py", "pinespeak-live-input.cs")
+# Its own installer knows how to restore the previous version. Do not require
+# files that first appeared in the new version when deciding whether to try it.
+RESTORE_NEEDED = ("pinelink/pinelink_service.py", "pinelink/pinelink_cli.py", "pinelink/install-pinelink.ps1",
+                  "pinespeak-local-asr.py", "pinespeak-live-input.cs")
 
 
 def dictating(doing: dict) -> bool:
@@ -191,7 +197,7 @@ class Rebuild:
             self.say("PineLink was replaced and is running", "good")
             return True
         self.say("The new PineLink did not start", "bad")
-        if all(before.get(n) for n in NEEDED) and self.install(back):
+        if all(before.get(n) for n in RESTORE_NEEDED) and self.install(back):
             self.say("The one from before was put back", "warn")
         return False
 
